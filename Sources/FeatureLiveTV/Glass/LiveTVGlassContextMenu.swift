@@ -2,17 +2,11 @@
 import CoreUI
 import SwiftUI
 
-/// Long-press menu for a programme cell: Watch / Resume, Add to Multiview, Add or Remove
-/// Favorites, Channel Details. The host supplies only the actions that exist and places the
-/// menu with `LiveTVGlassContextMenuGeometry.origin(forCellFrame:canvas:entryCount:)`.
-/// No scrim: the guide stays lit behind it.
 struct LiveTVGlassContextMenu: View {
     let entries: [LiveTVGlassContextEntry]
-    /// A question above the rows (the delete confirmation).
     var title: String?
     var metrics: LiveTVGlassListMetrics = .contextMenu
     var initialFocusID: String?
-    /// Runs the action; the host closes the menu afterwards.
     let onSelect: (String) -> Void
     let onClose: () -> Void
 
@@ -22,7 +16,7 @@ struct LiveTVGlassContextMenu: View {
         VStack(spacing: 0) {
             if let title {
                 Text(title)
-                    .font(.system(size: 23, weight: .semibold))
+                    .font(PlozzTypography.font(size: 23, weight: .semibold))
                     .foregroundStyle(LiveTVGlassInk.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -46,7 +40,6 @@ struct LiveTVGlassContextMenu: View {
         .liveTVGlassSurface(cornerRadius: metrics.cornerRadius)
         .focusSection()
         .onExitCommand { TVBackConsumption.closePanel("contextMenu") { onClose() } }
-        // Left leaves the menu the way Back does (O2): it opened beside the row it belongs to, on its left.
         .onMoveCommand { if $0 == .left { onClose() } }
         .onAppear { focusedID = initialFocusID ?? entries.first?.id }
     }
@@ -62,12 +55,12 @@ private struct LiveTVGlassContextRow: View {
     var body: some View {
         HStack(spacing: 14) {
             Text(entry.titleResource)
-                .font(.system(size: fontSize, weight: .medium))
+                .font(PlozzTypography.font(size: fontSize, weight: .medium))
                 .foregroundStyle(entry.isDestructive ? Self.destructiveInk : .white.opacity(0.92))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: entry.icon)
-                .font(.system(size: fontSize * 1.04))
+                .font(PlozzTypography.font(size: fontSize * 1.04, weight: .regular))
                 .foregroundStyle(entry.isDestructive ? Self.destructiveInk : .white.opacity(0.82))
         }
         .padding(.horizontal, 24)
@@ -81,10 +74,8 @@ private struct LiveTVGlassContextRow: View {
 #Preview("Context menu") {
     LiveTVGlassContextMenu(
         entries: [
-            .init(id: "watch", title: "Watch", icon: "play.fill"),
-            .init(id: "multiview", title: "Add to Multiview", icon: "square.grid.2x2"),
-            .init(id: "favorite", title: "Add to Favorites", icon: "star"),
-            .init(id: "details", title: "Channel Details", icon: "info.circle")
+            .init(id: "edit", title: "Edit", icon: "pencil"),
+            .init(id: "delete", title: "Delete", icon: "trash", isDestructive: true)
         ],
         onSelect: { _ in },
         onClose: {}

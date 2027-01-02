@@ -233,13 +233,11 @@ final class HomeLoadingLayoutTests: XCTestCase {
                       coordinator: coordinator, controller: controller, isActive: false,
                       rowBrowser: .constant(nil), showingHomeCustomization: .constant(false))
             }
-            // Boolean assertions keep real media and authenticated URLs out of failure logs.
             func decodedRow() -> HomeLibrarySectionGroup.Row {
                 .init(section: decoded, isLoading: row.isLoading, failure: row.failure,
                       browseItem: row.browseItem, issue: row.issue, collectionCardStyle: row.collectionCardStyle)
             }
             XCTAssertTrue(view(row) == view(row))
-            // Decoding normalizes persisted fields and omits transient selection state.
             let left = decodedRow()
             decoded.items = try JSONDecoder().decode([MediaItem].self, from: encoded)
             XCTAssertTrue(view(left) == view(decodedRow()), "Independently decoded live data must remain equal.")
@@ -494,7 +492,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
             )
             try await fixture.settle()
             let image = renderedImage(fixture.window)
-            // Sample below the host window's title bar and above the first posters.
             let edge = try rightmostHeaderInk(in: image, top: 60, height: 28)
             if let plainEdge {
                 if isMac { XCTAssertGreaterThan(edge, plainEdge + 8) }
@@ -576,14 +573,25 @@ final class HomeLoadingLayoutTests: XCTestCase {
                         in: width, inset: 36, metrics: metrics, cardStyle: style, isContinueWatching: true
                     ), resolved)
                     XCTAssertEqual(resolved.fittingDesktopRail(in: width, cardStyle: style), resolved)
+                    let home = PlozziOSHomeRailLayout<EmptyView>.posterMetrics(
+                        in: width, inset: 36, metrics: metrics, cardStyle: style, alignsHomeRails: true
+                    )
+                    let available = width - DesktopMediaRailLayout.pageInset
+                    let inset = style == .framed ? metrics.cardInset : metrics.borderlessCardSideMargin
+                    let gap = 2 * inset + PlozziOSMediaRailLayout.stackSpacing(metrics: metrics, cardStyle: style)
+                    let featured = DesktopMediaRailLayout.featuredRail(in: width, metrics: home)
+                    let original = DesktopMediaRailLayout.featuredSize(in: width, metrics: resolved)
+                    XCTAssertGreaterThanOrEqual(featured.size.width, original.width)
+                    XCTAssertLessThanOrEqual(featured.size.width, 2 * metrics.posterWidth + metrics.cardSpacing)
+                    for pitch in [home.landscapeWidth + gap, home.continueWatchingWidth + gap, featured.size.width + featured.spacing] {
+                        XCTAssertEqual(available - floor(available / pitch) * pitch, resolved.posterWidth / 4, accuracy: 0.001)
+                    }
                     for (artwork, maximum) in [
                         (resolved.posterWidth, metrics.posterWidth),
                         (resolved.landscapeWidth, metrics.landscapeWidth),
                         (resolved.continueWatchingWidth, metrics.continueWatchingWidth)
                     ] {
-                        let inset = style == .framed ? metrics.cardInset : metrics.borderlessCardSideMargin
-                        let stride = artwork + 2 * inset + PlozziOSMediaRailLayout.stackSpacing(metrics: metrics, cardStyle: style)
-                        let available = width - DesktopMediaRailLayout.pageInset
+                        let stride = artwork + gap
                         let count = floor(available / stride)
                         XCTAssertEqual(available - count * stride, artwork / 4, accuracy: 0.001)
                         XCTAssertLessThanOrEqual(artwork, maximum + 0.001)
@@ -653,8 +661,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
                                 in: width, metrics: metrics, sizeClass: sizeClass, cardStyle: cardStyle, isPoster: true
                             )
                         ] {
-                            // These tiles have no borderless side margin. A touch
-                            // frame starts at the page inset (rather than before it).
                             let span = available - frame
                             let pitch = artwork + 2 * frame + PlozziOSMediaRailLayout.visibleSpacing
                             XCTAssertEqual(span - floor(span / pitch) * pitch, artwork / 4, accuracy: 0.001)
@@ -686,6 +692,50 @@ final class HomeLoadingLayoutTests: XCTestCase {
                     cardStyle: cardStyle, isPhone: false
                 ).metrics
                 XCTAssertGreaterThan(largerText.continueWatchingWidth, fitted.continueWatchingWidth)
+            }
+        }
+    }
+
+    func testHomeLandscapeAndLibraryRowsMatchThePosterPeekAtEveryDensity() {
+        for density in UIDensity.allCases {
+            for typeSize in [DynamicTypeSize.large, .accessibility3] {
+                let base = PlozzMetrics.touch(density: density, dynamicTypeSize: typeSize)
+                for style in [CardStyle.borderless, .framed] {
+                    for width in stride(from: CGFloat(320), through: 1366, by: 17) {
+                        let sizeClass: UserInterfaceSizeClass = width < 600 ? .compact : .regular
+                        let inset = PlozziOSMediaRailLayout.pageInset(for: sizeClass)
+                        let metrics = PlozziOSHomeRailLayout<EmptyView>.posterMetrics(
+                            in: width, inset: inset, metrics: base, cardStyle: style, alignsHomeRails: true
+                        )
+                        let frame = style == .framed ? metrics.cardInset : 0
+                        let gap = PlozziOSMediaRailLayout.stackSpacing(metrics: metrics, cardStyle: style)
+                            + 2 * (style == .framed ? frame : metrics.borderlessCardSideMargin)
+                        func check(_ artwork: CGFloat, leading: CGFloat, spacing: CGFloat) {
+                            let pitch = artwork + spacing
+                            let count = floor((width - leading) / pitch)
+                            XCTAssertGreaterThanOrEqual(count, 1)
+                            XCTAssertEqual(width - leading - count * pitch, metrics.posterWidth / 4, accuracy: 0.001,
+                                           "\(width)pt \(density) \(style) \(typeSize)")
+                        }
+                        check(metrics.landscapeWidth, leading: inset, spacing: gap)
+                        if UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular {
+                            let wide = PlozziOSMediaRailLayout.continueWatchingRail(
+                                in: width, inset: inset, metrics: metrics, cardStyle: style, isPhone: false
+                            )
+                            let releases = FeaturedCardLayout.releaseRail(
+                                viewportWidth: width, leadingInset: inset, metrics: metrics, cardStyle: style, isPhone: false
+                            )
+                            check(wide.metrics.continueWatchingWidth, leading: inset, spacing: wide.artworkGap)
+                            check(releases.size.width, leading: inset, spacing: releases.spacing)
+                        }
+                        for isPoster in [false, true] {
+                            let library = PlozziOSMediaLayout.libraryWidth(
+                                in: width, metrics: metrics, sizeClass: sizeClass, cardStyle: style, isPoster: isPoster
+                            )
+                            check(library, leading: inset + frame, spacing: PlozziOSMediaRailLayout.visibleSpacing + 2 * frame)
+                        }
+                    }
+                }
             }
         }
     }
@@ -752,47 +802,167 @@ final class HomeLoadingLayoutTests: XCTestCase {
         }
     }
 
-    func testRenderedTouchHomeArtworkWidthsAndPeeks() async throws {
-        enum Rail { case poster, episode, series, release }
+    func testEditHomeKeepsHomeColumnsAndShowsAQuarterPosterAtTheCardEdge() async throws {
+        struct ExpandingRow<Content: View>: View {
+            @Namespace private var motion
+            let content: Content
+
+            var body: some View {
+                content
+                    .modifier(HomeRowMotion(id: .global(.watchlist), namespace: motion, featured: false))
+                    .environment(\.usesHomeRailWidth, true)
+            }
+        }
+
         let fixture = try Fixture()
         let (items, cleanup) = try cachedRailPosters()
         defer { cleanup(); fixture.close() }
+        let model = HomeViewModel(accounts: [], profileNamespace: fixture.profileID)
+        defer { model.invalidate() }
+        let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.watchlist) })
+        let row = HomePresentationRow(choice: choice, source: .home(HomeRow(kind: .watchlist, items: items)))
+        for (width, rtl, style, columns): (CGFloat, Bool, CardStyle, Int) in [
+            (360, false, .borderless, 2), (390, false, .borderless, 3), (402, false, .framed, 3),
+            (430, true, .borderless, 3), (466, false, .borderless, 4), (768, false, .borderless, 4)
+        ] {
+            let editorWidth = width == 466 ? width - 84 : width
+            let card = PlozziOSHomeEditCard(title: choice.displayName, identifier: "watchlist", moving: false) {
+            } remove: {} preview: { heading in
+                PlozziOSHomeRowPreview(
+                    title: heading, presentation: row, emptyMessage: nil, appModel: fixture.app, viewModel: model
+                )
+            } actions: { EmptyView() }
+            fixture.mount(ScrollView { card }
+            .homeRailViewport(width: editorWidth, toolbarInset: width - editorWidth, editing: true)
+            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+            .environment(\.plozzCardStyle, style)
+            .environment(\.plozzArtworkSettings, ArtworkSettings(preference: .library)), width: editorWidth)
+            try await fixture.settle()
+            let runs = try blueArtworkRuns(in: renderedImage(fixture.window), y: 140)
+            let logical = rtl ? runs.reversed().map { (width - $0.upperBound)..<(width - $0.lowerBound) } : runs
+            let first = try XCTUnwrap(logical.first)
+            let last = try XCTUnwrap(logical.last)
+            XCTAssertEqual(logical.count, columns + 1, "Editor changed Home's poster count at \(width) pt")
+            XCTAssertEqual(last.upperBound, editorWidth - PlozziOSPageHeaderLayout.horizontalInset, accuracy: 1)
+            XCTAssertEqual(last.upperBound - last.lowerBound, (first.upperBound - first.lowerBound) / 4, accuracy: 1.5)
+
+            if editorWidth < width {
+                fixture.mount(ExpandingRow(content: card)
+                    .homeRailViewport(width: editorWidth, toolbarInset: width - editorWidth, editing: true)
+                    .environment(\.plozzArtworkSettings, ArtworkSettings(preference: .library))
+                    .frame(width: editorWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading), width: width + 40)
+                try await fixture.settle()
+                let expanded = try blueArtworkRuns(in: renderedImage(fixture.window), y: 140)
+                XCTAssertEqual(expanded.count, columns + 1)
+                let whole = try XCTUnwrap(expanded.first)
+                let peek = try XCTUnwrap(expanded.last)
+                XCTAssertEqual(peek.upperBound - peek.lowerBound, (whole.upperBound - whole.lowerBound) / 4, accuracy: 1.5)
+            }
+        }
+    }
+
+    func testDenseHomePlaceholdersMatchDiscoveryArtworkThroughTheLastPeek() async throws {
+        let fixture = try Fixture()
+        let (items, cleanup) = try cachedRailPosters()
+        defer { cleanup(); fixture.close() }
+        let discovery = items.map { item in
+            var item = item
+            item.scheduledAirDate = .distantFuture
+            return item
+        }
+        let url = try XCTUnwrap(discovery.first?.posterURL)
+        let decoded = await ArtworkImageCache.shared.image(for: url, variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let width: CGFloat = 1024
+        var placeholders: [Range<CGFloat>] = []
+        for loading in [true, false] {
+            fixture.mount(
+                ScrollView {
+                    PlozziOSHomeRailLayout(alignsHomeRails: true) { _ in
+                        if loading {
+                            PlozziOSHomeSkeletonRail(title: Text("Recently Added"), style: .poster)
+                        } else {
+                            PlozziOSHomeMediaRail(
+                                title: Text("Recently Added"), items: discovery, style: .poster, appModel: fixture.app
+                            )
+                        }
+                    }
+                }
+                .background(Color.black)
+                .environment(\.plozzMetrics, .touch(density: .micro))
+                .environment(\.plozzArtworkSettings, ArtworkSettings(preference: .library))
+                .homeRailViewport(width: width, toolbarInset: 0),
+                width: width
+            )
+            try await fixture.settle()
+            let image = renderedImage(fixture.window)
+            if loading {
+                placeholders = try artworkRuns(in: image, y: 78) { _, blue in blue > 12 }
+            } else {
+                let artwork = try blueArtworkRuns(in: image, y: 78)
+                XCTAssertGreaterThan(artwork.count, 8)
+                XCTAssertEqual(artwork.count, placeholders.count)
+                XCTAssertEqual(try XCTUnwrap(artwork.last).upperBound, width)
+                for (card, placeholder) in zip(artwork, placeholders) {
+                    XCTAssertEqual(card.lowerBound, placeholder.lowerBound, accuracy: 1 / image.scale)
+                    XCTAssertEqual(card.upperBound, placeholder.upperBound, accuracy: 1 / image.scale)
+                }
+            }
+        }
+    }
+
+    func testRenderedTouchHomeArtworkWidthsAndPeeks() async throws {
+        enum Rail { case poster, landscape, mixed, episode, series, release, featured }
+        let fixture = try Fixture()
+        let (items, cleanup) = try cachedRailPosters()
+        defer { cleanup(); fixture.close() }
+        var mixed = items
+        mixed[1].isPersonalVideo = true
         let releases = items.map {
             UpcomingRelease(id: $0.id, titleKey: $0.id, item: $0, date: .now, datePrecision: .dateOnly,
                             kind: .digital, interests: [.watchlist])
         }
         for (width, rtl, density): (CGFloat, Bool, UIDensity) in [
-            (390, false, .micro), (390, false, .standard), (600, false, .standard),
-            (768, false, .standard), (1194, false, .standard), (390, true, .standard)
+            (390, false, .micro), (390, false, .standard), (466, false, .standard), (600, false, .standard),
+            (768, false, .standard), (1194, false, .standard), (390, true, .standard), (834, true, .standard)
         ] {
+            let matchesPoster = UIDevice.current.userInterfaceIdiom == .pad && width >= 600
             for cardStyle in [CardStyle.borderless, .framed] {
-                var continueWatchingWidth: CGFloat?
-                let rails: [Rail] = density == .micro ? [.series, .release]
-                    : (width == 390 && !rtl ? [.poster, .episode, .series, .release] : [.poster, .episode, .series])
+                var continueWatchingPitch: CGFloat?
+                var posterPeek: CGFloat?
+                let rails: [Rail] = [.poster, .landscape, .episode, .series, .release, .featured]
+                    + (width == 390 && !rtl && density == .standard ? [.mixed] : [])
                 for rail in rails {
                     fixture.mount(
                         ScrollView {
-                            if rail == .release {
-                                UpcomingHomeRow(releases: releases, onSeeAll: {})
-                            } else {
-                                PlozziOSHomeMediaRail(
-                                    title: Text(verbatim: "Collection"), items: items,
-                                    style: rail == .poster ? .poster : .landscape, appModel: fixture.app,
-                                    showsResumeChip: rail != .poster, showsSeriesArtwork: rail == .series
-                                )
+                            PlozziOSHomeRailLayout(alignsHomeRails: true) { _ in
+                                if rail == .release || rail == .featured {
+                                    UpcomingHomeRow(releases: releases, layout: rail == .featured ? .featured : nil, onSeeAll: {})
+                                } else {
+                                    PlozziOSHomeMediaRail(
+                                        title: Text(verbatim: "Collection"), items: rail == .mixed ? mixed : items,
+                                        style: rail == .poster || rail == .mixed ? .poster : .landscape, appModel: fixture.app,
+                                        usesPersonalVideoLayout: rail == .mixed,
+                                        showsResumeChip: rail == .episode || rail == .series, showsSeriesArtwork: rail == .series
+                                    )
+                                }
                             }
                         }
                         .environment(\.plozzMetrics, .touch(density: density))
                         .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
                         .environment(\.plozzCardStyle, cardStyle)
                         .environment(\.plozzArtworkSettings, ArtworkSettings(preference: .library))
-                        .environment(\.plozziOSHomeViewportWidth, width),
+                        .homeRailViewport(width: width == 466 ? 382 : width, toolbarInset: width == 466 ? 84 : 0),
                         width: width
                     )
                     try await fixture.settle()
                     var image = renderedImage(fixture.window)
-                    // Stay below the rounded corners and above the date on narrow iPad cards.
-                    let sampleY: CGFloat = density == .micro || rail == .release ? 57 : 100
+                    let sampleY: CGFloat = switch rail {
+                    case .poster, .mixed: 78
+                    case .release: 57
+                    default: density == .micro ? 74 : 100
+                    }
                     var runs = try blueArtworkRuns(in: image, y: sampleY)
                     let deadline = ContinuousClock.now + .seconds(3)
                     while runs.isEmpty, ContinuousClock.now < deadline {
@@ -808,9 +978,10 @@ final class HomeLoadingLayoutTests: XCTestCase {
                     let first = try XCTUnwrap(logical.first)
                     let last = try XCTUnwrap(logical.last)
                     let paintedWidth = first.upperBound - first.lowerBound
-                    if rail == .series { continueWatchingWidth = paintedWidth }
+                    let pitch = try XCTUnwrap(logical.dropFirst().first).lowerBound - first.lowerBound
+                    if rail == .series { continueWatchingPitch = pitch }
                     if rail == .release {
-                        XCTAssertEqual(paintedWidth, try XCTUnwrap(continueWatchingWidth), accuracy: 1)
+                        XCTAssertEqual(pitch, try XCTUnwrap(continueWatchingPitch), accuracy: 1)
                         if density == .micro {
                             if UIDevice.current.userInterfaceIdiom == .phone {
                                 XCTAssertEqual(paintedWidth, 153, accuracy: 2)
@@ -820,21 +991,33 @@ final class HomeLoadingLayoutTests: XCTestCase {
                             }
                         }
                     }
-                    XCTAssertEqual(first.lowerBound, width < 600 ? 22 : 36, accuracy: 1.5)
+                    XCTAssertEqual(first.lowerBound, rail == .featured ? 20 : (width < 600 ? 22 : 36), accuracy: 1.5)
                     let peek = last.upperBound - last.lowerBound
                     print("RAIL_INK viewport=\(width) rtl=\(rtl) style=\(cardStyle) rail=\(rail) density=\(density) n=\(logical.count-1) full=\(paintedWidth) peek=\(peek)")
-                    XCTAssertGreaterThanOrEqual(runs.count, 2)
-                    if rail == .poster || UIDevice.current.userInterfaceIdiom != .phone {
+                    if rail == .poster, width == 466 { XCTAssertEqual(logical.count - 1, 4) }
+                    switch rail {
+                    case .poster, .landscape, .mixed:
+                        if rail == .poster { posterPeek = paintedWidth / 4 }
                         XCTAssertEqual(last.upperBound, width, accuracy: 1)
-                        XCTAssertEqual(peek, paintedWidth / 4, accuracy: 1.5)
-                    } else if density == .standard {
-                        XCTAssertEqual(logical.count, 2)
+                        XCTAssertEqual(peek, try XCTUnwrap(posterPeek), accuracy: 1.5, attachment.name ?? "")
+                    case .featured:
                         XCTAssertEqual(last.upperBound, width, accuracy: 1)
-                        XCTAssertEqual(peek, paintedWidth / 2, accuracy: 1.5)
-                    } else {
-                        XCTAssertEqual(peek, min(width - last.lowerBound, paintedWidth), accuracy: 1.5)
+                        XCTAssertEqual(peek, matchesPoster ? try XCTUnwrap(posterPeek) : 8, accuracy: 1.5)
+                        let original = FeaturedCardLayout.size(viewportWidth: width, television: false)
+                        XCTAssertGreaterThanOrEqual(paintedWidth, original.width - 2)
+                    case .episode, .series, .release:
+                        if UIDevice.current.userInterfaceIdiom != .phone {
+                            XCTAssertEqual(last.upperBound, width, accuracy: 1)
+                            XCTAssertEqual(peek, matchesPoster ? try XCTUnwrap(posterPeek) : paintedWidth / 4, accuracy: 1.5)
+                        } else if density == .standard {
+                            XCTAssertEqual(logical.count, 2)
+                            XCTAssertEqual(last.upperBound, width, accuracy: 1)
+                            XCTAssertEqual(peek, paintedWidth / 2, accuracy: 1.5)
+                        } else {
+                            XCTAssertEqual(peek, min(width - last.lowerBound, paintedWidth), accuracy: 1.5)
+                        }
                     }
-                    for run in logical.dropLast() {
+                    for run in logical.dropLast() where rail != .mixed {
                         XCTAssertEqual(run.upperBound - run.lowerBound,
                                        first.upperBound - first.lowerBound, accuracy: 1.5)
                     }
@@ -844,8 +1027,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
     }
 
     func testMacRailsMatchReferenceColumnCountsAndProportions() {
-        // Check the actual desktop window spans, not stale raw widths measured
-        // when the preview was one gap rather than one quarter of a picture.
         let references: [(viewport: CGFloat, inset: CGFloat)] = [(1745, 47), (1621, 65), (1422, 70), (1558, 78)]
         let metrics = PlozzMetrics.desktop(density: .standard)
         for reference in references {
@@ -868,8 +1049,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
 
     func testMacPostersKeepReferenceColumnsAcrossTheWideWindowBreakpoint() {
         let metrics = PlozzMetrics.desktop(density: .standard)
-        // The paired screenshots put this viewport just above 1,950 points.
-        // The old limit added a ninth full poster here despite keeping the peek.
         for width: CGFloat in [1952, 1960, 1970, 1980] {
             for style in [CardStyle.borderless, .framed] {
                 let resolved = metrics.fittingDesktopRail(in: width, cardStyle: style)
@@ -1018,10 +1197,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
                 if width == 1960, kind == 0 || kind == 4 {
                     XCTAssertEqual(runs.count, 9, "Home and Related must show eight full posters and one preview.")
                 }
-                // The offscreen Mac host renders the heading with a very low
-                // contrast primary colour, so Vision cannot reliably read its
-                // text. Its ink is still present; check that the heading band is
-                // drawn and keeps the same height across rails.
                 let heading = try rightmostHeaderInk(in: image)
                 XCTAssertGreaterThan(heading, 0, "Row \(kind) must render its heading.")
                 if headingHeight == nil { headingHeight = heading }
@@ -1036,6 +1211,12 @@ final class HomeLoadingLayoutTests: XCTestCase {
     }
 
     private func blueArtworkRuns(in image: UIImage, y: CGFloat) throws -> [Range<CGFloat>] {
+        try artworkRuns(in: image, y: y) { red, blue in Int(blue) > Int(red) + 60 && blue > 100 }
+    }
+
+    private func artworkRuns(
+        in image: UIImage, y: CGFloat, matches: (UInt8, UInt8) -> Bool
+    ) throws -> [Range<CGFloat>] {
         let cgImage = try XCTUnwrap(image.cgImage)
         let line = try XCTUnwrap(cgImage.cropping(to: CGRect(
             x: 0, y: y * image.scale, width: CGFloat(cgImage.width), height: 1
@@ -1052,10 +1233,9 @@ final class HomeLoadingLayoutTests: XCTestCase {
         var runs: [Range<CGFloat>] = []
         var start: Int?
         for x in 0...line.width {
-            let blue = x < line.width && Int(pixels[x * 4 + 2]) > Int(pixels[x * 4]) + 60
-                && pixels[x * 4 + 2] > 100
-            if blue, start == nil { start = x }
-            if !blue, let beginning = start {
+            let inside = x < line.width && matches(pixels[x * 4], pixels[x * 4 + 2])
+            if inside, start == nil { start = x }
+            if !inside, let beginning = start {
                 if x - beginning > 4 {
                     runs.append((CGFloat(beginning) / image.scale)..<(CGFloat(x) / image.scale))
                 }
@@ -1506,6 +1686,8 @@ final class HomeLoadingLayoutTests: XCTestCase {
             for: URLRequest(url: url)
         )
         defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let decoded = await ArtworkImageCache.shared.image(for: url, variant: .landscapeCard)
+        XCTAssertNotNil(decoded)
         let items = (0..<5).map {
             MediaItem(id: "reflection-\($0)", title: "Movie", kind: .movie,
                       backdropURL: url, allowsTitleBasedMetadataMatching: false)
@@ -1532,7 +1714,7 @@ final class HomeLoadingLayoutTests: XCTestCase {
                                 continueWatchingLayout: .landscape, continueWatchingUsesSeriesArtwork: true
                             ) { rail }
                         } else {
-                            rail
+                            PlozziOSHomeRailLayout(alignsHomeRails: true) { _ in rail }
                         }
                     }
                     .environment(\.plozzCardStyle, cardStyle)
@@ -2069,9 +2251,6 @@ final class HomeLoadingLayoutTests: XCTestCase {
                 .environment(\.plozzCardStyle, .borderless)
                 .environment(\.plozzMetrics, .touch(density: .standard))
                 .environment(\.themePalette, .dark)
-                // The window's trait alone did not reach SwiftUI's color scheme
-                // on the Mac fixture, so headings rendered with the light-mode
-                // primary colour and the pixel/OCR assertions saw no ink.
                 .environment(\.colorScheme, .dark))
             host.safeAreaRegions = []
             host.overrideUserInterfaceStyle = .dark

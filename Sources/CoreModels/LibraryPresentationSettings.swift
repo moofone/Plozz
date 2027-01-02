@@ -38,7 +38,6 @@ public enum LibraryContentMode: String, CaseIterable, Sendable {
     }
 }
 
-/// Saved intent survives temporarily unavailable tabs and recommendation rows.
 public struct LibraryContentLayout: Codable, Hashable, Sendable {
     public var order: [String]
     public var hidden: Set<String>
@@ -62,6 +61,7 @@ public struct LibraryContentLayout: Codable, Hashable, Sendable {
 }
 
 public struct LibraryPresentationSettings: Codable, Equatable, Sendable {
+    public var usesTVList: Bool = false
     public var logoSize: HeroLogoSize
     public var textSize: HeroTextSize
     public var navigation: LibraryContentLayout
@@ -85,7 +85,7 @@ public struct LibraryPresentationSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case logoSize, textSize, navigation, recommendedRows, collectionCoverLayouts
+        case logoSize, textSize, navigation, recommendedRows, collectionCoverLayouts, usesTVList
     }
 
     public init(from decoder: Decoder) throws {
@@ -101,6 +101,7 @@ public struct LibraryPresentationSettings: Codable, Equatable, Sendable {
                 [String: CollectionCoverLayout].self, forKey: .collectionCoverLayouts
             ) ?? [:]
         )
+        usesTVList = try values.decodeIfPresent(Bool.self, forKey: .usesTVList) ?? false
     }
 
     public static func collectionCoverAddress(for row: HomeRowID) -> String {
@@ -120,8 +121,6 @@ public struct LibraryPresentationSettings: Codable, Equatable, Sendable {
     public func visibleModes(supported: [LibraryContentMode]) -> [LibraryContentMode] {
         let visible = navigation.sections(available: supported.map(\.rawValue))
             .enabled.compactMap(LibraryContentMode.init(rawValue:))
-        // A share or a limited provider can support only Browse. Do not overwrite
-        // the shared hidden preference just to keep that library accessible.
         return visible.isEmpty ? supported.filter { $0 == .titles } : visible
     }
 

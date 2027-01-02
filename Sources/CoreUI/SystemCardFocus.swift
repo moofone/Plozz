@@ -90,8 +90,8 @@ public struct PlozzCardFocus: DynamicProperty {
         public let focusState: FocusState<Bool>.Binding
         let observation: NativeFocusObservation
         let request: SwiftUI.Binding<Request>
-        // The command value participates in SwiftUI invalidation even when the
-        // native coordinator is the only consumer of the writable binding.
+        // SwiftUI needs the request value to notice changes when only the native
+        // coordinator reads the binding.
         let requestSnapshot: Request
         let usesNativeFocus: Bool
 
@@ -113,12 +113,33 @@ public struct PlozzCardFocus: DynamicProperty {
     }
 }
 
+struct PosterFocusReader<Content: View>: View {
+    let focus: PlozzCardFocus.Binding
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View { content(focus.isFocused) }
+}
+
+private struct CardFocusReporter: ViewModifier {
+    let focus: PlozzCardFocus.Binding
+    let onFocus: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: focus.isFocused) { _, value in onFocus(value) }
+    }
+}
+
+extension View {
+    package func onPlozzCardFocusChange(_ focus: PlozzCardFocus.Binding, perform: @escaping (Bool) -> Void) -> some View {
+        modifier(CardFocusReporter(focus: focus, onFocus: perform))
+    }
+}
+
 public extension View {
     func plozzCardFocusEffect() -> some View {
         modifier(CardFocusEffectAvailability())
     }
 
-    /// Focus presentation belongs to the surrounding TVUIKit control.
     func plozzSystemCardProjection(cornerRadius: CGFloat) -> some View {
         self
     }
@@ -129,10 +150,6 @@ public extension View {
 
     func plozzCardArtworkClip<S: Shape>(_ shape: S) -> some View {
         modifier(CardArtworkClip(shape: shape))
-    }
-
-    func plozzNativeMediaButtonStyle() -> some View {
-        modifier(NativeMediaButtonStyle())
     }
 
     func plozzCardFocusButtonStyle<Style: ButtonStyle>(
@@ -229,8 +246,6 @@ struct NativeInformationFocusScrollGuard: UIViewRepresentable {
             }
             generation &+= 1
             let transition = generation
-            // Suppress only this focus reveal, before UIKit schedules it. Restore
-            // at completion so the next search can still discover offscreen items.
             scroll.isScrollEnabled = false
             coordinator.addCoordinatedAnimations({}) { [weak self] in
                 guard let self, generation == transition else { return }
@@ -281,18 +296,6 @@ struct NativeInformationCardStyle: ViewModifier {
 }
 #endif
 
-private struct NativeMediaButtonStyle: ViewModifier {
-    @Environment(\.plozzCardStyle) private var cardStyle
-
-    func body(content: Content) -> some View {
-        #if os(tvOS)
-        content.buttonStyle(NativeTVCardButtonStyle())
-        #else
-        content
-        #endif
-    }
-}
-
 private struct CardArtworkClip<S: Shape>: ViewModifier {
     let shape: S
     @Environment(\.plozzNativeArtworkSurface) private var nativeArtworkSurface
@@ -339,8 +342,6 @@ private struct RestingCardShadow: ViewModifier {
 import TVUIKit
 import UIKit
 
-/// Geometry only: retain Z until ancestor perspective is applied when capturing
-/// a native focused image for the separate detail-page transition.
 enum NativeFocusProjection {
     @MainActor
     static func artworkFrame(of view: UIView, in window: UIWindow) -> CGRect? {
@@ -351,8 +352,6 @@ enum NativeFocusProjection {
             var ancestor: UIView? = image
             while let current = ancestor {
                 if current.isFocused {
-                    // UIImageView's native focus rendering need not change its
-                    // layer transform. The public guide describes the painted image.
                     bounds = image.focusedFrameGuide.layoutFrame
                     break
                 }

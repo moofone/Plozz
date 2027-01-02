@@ -3,9 +3,6 @@ import Foundation
 import os
 #endif
 
-/// Times Back between the full-screen picture and the guide: from the press to the destination's
-/// first committed frame. The views mark both ends; nothing here touches layout, focus or playback.
-/// The acceptance target is a median under 100 ms and a worst case under 150 ms over ten presses.
 @MainActor
 public final class BackLatencyProbe {
     public enum Transition: String, Sendable, CaseIterable {
@@ -15,6 +12,7 @@ public final class BackLatencyProbe {
     public static let shared = BackLatencyProbe()
     public static let medianTarget: Duration = .milliseconds(100)
     public static let worstTarget: Duration = .milliseconds(150)
+    public static let maximumSamples = 64
 
     private let now: @MainActor () -> ContinuousClock.Instant
     private var pending: (transition: Transition, at: ContinuousClock.Instant)?
@@ -27,7 +25,6 @@ public final class BackLatencyProbe {
         self.now = now
     }
 
-    /// The Back press was received.
     public func pressed(_ transition: Transition) {
         pending = (transition, now())
         #if DEBUG && canImport(os)
@@ -35,14 +32,17 @@ public final class BackLatencyProbe {
         #endif
     }
 
-    /// The destination's first frame was committed. Returns the press-to-frame time, or nil when
-    /// no press of this transition is pending (a guide that appeared for another reason).
     @discardableResult
     public func presented(_ transition: Transition) -> Duration? {
         guard let pending, pending.transition == transition else { return nil }
         self.pending = nil
         let elapsed = pending.at.duration(to: now())
-        recorded[transition, default: []].append(elapsed)
+        var list = recorded[transition, default: []]
+        list.append(elapsed)
+        if list.count > Self.maximumSamples {
+            list.removeFirst(list.count - Self.maximumSamples)
+        }
+        recorded[transition] = list
         #if DEBUG
         let milliseconds = Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1_000
         HandoffDiagnostics.emit(

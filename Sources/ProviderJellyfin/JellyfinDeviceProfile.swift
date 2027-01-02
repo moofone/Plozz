@@ -1,11 +1,7 @@
 import CoreModels
 import Foundation
 
-/// Stable identity Plozz presents to a Jellyfin server.
-///
-/// `deviceID` must be stable for the lifetime of an install so the server can
-/// recognise the same device across sessions (and so Quick Connect/auth tokens
-/// stay bound to it). Generate once and persist (see `FeatureAuth.SessionStore`).
+/// Quick Connect and authorization tokens depend on a stable install ID.
 public struct JellyfinDeviceProfile: Sendable, Hashable {
     public var client: String
     public var device: String
@@ -13,11 +9,13 @@ public struct JellyfinDeviceProfile: Sendable, Hashable {
     public var version: String
 
     public static var defaultDevice: String { // l10n:content — protocol device name sent to the server
-        ClientDevice.current.rawValue
+        let name = DeviceDisplayName.serverName
+        let model = ClientDevice.modelName
+        return name.contains(model) ? name : "\(name) (\(model))"
     }
 
     public init(
-        client: String = "Plozz",
+        client: String = ClientDevice.current.sessionProduct,
         device: String = JellyfinDeviceProfile.defaultDevice,
         deviceID: String,
         version: String = AppVersionIdentity.current.marketingVersion
@@ -28,14 +26,13 @@ public struct JellyfinDeviceProfile: Sendable, Hashable {
         self.version = version
     }
 
-    /// Builds the `Authorization: MediaBrowser …` header value Jellyfin expects.
-    ///
-    /// When `token` is present it's appended as `Token="…"`. The full value is
-    /// sensitive and must be redacted before logging (see `PlozzLog`).
+    /// The MediaBrowser authorization header may contain a token. Redact the entire value
+    /// before logging.
     public func authorizationHeaderValue(token: String? = nil) -> String {  // l10n:content — HTTP header value, not user-facing text
+        let deviceName = device.addingPercentEncoding(withAllowedCharacters: Self.deviceCharacters) ?? ClientDevice.modelName
         var parts = [
             "Client=\(quoted(client))",
-            "Device=\(quoted(device))",
+            "Device=\(quoted(deviceName))",
             "DeviceId=\(quoted(deviceID))",
             "Version=\(quoted(version))"
         ]
@@ -44,6 +41,8 @@ public struct JellyfinDeviceProfile: Sendable, Hashable {
         }
         return "MediaBrowser " + parts.joined(separator: ", ")
     }
+
+    private static let deviceCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._~()'")
 
     private func quoted(_ value: String) -> String {
         "\"" + value.replacingOccurrences(of: "\"", with: "") + "\""

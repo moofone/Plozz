@@ -7,19 +7,19 @@ import UIKit
 @testable import FeatureLiveTV
 
 /// `--live-tv-remote-nav`: the production menu row (`PrototypeGlassHero`: heading, Multiview, Favourite, Info and Watch) above
-/// the production guide (`PrototypeBrowser`), inside the real pinned sidebar shell, on a fixed clock with offline data.
+/// the production guide (`LiveTVBrowser`), inside the real pinned sidebar shell, on a fixed clock with offline data.
 /// Nothing plays. Probes the remote test reads:
-/// - `nav-action-probe`: the last action ("watch:<channel>", "plate:<channel>", "multiview", "favourite:on|off", "info", "heading").
+/// - `nav-action-probe`: the last action ("watch:<channel>", "plate:<channel>", "multiview", "favourite:on|off", "info", "heading", "hold").
 /// - `nav-count-probe`: how many actions have run, so a press that did nothing is told from a repeated one.
 struct LiveTVRemoteNavigationFixture: View {
     private static let canvas = CGSize(width: 1_920, height: 1_080)
 
     @State private var model = GuideNavigationFixture.makeModel(
         showsLongProgramme: false, showsLoopRun: false, benchmarksPagingDuration: false)
-    @State private var imports = LiveTVPrototypeImportModel()
+    @State private var imports = LiveTVImportModel()
     @State private var selection = LiveTVGuideHeroSelection(channelID: "channel-0", rowID: .init(channelID: "channel-0"))
     private var selectedID: String? { selection.channelID }
-    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
+    private var focusedProgram: LiveTVProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -34,17 +34,17 @@ struct LiveTVRemoteNavigationFixture: View {
     @Environment(\.plozzPinnedSidebarInteraction) private var sidebar
     @Environment(\.liveTVGlassLayout) private var glass
 
-    private var channel: LiveTVPrototypeChannel? {
+    private var channel: LiveTVChannel? {
         selectedID.flatMap { model.channel(id: $0) } ?? model.visibleChannels.first
     }
 
-    private var program: LiveTVPrototypeProgram? {
+    private var program: LiveTVProgram? {
         if let focusedProgram, focusedProgram.channelID == channel?.id { return focusedProgram }
         return channel.flatMap { model.currentProgram(for: $0.id) }
     }
 
     var body: some View {
-        let layout = PrototypePreviewLayout(size: Self.canvas, navigationInset: 0, hidesSidebar: true, glass: glass)
+        let layout = LiveTVPreviewLayout(size: Self.canvas, navigationInset: 0, hidesSidebar: true, glass: glass)
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 PrototypeGlassHero(
@@ -59,7 +59,7 @@ struct LiveTVRemoteNavigationFixture: View {
                 .opacity(0.01)
             }
             .frame(height: layout.heroHeight)
-            PrototypeBrowser(
+            LiveTVBrowser(
                 model: model, imports: imports,
                 selection: selection, railActive: $railActive, hasFocus: $hasFocus,
                 topRequest: 0, nowRequest: 0,
@@ -80,6 +80,11 @@ struct LiveTVRemoteNavigationFixture: View {
         .environment(\.themePalette, .dark)
         .environment(\.colorScheme, .dark)
         .onPlayPauseCommand { playPause() }
+        .background {
+            LiveTVSelectHoldInput(
+                resolve: { LiveTVSelectHold.resolve(.init(isCovered: sidebar?.railIsExpanded == true), presentation: .none) },
+                open: { record("hold") })
+        }
         // As on the screen: the shell asks the page first, so Back on the menu row goes to the guide in either delivery order.
         .onAppear {
             sidebar?.pageBackHandler = { _ in

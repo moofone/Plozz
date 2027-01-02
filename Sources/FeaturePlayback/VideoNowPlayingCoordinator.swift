@@ -14,6 +14,9 @@ protocol VideoNowPlayingHost: AnyObject {
     var nowPlayingDuration: TimeInterval { get }
     var nowPlayingSpeed: Double { get }
     var nowPlayingPaused: Bool { get }
+    #if os(tvOS)
+    var canResumeFromRepeatedPause: Bool { get }
+    #endif
     var nowPlayingAdvancing: Bool { get }
     var nowPlayingReady: Bool { get }
     var nowPlayingSeeking: Bool { get }
@@ -31,14 +34,20 @@ protocol VideoNowPlayingHost: AnyObject {
 
 extension VideoNowPlayingHost {
     var nowPlayingArtworkPolicy: ArtworkPresentationPolicy { .init(area: .playback) }
+
+    var nowPlayingCanPause: Bool {
+        #if os(tvOS)
+        !nowPlayingPaused
+        #else
+        true
+        #endif
+    }
 }
 
 extension PlayerViewModel {
     var nowPlayingArtworkPolicy: ArtworkPresentationPolicy { controls.artworkPolicy }
 }
 
-/// System transport follows the shared player lifecycle, not the visibility of
-/// either platform's overlay. Artwork and clock tasks never retain the player.
 @MainActor
 final class VideoNowPlayingCoordinator {
     typealias ArtworkLoader = @MainActor (
@@ -84,8 +93,8 @@ final class VideoNowPlayingCoordinator {
             artworkIsComplete = false
             cancelArtwork()
         }
-        // A fallback may finish loading after another player took ownership.
-        // Only a new session or an explicit Play may reclaim system controls.
+        // A fallback can finish loading after another session takes system controls. Only a
+        // new session or explicit Play may reclaim them.
         if (firstStart && !initialActivationDeferred) || publisher.isActive {
             activate()
         }
@@ -162,6 +171,7 @@ final class VideoNowPlayingCoordinator {
             state: host.nowPlayingPaused || !host.nowPlayingReady ? .paused : .playing,
             transport: NowPlayingTransport(
                 canPlay: host.nowPlayingCanPlay,
+                canPause: host.nowPlayingCanPause,
                 canSeek: host.nowPlayingReady && duration != nil,
                 hasNext: host.nowPlayingReady && host.nowPlayingCanPlay && host.nowPlayingNext != nil,
                 hasPrevious: host.nowPlayingReady && host.nowPlayingCanPlay && host.nowPlayingPrevious != nil,
@@ -203,10 +213,26 @@ final class VideoNowPlayingCoordinator {
 
     private func handle(_ command: NowPlayingCommand) {
         guard publisher.isActive, let host else { return }
+        #if os(tvOS)
+        if command == .play || command == .pause || command == .togglePlayPause {
+            HandoffDiagnostics.emit("remote PLAY_PAUSE origin=system command=\(command) paused=\(host.nowPlayingPaused)")
+        }
+        #endif
         switch command {
         case .play:
             if host.nowPlayingCanPlay { host.nowPlayingSetPaused(false) }
-        case .pause: host.nowPlayingSetPaused(true)
+        case .pause:
+            #if os(tvOS)
+            // tvOS can send Pause for both presses even when the Pause command is
+            // disabled.
+            if host.nowPlayingPaused {
+                guard host.nowPlayingCanPlay, host.nowPlayingReady, !host.nowPlayingSeeking,
+                      host.canResumeFromRepeatedPause else { return }
+                host.nowPlayingSetPaused(false)
+                break
+            }
+            #endif
+            host.nowPlayingSetPaused(true)
         case .togglePlayPause:
             if !host.nowPlayingPaused || host.nowPlayingCanPlay {
                 host.nowPlayingSetPaused(!host.nowPlayingPaused)

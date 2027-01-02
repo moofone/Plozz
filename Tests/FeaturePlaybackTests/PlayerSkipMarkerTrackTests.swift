@@ -52,25 +52,31 @@ final class PlayerSkipMarkerTrackTests: XCTestCase {
     }
 
     func testFlatPerformanceTrackUsesAStaticFillAcrossAppAppearances() throws {
-        XCTAssertEqual(PlayerScrubTrackSurface.flatFillOpacity, 0.22)
         for height in [CGFloat(12), 20] {
-            for scheme in [ColorScheme.light, .dark] {
-                for background in [Color.black, .gray, .cyan] {
-                    let actual = try pixels(
+            for background in [Color.black, .gray, .cyan, .white] {
+                func rendered(_ scheme: ColorScheme) throws -> Pixels {
+                    try pixels(
                         PlayerScrubTrackSurface(height: height)
                             .frame(width: 320, height: 44)
                             .environment(\.plozzReducePanelGlass, true)
                             .environment(\.colorScheme, scheme)
                             .background(background)
                     )
-                    let reference = try pixels(
-                        Capsule().fill(.white.opacity(0.22)).frame(height: height)
-                            .frame(width: 320, height: 44)
-                            .background(background)
-                    )
-                    XCTAssertTrue(actual.bytes == reference.bytes,
-                                  "The fallback track uses the same static fill over video in either app appearance.")
                 }
+                let actual = try rendered(.dark)
+                XCTAssertTrue(try rendered(.light).bytes == actual.bytes)
+                #if os(tvOS)
+                let center = actual.rgb(x: 160, y: 22)
+                XCTAssertTrue(center.allSatisfy { (54...100).contains($0) },
+                              "Bright frames must not wash out the track; dark frames must not hide it.")
+                #else
+                let reference = try pixels(
+                    Capsule().fill(.white.opacity(0.22)).frame(height: height)
+                        .frame(width: 320, height: 44)
+                        .background(background)
+                )
+                XCTAssertTrue(actual.bytes == reference.bytes)
+                #endif
             }
         }
     }
@@ -597,16 +603,12 @@ final class PlayerSkipMarkerTrackTests: XCTestCase {
         let model = PlayerControlsModel()
         model.duration = 2_400
         model.currentSeconds = 60
-        // A server-detected intro can end early; the live playhead is then still
-        // inside the community report for the same opening.
         let original = MediaSegment(id: "server-intro", kind: .intro, start: 55, end: 63)
         model.skipSegments.segments = [original]
         model.skipSegments.dismissedSegmentID = original.id
         model.skipSegments.dismissedWindow = .init(original)
         XCTAssertNil(model.activeSkipSegment)
 
-        // Re-published after the press with a provider-specific id, and (in this
-        // report) a wider window: pressing must not bring the button back.
         let replacement = MediaSegment(
             id: "theintrodb-intro-0", kind: .intro, start: 54.346, end: 82.5
         )

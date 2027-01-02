@@ -157,7 +157,6 @@ final class MacPlaybackTests: XCTestCase {
         XCTAssertTrue(library.loaded)
         XCTAssertEqual(library.homeLibraries.filter { $0.library.id == "films" }.count, 2)
         let hidden = await listener.requests.map(\.target)
-        // Each inventory checks the availability of the synthetic Collections directory.
         XCTAssertEqual(hidden.filter { $0.contains("BoxSet") }.count, 2)
         XCTAssertEqual(hidden.filter { !$0.contains("BoxSet") }.map { String($0.prefix { $0 != "?" }) }.sorted(),
                        ["/Users/cinema/Views", "/Users/family/Views"])
@@ -204,6 +203,70 @@ final class MacPlaybackTests: XCTestCase {
         gate.continuation.finish()
         await refresh.value
         XCTAssertEqual(library.libraries.first?.id, "lib")
+    }
+
+    func testHomeRefreshKeepsPendingEmbyHistoryUntilItsOwnEmptyResponse() async throws {
+        actor Phase {
+            var pending: ProviderKind?
+            func hold(_ kind: ProviderKind) { pending = kind }
+        }
+        let phase = Phase()
+        let embyGate = AsyncStream.makeStream(of: Void.self)
+        let jellyfinGate = AsyncStream.makeStream(of: Void.self)
+        let session = try localSession()
+        for kind in [ProviderKind.emby, .jellyfin] {
+            let id = kind.rawValue
+            let gate = kind == .emby ? embyGate : jellyfinGate
+            let server = try LoopbackHTTPServer { request in
+                if request.target.contains("/Latest") { return .json("[]") }
+                if request.target.contains("/Resume") {
+                    if let pending = await phase.pending {
+                        if kind == pending { for await _ in gate.stream { break } }
+                    } else {
+                        return .json("""
+                        {"Items":[{"Id":"\(id)","Name":"\(id)","Type":"Movie","RunTimeTicks":36000000000,
+                        "UserData":{"PlaybackPositionTicks":1200000000,"PlayedPercentage":3,"Played":false}}],"TotalRecordCount":1}
+                        """)
+                    }
+                }
+                return .json(#"{"Items":[],"TotalRecordCount":0}"#)
+            }
+            addTeardownBlock { gate.continuation.finish(); await server.stop() }
+            let media = MediaServer(id: id, name: id, baseURL: try await server.start(), provider: kind)
+            session.choosingServer = true
+            try session.connect(UserSession(server: media, userID: id, userName: id, deviceID: "test", accessToken: "fixture"))
+        }
+        let root = try XCTUnwrap(session.library)
+        defer { root.deactivate() }
+        await root.refresh()
+        let emby = try XCTUnwrap(root.continuing.first { $0.id == ProviderKind.emby.rawValue })
+        XCTAssertEqual(root.continuing.count, 2)
+
+        await phase.hold(.emby)
+        root.revision = UUID()
+        let refresh = Task { await root.refresh() }
+        defer { embyGate.continuation.finish(); refresh.cancel() }
+        try await eventually("Jellyfin's empty response did not publish") {
+            !root.continuing.contains { $0.id == ProviderKind.jellyfin.rawValue }
+        }
+        XCTAssertEqual(root.continuing, [emby])
+        XCTAssertNil(root.feeds.confirmedWatching(in: root))
+        refresh.cancel()
+        embyGate.continuation.finish()
+        await refresh.value
+
+        await phase.hold(.jellyfin)
+        root.revision = UUID()
+        let retry = Task { await root.refresh() }
+        defer { jellyfinGate.continuation.finish(); retry.cancel() }
+        try await eventually("Emby's empty response did not publish") {
+            !root.continuing.contains { $0.id == emby.id }
+        }
+        XCTAssertTrue(root.continuing.isEmpty, "The cancelled refresh already confirmed Jellyfin was empty")
+        jellyfinGate.continuation.finish()
+        await retry.value
+        XCTAssertEqual(root.feeds.confirmedWatching(in: root), [])
+        XCTAssertTrue(root.continuing.isEmpty)
     }
 
     func testHomeInterleavesServersAndKeepsActualPlaybackOriginThroughAFailedRead() async throws {
@@ -405,6 +468,45 @@ final class MacPlaybackTests: XCTestCase {
         }
     }
 
+    func testEmbyOriginalTransfersCompleteBodyAndReportFinalProgress() async throws {
+        var body = Data(repeating: 0x67, count: 32 * 1_024 * 1_024 + 137)
+        for index in stride(from: 0, to: body.count, by: 16_381) {
+            body[index] = UInt8(truncatingIfNeeded: index)
+        }
+        let payload = body
+        let server = try LoopbackHTTPServer { _ in
+            .init(headers: ["Content-Type": "video/mp4", "ETag": "\"movie\""], body: payload)
+        }
+        addTeardownBlock { await server.stop() }
+        let address = try await server.start()
+        let root = DownloadTestFactory.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("movie.mp4")
+        let registry = DownloadedMediaRegistry(store: InMemoryDownloadedMediaStore())
+        let engine = ManagedDownloadEngine(profileID: UUID().uuidString, registry: registry) { _, _, _, _ in
+            .init(url: address, expectedDuration: nil, cleanupURL: nil)
+        }
+        let record = DownloadedMediaRecord(
+            identity: .sameItemID("movie"), sourceKind: .managedHTTP, status: .downloading,
+            managedHTTPSource: .init(provider: .emby, accountID: "test", itemID: "movie"),
+            localFileName: file.lastPathComponent, totalBytes: Int64(payload.count),
+            snapshot: .init(title: "Movie", kind: .movie))
+        let progress = Progress(totalUnitCount: Int64(payload.count))
+        for _ in 0..<3 {
+            let start = ContinuousClock.now
+            let count = try await engine.download(record: record, to: file) { written, total in
+                XCTAssertEqual(total, Int64(payload.count))
+                progress.completedUnitCount = written
+            }
+            let elapsed = start.duration(to: .now)
+            XCTAssertEqual(count, Int64(payload.count))
+            XCTAssertEqual(progress.completedUnitCount, count)
+            XCTAssertEqual(try Data(contentsOf: file), payload)
+            print("Emby loopback \(count) bytes in \(elapsed)")
+            progress.completedUnitCount = 0
+        }
+    }
+
     func testUnverifiedHTTPPartialsRestartAndWrongRangesCannotComplete() async throws {
         let payload = Data("new media bytes".utf8)
         let server = try LoopbackHTTPServer { request in
@@ -462,8 +564,8 @@ final class MacPlaybackTests: XCTestCase {
         }
     }
 
-    // Keep the open HTTP transfer alive until the producer host exits, without
-    // stopping the server, retiring the library or cancelling the queue first.
+    // Simulate process interruption by keeping the transfer open through host exit. Do not
+    // first stop the server, retire the library or cancel the queue.
     private static var interruptedDownload: RestartFixture?
 
     private func restartFixture(producing: Bool, offline: Bool = false) async throws -> RestartFixture {
@@ -490,7 +592,6 @@ final class MacPlaybackTests: XCTestCase {
         let listener = try LoopbackHTTPServer { request in
             guard request.target.hasPrefix("/Videos/") else { return await endpoint.response(request, media: media) }
             if producing {
-                // Advertise the whole file but hold the connection after the first few writes.
                 return .init(headers: ["Content-Type": "video/mp4", "ETag": "\"restart\"",
                                        "Content-Length": String(media.count)],
                              body: media.prefix(256 * 1024), liveDuration: .seconds(60))
@@ -881,6 +982,24 @@ final class MacPlaybackTests: XCTestCase {
         return .init(status: 206, headers: headers, body: media.subdata(in: start..<(last + 1)))
     }
 
+    func testDolbyVisionUsesProfileModeAndDeviceConversionPreference() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = URL(fileURLWithPath: "/movie.mkv")
+        let request = PlaybackRequest(item: .init(id: "42", title: "Video", kind: .movie), streamURL: url)
+        let player = try MacPlayer(url: url, title: request.item.title, request: .video(request),
+                                   settings: .init(dolbyVisionProfile7: .hdr10))
+        defer { player.stop() }
+        player.deviceDefaults = defaults
+        XCTAssertFalse(player.onDemandLoadOptions().convertsHDR10PlusToDolbyVision)
+        defaults.set(true, forKey: HDR10PlusConversion.storageKey)
+        let options = player.onDemandLoadOptions()
+        XCTAssertTrue(options.convertsHDR10PlusToDolbyVision)
+        XCTAssertEqual(options.dolbyVisionHandling, .baseLayerOnlyForProfile7)
+        XCTAssertFalse(options.foldsDolbyVisionFEL)
+    }
+
     func testMatroskaUsesTheResolvedURLAndCurrentBufferPreference() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1015,6 +1134,16 @@ final class MacPlaybackTests: XCTestCase {
         XCTAssertEqual(section.kind, .folder)
         let page = try await library.provider.items(in: section.id, kind: .folder, page: .init(limit: 10))
         let item = try XCTUnwrap(page.items.first { $0.kind == .video })
+        let preview = try XCTUnwrap(item.artworkReferences(for: .poster).first)
+        let grid = MacSectionPage(owner: library, section: section, request: .init(), mode: .titles, clearFilters: {})
+        XCTAssertTrue(grid.landscape)
+        setupWindow.contentView = NSHostingView(rootView: grid.environment(session))
+        setupWindow.orderBack(nil)
+        try await eventually("Personal video card did not load a frame") {
+            library.artwork.cachedBitmap(preview, maxPixels: 560, blurred: false) != nil
+        }
+        XCTAssertNil(session.player)
+        setupWindow.orderOut(nil)
         let detail = try await library.detail(for: item)
         XCTAssertNil(detail.resumePosition)
 
@@ -1196,8 +1325,6 @@ final class MacPlaybackTests: XCTestCase {
         let outputs = items.map { _ in AVPlayerItemVideoOutput(outputSettings: nil) }
         for (item, output) in zip(items, outputs) { item.add(output) }
         defer { for (item, output) in zip(items, outputs) { item.remove(output) } }
-        // The two outputs publish at different cadences. Require fresh frames in the
-        // same 100 ms window, not two new buffers on the exact same polling tick.
         var frames = [(time: Double, observed: ContinuousClock.Instant)?](repeating: nil, count: players.count)
         func sample() -> [Double] {
             for index in players.indices {
@@ -1440,7 +1567,6 @@ final class MacPlaybackTests: XCTestCase {
         let page = try await music.musicItems(in: "", kind: .track, page: .init(limit: 12), libraryIDs: [library.id])
         let tracks = page.tracks.prefix(6).map { $0.taggingSource(root.account.id) }
         guard tracks.count == 6 else { return XCTFail("Six music tracks are required") }
-        // One warm-up and five retained bursts, as in the iPad performance lab.
         for sample in 0...5 {
             scope.play(tracks, startingAt: 2, in: session)
             try await eventually("Seed song did not advance") {
@@ -1453,7 +1579,6 @@ final class MacPlaybackTests: XCTestCase {
         }
     }
 
-    /// Same rapid handoff and readiness/clock gates as MusicPlaybackPerformanceTests.
     static func checkRapidSelection(session: MacSession, label: String, expectedID: String,
                                     select: (Int) throws -> Void, release: () -> Void = {}) async throws {
         let old = try XCTUnwrap(session.player)
@@ -1562,7 +1687,7 @@ final class MacPlaybackTests: XCTestCase {
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as AppError {
-            // Keep live test failures diagnostic without exposing account or server details.
+            // Keep live failures diagnostic without exposing account or server details.
             switch error {
             case .unknown: throw AppError.invalidResponse
             case .profilePINRequired: throw AppError.accessRestricted
@@ -1600,7 +1725,8 @@ final class MacPlaybackTests: XCTestCase {
             stage = "share account"
             let prepared = try config.prepareShare("webdav", service: .init(accountStore: store),
                                                    library: .init(name: "Fixture", contentType: .movies))
-            // The catalog is keyed by account, not viewer. Never open an installed viewer's index.
+            // Catalogs are keyed by account, not viewer. Isolate the test account to
+            // avoid opening an installed viewer's index.
             var account = prepared.account
             account.id = suite
             try store.addMediaShare(account, credential: prepared.credential, generatedPrivateKey: nil)
@@ -2022,7 +2148,8 @@ final class MacPlaybackTests: XCTestCase {
             }
             XCTAssertEqual(video.startPosition, position, accuracy: 0.5)
             XCTAssertEqual(replacement.engine.volume, 0)
-            // A remote HLS conversion may need the engine's 45-second first-segment budget.
+            // Remote HLS conversion may need the engine's full 45-second first-segment
+            // budget.
             var slow = false
             try await eventually("\(label) \(quality.diagnosticName) replacement did not advance",
                                  timeout: video.isTranscoding ? .seconds(55) : .seconds(12)) {
@@ -2364,7 +2491,8 @@ final class MacPlaybackTests: XCTestCase {
     func testPictureInPictureRoundTrip() async throws {
         try XCTSkipUnless(AVPictureInPictureController.isPictureInPictureSupported())
         let session = try localSession()
-        // AVKit adds its transition view to the window content, alongside the SwiftUI root.
+        // AVKit inserts its transition view alongside the SwiftUI root in the window
+        // content.
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         let content = try XCTUnwrap(window.contentView)
@@ -2428,7 +2556,6 @@ final class MacPlaybackTests: XCTestCase {
 
     func testAdvancingHebrewCaptionsChangeDirectionallyAndClear() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".srt")
-        // The wide word is logically last in the first line, so it should paint on the left.
         let lines = """
         1
         00:00:02,000 --> 00:00:04,000
@@ -2508,7 +2635,6 @@ final class MacPlaybackTests: XCTestCase {
         let off = try await sample(at: 10)
         for (wide, narrow) in [(first.left, first.right), (replacement.right, replacement.left), (returned.left, returned.right)] {
             if sidecar == nil {
-                // The yellow 128x36 PGS block occupies 2% of the 640x360 picture.
                 XCTAssertEqual(Double(wide) / Double(sampleWidth * sampleHeight), 0.02, accuracy: 0.002)
                 XCTAssertEqual(narrow, 0, "Previous bitmap still present")
             } else {
@@ -2602,7 +2728,7 @@ final class MacPlaybackTests: XCTestCase {
         weak var player: MacPlayer?
     }
 
-    // Return from the async frame holding the player before checking its lifetime.
+    // Return from the async frame retaining the player before checking deallocation.
     private func exercisePlayer(_ session: MacSession, url: URL, cycle: Int) async throws -> PlayerProbe {
         let probe = PlayerProbe()
         let start = ContinuousClock.now

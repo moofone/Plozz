@@ -1,6 +1,5 @@
 import CoreGraphics
 
-/// Mean colour and luminance of the artwork behind a wordmark.
 public struct HeroBackgroundSample: Equatable, Sendable {
     public let red: Double
     public let green: Double
@@ -15,17 +14,13 @@ public struct HeroBackgroundSample: Equatable, Sendable {
     }
 }
 
-/// Measurements of visible logo ink, excluding transparent margins.
 public struct ResolvedLogoTone: Equatable, Sendable {
     public let luminance: Double
-    /// Alpha-weighted fraction of the trimmed bounding box.
     public let coverage: Double
     public let red: Double
     public let green: Double
     public let blue: Double
-    /// Share of the ink bright enough to carry its own contrast, such as a white keyline.
     public let brightInk: Double
-    /// Original solid backing, including a retained box inside transparent margins.
     public let backgroundPlate: HeroBackgroundSample?
 
     public init(
@@ -46,7 +41,10 @@ public struct ResolvedLogoTone: Equatable, Sendable {
         return coverage < 0.85 && chroma < 0.10 && (luminance < 0.22 || luminance > 0.85)
     }
 
-    /// Weighted ("redmean") RGB distance, from zero (identical) to about three.
+    package func needsHeroHalo(on background: HeroBackgroundSample) -> Bool {
+        abs(luminance - background.luminance) < 0.26 && perceptualDistance(to: background) < 0.40
+    }
+
     package func perceptualDistance(to background: HeroBackgroundSample) -> Double {
         let rMean = (red + background.red) / 2
         let dr = red - background.red
@@ -56,7 +54,6 @@ public struct ResolvedLogoTone: Equatable, Sendable {
     }
 }
 
-/// UIKit feeds the same accumulator during plate removal, without a second pixel pass.
 package struct LogoInk {
     package private(set) var minX = Int.max
     package private(set) var minY = Int.max
@@ -72,7 +69,7 @@ package struct LogoInk {
 
     package init() {}
 
-    /// Input is premultiplied RGBA. Ignore near-transparent pixels when trimming.
+    /// The pixel buffer must contain premultiplied RGBA bytes.
     @discardableResult
     package mutating func measure(_ data: [UInt8], at i: Int, x: Int, y: Int) -> SIMD3<Double>? {
         let a = data[i + 3]
@@ -105,7 +102,6 @@ package struct LogoInk {
     }
 }
 
-/// Samples already decoded pictures. Run off the main actor and cache by image identity.
 package enum ArtworkToneSampler {
     package static func logo(_ image: CGImage) -> ResolvedLogoTone? {
         guard let (buf, width, height) = thumbnail(image, width: min(180, image.width),
@@ -121,7 +117,6 @@ package enum ArtworkToneSampler {
 
     package static func background(_ image: CGImage, region: CGRect) -> HeroBackgroundSample? {
         guard let (buf, width, height) = thumbnail(image, width: 100) else { return nil }
-        // Row 0 is the top of the image, matching the normalized top-left region.
         let x0 = max(0, Int(region.minX * Double(width)))
         let x1 = min(width, max(x0 + 1, Int(region.maxX * Double(width))))
         let y0 = max(0, Int(region.minY * Double(height)))

@@ -1,12 +1,10 @@
 import Foundation
 
-/// Keeps provider names verbatim while localizing app-supplied fallbacks.
 public enum SeriesDownloadSeasonTitle: Equatable, Sendable {
     case content(String)
     case localized(LocalizedStringResource)
 }
 
-/// A single season identity, with independent library content and request state.
 public struct SeriesDownloadSeason: Identifiable, Equatable, Sendable {
     public let id: String
     public let number: Int?
@@ -23,6 +21,11 @@ public struct SeriesDownloadSeason: Identifiable, Equatable, Sendable {
         !hasLibraryContent && requestState?.isRequestable == true
     }
 
+    public var showsMissingArtwork: Bool {
+        let coverage = requestState?.coverageStatus
+        return !hasLibraryContent && coverage != .available && coverage != .partiallyAvailable
+    }
+
     public var title: SeriesDownloadSeasonTitle {
         if let title = librarySeasons.first?.title ?? requestState?.title {
             return .content(title)
@@ -33,21 +36,22 @@ public struct SeriesDownloadSeason: Identifiable, Equatable, Sendable {
     }
 
     public var statusTitle: LocalizedStringResource {
-        if canRequest { return "Missing" }
+        if canRequest && requestState?.hasConfirmedGaps != true { return "Missing" }
         guard let requestState else { return "In Library" }
         if requestState.coverageStatus == .available {
             return hasLibraryContent ? "In Library" : "Available on Server"
         }
         if requestState.coverageStatus == .partiallyAvailable {
+            if requestState.isAwaitingApproval {
+                return hasLibraryContent
+                    ? "Partially in Library · Requested · Awaiting Approval"
+                    : "Partially Available on Server · Requested · Awaiting Approval"
+            }
             switch requestState.effectiveRequestStatus {
-            case .pending:
+            case .pending, .processing:
                 return hasLibraryContent
                     ? "Partially in Library · Requested"
                     : "Partially Available on Server · Requested"
-            case .processing:
-                return hasLibraryContent
-                    ? "Partially in Library · Processing"
-                    : "Partially Available on Server · Processing"
             case .failed:
                 return hasLibraryContent
                     ? "Partially in Library · Request Failed"
@@ -68,15 +72,13 @@ public struct SeriesDownloadSeason: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Joins by season number, not by provider-local IDs or translated season names.
-/// Unnumbered library entries remain distinct rather than being guessed away.
 public struct SeriesDownloadSeasons: Equatable, Sendable {
     public let rows: [SeriesDownloadSeason]
     public let unassignedEpisodes: [MediaItem]
     public let requestAvailability: MediaRequestAvailability?
 
     public var requestableSeasonNumbers: [Int] {
-        rows.filter(\.canRequest).compactMap(\.number)
+        rows.filter { $0.canRequest && $0.requestState?.hasConfirmedGaps != true }.compactMap(\.number)
     }
 
     public init(

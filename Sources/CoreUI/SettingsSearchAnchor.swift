@@ -64,7 +64,6 @@ public extension View {
                                       clearListRowBackground: clearListRowBackground, focusAction: focusAction))
     }
 
-    /// Register the containing native List cell before its lazy controls are created.
     func settingsSearchGroup(_ targets: [String]) -> some View {
         modifier(SettingsSearchGroup(targets: targets))
     }
@@ -95,6 +94,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     #endif
     #if os(tvOS)
     @Environment(\.settingsPageContext) private var page
+    @State private var targetVisible = false
     #endif
 
     private var id: String {
@@ -122,11 +122,19 @@ private struct SettingsSearchAnchor: ViewModifier {
             .background {
                 #if os(tvOS)
                 if canReveal, let request, request.targetID == id, !request.revealed {
-                    SettingsSearchFocusReady {
-                        guard canReveal, !request.revealed else { return }
-                        if let focusAction { focusAction() }
-                        else { focused = true }
-                        request.revealed = true
+                    // An offscreen menu has a size before it can receive native focus.
+                    Color.clear
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                            return viewport.contains(CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2))
+                        } action: { targetVisible = $0 }
+                    if targetVisible {
+                        SettingsSearchFocusReady {
+                            guard canReveal, !request.revealed else { return }
+                            if let focusAction { focusAction() }
+                            else { focused = true }
+                            request.revealed = true
+                        }
                     }
                 }
                 #endif
@@ -145,8 +153,6 @@ private struct SettingsSearchAnchor: ViewModifier {
             }
             #if os(iOS)
             .transformPreference(SettingsSearchHighlightKey.self) { $0 = $0 || highlighted }
-            // Native List can retain its initial background across a navigation push.
-            // Install the target's background once, then update its bindings in place.
             .listRowBackground(
                 clearListRowBackground || (request?.targetID == id && !rowOwnsHighlight && (request?.revealed == false || highlighted))
                     ? SettingsSearchNativeRowHighlight(highlighted: $highlighted, isNativeListRow: $isNativeListRow) : nil
@@ -171,7 +177,7 @@ private struct SettingsSearchAnchor: ViewModifier {
 }
 
 #if os(tvOS)
-/// Native menus register their focusable view during layout, after SwiftUI's task starts.
+/// Native menus register their focus targets during layout, after SwiftUI starts the task.
 private struct SettingsSearchFocusReady: UIViewRepresentable {
     let onReady: @MainActor () -> Void
 
@@ -193,12 +199,26 @@ private struct SettingsSearchFocusReady: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: UIFocusSystem.didUpdateNotification, object: nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(focusUpdated),
+                                                       name: UIFocusSystem.didUpdateNotification, object: nil)
+                setNeedsLayout()
+            }
+        }
+
+        @objc private func focusUpdated() { setNeedsLayout() }
+
         override func layoutSubviews() {
             super.layoutSubviews()
-            guard window != nil, bounds.width > 0, bounds.height > 0, !scheduled else { return }
+            // A request made before the page's first focus update can be overwritten by it.
+            guard !scheduled, let window, !bounds.isEmpty,
+                  UIFocusSystem.focusSystem(for: window)?.focusedItem != nil else { return }
             scheduled = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, window != nil else { return }
+                guard let self, self.window === window else { return }
                 onReady()
             }
         }
@@ -271,7 +291,6 @@ enum SettingsSearchGlowMotion {
     }
 }
 
-/// Mounted only for the landing cue; the inset glow never spills onto neighboring rows.
 struct SettingsSearchGlow<Outline: InsettableShape>: View {
     let shape: Outline
     @Environment(\.themePalette) private var palette
@@ -329,7 +348,6 @@ struct SettingsSearchGlow<Outline: InsettableShape>: View {
                                     layer.opacity = pass.opacity * (1 + 0.35 * arrival)
                                     if pass.blur > 0 { layer.addFilter(.blur(radius: pass.blur)) }
                                     layer.clip(to: pass.mask)
-                                    // Paint the same broad light field through the surface and its fine edge.
                                     layer.scaleBy(x: bounds.width, y: bounds.height)
                                     for (reflection, gradient) in lights {
                                         layer.fill(
@@ -373,7 +391,8 @@ struct SettingsSearchGlowHDR: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), enabled {
-            // Keep the existing SDR alpha field; apply HDR after Canvas so it cannot clip the extra headroom.
+            // Canvas can clip HDR brightness, so use its SDR output as a mask for the
+            // HDR fill.
             Rectangle().fill(Self.emission)
                 .mask { content }
                 .allowedDynamicRange(.high)
@@ -396,7 +415,6 @@ private struct SettingsSearchNativeRowHighlight: View {
     }
 }
 
-/// The row owner draws after padding, rather than expanding a control's bounds by guessed insets.
 struct SettingsSearchRowHighlight: ViewModifier {
     let cornerRadii: RectangleCornerRadii
 
@@ -407,7 +425,6 @@ struct SettingsSearchRowHighlight: ViewModifier {
                     SettingsSearchGlow(shape: UnevenRoundedRectangle(cornerRadii: cornerRadii))
                 }
             }
-            // A nested row consumes its highlight so an enclosing row cannot also light up.
             .transformPreference(SettingsSearchHighlightKey.self) { $0 = false }
     }
 }
@@ -441,7 +458,6 @@ private struct SettingsSearchNativeReveal: UIViewRepresentable {
             super.layoutSubviews()
             guard !revealed, !revealScheduled, window != nil, bounds.height > 0 else { return }
             revealScheduled = true
-            // Finish the List's group-scroll layout before positioning its nested control.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.revealScheduled = false
@@ -458,8 +474,6 @@ private struct SettingsSearchNativeReveal: UIViewRepresentable {
                     nativeListRow = true
                 }
                 if let scroll = view as? UIScrollView {
-                    // A fixed-height reorder list is scrolled by its page. A disabled
-                    // standalone control still needs its own scroll view to reveal it.
                     if nativeListRow, !scroll.isScrollEnabled,
                        let parent = scroll.superview,
                        sequence(first: parent, next: \.superview).contains(where: { $0 is UIScrollView }) {

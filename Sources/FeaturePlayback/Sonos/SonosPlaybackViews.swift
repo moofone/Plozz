@@ -4,8 +4,6 @@ import CoreNetworking
 import CoreUI
 import SwiftUI
 
-// MARK: - Metrics (the Quick Night mock is 1920×1080 tvOS points; iOS scales the same shapes down)
-
 private enum SonosMetrics {
     #if os(tvOS)
     static let line: CGFloat = 25
@@ -48,9 +46,6 @@ private enum SonosMetrics {
     #endif
 }
 
-// MARK: - Glass surface
-
-/// Native Liquid Glass where available, a material before it, and a solid fill under Reduce Transparency.
 private struct SonosGlassSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     @Environment(\.accessibilityReduceTransparency) private var systemReduces
@@ -59,11 +54,12 @@ private struct SonosGlassSurface<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.colorScheme, .dark)
+            .environment(\.themePalette, .dark)
             .background {
                 if systemReduces || appReduces {
                     shape.fill(Color.black.opacity(0.88))
                         .overlay { shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 1) }
-                } else if #available(iOS 26.0, tvOS 26.0, *) {
+                } else if #available(iOS 26.0, tvOS 26.0, macOS 26.0, *) {
                     Color.clear.glassEffect(.regular, in: shape)
                 } else {
                     shape.fill(.regularMaterial)
@@ -72,9 +68,6 @@ private struct SonosGlassSurface<S: InsettableShape>: ViewModifier {
     }
 }
 
-// MARK: - Level bar
-
-/// The speaker's level as a thin bar, with a tick where Night holds it.
 struct SonosLevelBar: View {
     let level: Int
     var limit: Int?
@@ -109,17 +102,10 @@ struct SonosLevelBar: View {
         .frame(height: SonosMetrics.tickHeight)
         .accessibilityHidden(true)
     }
-
-
 }
 
-// MARK: - Toast
-
-/// The transient toast: one line, and a quieter one under it. It never takes focus (the remote's
-/// volume buttons never reach the app, so there is nothing to press on it).
 public struct SonosVolumeToast: View {
     private let toast: SonosToast
-
     private let speakerScale: Int?
 
     public init(_ toast: SonosToast, speakerScale: Int? = nil) {
@@ -153,26 +139,30 @@ public struct SonosVolumeToast: View {
         case let .volume(room, level, isMuted, _, nightLimit, _):
             HStack(spacing: 14) {
                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: SonosMetrics.icon))
+                    .font(PlozzTypography.font(size: SonosMetrics.icon, weight: .regular))
                 Text(verbatim: room)
-                    .font(.system(size: SonosMetrics.line, weight: .semibold))
+                    .font(PlozzTypography.font(size: SonosMetrics.line, weight: .semibold))
                 SonosLevelBar(level: level, limit: nightLimit, speakerScale: speakerScale)
                     .frame(width: SonosMetrics.bar)
-                Text("\(level)")
-                    .font(.system(size: SonosMetrics.number, weight: .bold))
+                Text(verbatim: String(level))
+                    .font(PlozzTypography.font(size: SonosMetrics.number, weight: .bold))
                     .monospacedDigit()
                 if nightLimit != nil {
-                    Image(systemName: "moon.fill").font(.system(size: SonosMetrics.icon))
+                    Image(systemName: "moon.fill")
+                        .font(PlozzTypography.font(size: SonosMetrics.icon, weight: .regular))
                 }
             }
             .lineLimit(1)
         case let .nightOn(until, _, _, _):
             HStack(spacing: 14) {
-                Image(systemName: "moon.fill").font(.system(size: SonosMetrics.icon))
+                Image(systemName: "moon.fill")
+                    .font(PlozzTypography.font(size: SonosMetrics.icon, weight: .regular))
                 Text("Night on").fontWeight(.semibold)
-                Text("until \(until)").fontWeight(.medium).foregroundStyle(Color.white.opacity(0.7))
+                Text("until \(until)", comment: "Sonos Night toast suffix naming the clock time Night turns off.")
+                    .fontWeight(.medium)
+                    .foregroundStyle(Color.white.opacity(0.7))
             }
-            .font(.system(size: SonosMetrics.line))
+            .font(PlozzTypography.font(size: SonosMetrics.line, weight: .regular))
             .lineLimit(1)
         }
     }
@@ -180,7 +170,7 @@ public struct SonosVolumeToast: View {
     @ViewBuilder private var secondLine: some View {
         if let line = fineParts.joined(separator: Text(verbatim: " · ")) {
             line
-                .font(.system(size: SonosMetrics.fine, weight: .medium))
+                .font(PlozzTypography.font(size: SonosMetrics.fine, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.72))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -193,19 +183,24 @@ public struct SonosVolumeToast: View {
             var parts: [Text] = []
             if let nightLimit, let nightUntil {
                 parts.append(Text(
-                    "Night until \(nightUntil), limit \(nightLimit, format: .number)",
-                    comment: "Sonos Night toast. The first argument is the scheduled end time, the second is the maximum volume level."
+                    "Night until \(nightUntil), starts at volume \(nightLimit, format: .number) or lower",
+                    comment: "Sonos Night toast. First argument is end time, second is highest starting volume."
                 ))
             }
             return parts
         case let .nightOn(_, nightSound, subLevel, volumeLimit):
             var parts: [Text] = []
             if nightSound { parts.append(Text("Night sound on")) }
-            if let subLevel { parts.append(Text("Sub \(Self.signed(subLevel))")) }
+            if let subLevel {
+                parts.append(Text(
+                    "Sub \(Self.signed(subLevel))",
+                    comment: "Sonos Night toast detail showing the subwoofer level offset (e.g. Sub −4)."
+                ))
+            }
             if let volumeLimit {
                 parts.append(Text(
-                    "volume held at \(volumeLimit, format: .number)",
-                    comment: "Sonos Night toast detail. The argument is the maximum volume level."
+                    "starts at volume \(volumeLimit, format: .number) or lower",
+                    comment: "Sonos Night toast detail naming the highest starting volume level."
                 ))
             }
             return parts
@@ -217,24 +212,23 @@ public struct SonosVolumeToast: View {
         case let .volume(room, level, isMuted, badges, nightLimit, _):
             var base = isMuted ? Text(
                 "\(room), muted, volume \(level, format: .number)",
-                comment: "VoiceOver label for a muted Sonos speaker. The first argument is the room name, the second is the volume level."
+                comment: "VoiceOver label for a muted Sonos speaker. First argument is room name, second is volume."
             ) : sonosRoomVolumeLabel(room: room, level: level)
             for badge in badges {
                 base = base + Text(verbatim: ", " + [badge.label, badge.detail].compactMap { $0 }.joined(separator: " "))
             }
             if let nightLimit {
                 return base + Text(verbatim: ", ") + Text(
-                    "Night limit \(nightLimit, format: .number)",
-                    comment: "VoiceOver detail appended to the Sonos volume status. The argument is the maximum volume level under the Night profile."
+                    "Night starts at volume \(nightLimit, format: .number) or lower",
+                    comment: "VoiceOver detail appended to Sonos volume status naming the highest starting volume."
                 )
             }
             return base
         case let .nightOn(until, _, _, _):
-            return Text("Night on until \(until)")
+            return Text("Night on until \(until)", comment: "VoiceOver label when Sonos Night turns on until a clock time.")
         }
     }
 
-    /// "+3", "−4" (true minus sign), "0".
     static func signed(_ value: Int) -> String {
         value > 0 ? "+\(value)" : value < 0 ? "\u{2212}\(-value)" : "0"
     }
@@ -243,12 +237,11 @@ public struct SonosVolumeToast: View {
 private func sonosRoomVolumeLabel(room: String, level: Int) -> Text {
     Text(
         "\(room), volume \(level, format: .number)",
-        comment: "VoiceOver label for a Sonos speaker. The first argument is the room name, the second is the volume level."
+        comment: "VoiceOver label for a Sonos speaker. First argument is room name, second is volume."
     )
 }
 
 private extension [Text] {
-    /// nil when empty, so the second line collapses.
     func joined(separator: Text) -> Text? {
         guard var result = first else { return nil }
         for part in dropFirst() { result = result + separator + part }
@@ -256,7 +249,6 @@ private extension [Text] {
     }
 }
 
-/// Hosts the toast bottom-centre. Rides above the transport while it is showing.
 public struct SonosToastHost: View {
     private let session: SonosPlaybackSession
     private let transportVisible: Bool
@@ -283,14 +275,10 @@ public struct SonosToastHost: View {
     }
 }
 
-// MARK: - Audio menu: the speaker's level and the Night row
-
-/// The speaker's own line at the top of the Audio menu: icon, room, level, number.
 public struct SonosVolumeLine: View {
     private let room: String
     private let level: Int
     private let nightLimit: Int?
-
     private let speakerScale: Int?
 
     public init(room: String, level: Int, nightLimit: Int? = nil, speakerScale: Int? = nil) {
@@ -303,14 +291,14 @@ public struct SonosVolumeLine: View {
     public var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.wave.2")
-                .font(.system(size: SonosMetrics.rowIcon))
+                .font(PlozzTypography.font(size: SonosMetrics.rowIcon, weight: .regular))
                 .frame(width: SonosMetrics.rowIconWidth)
             Text(verbatim: room)
-                .font(.system(size: SonosMetrics.line, weight: .semibold))
+                .font(PlozzTypography.font(size: SonosMetrics.line, weight: .semibold))
                 .lineLimit(1)
             SonosLevelBar(level: level, limit: nightLimit, speakerScale: speakerScale)
-            Text("\(level)")
-                .font(.system(size: SonosMetrics.number, weight: .bold))
+            Text(verbatim: String(level))
+                .font(PlozzTypography.font(size: SonosMetrics.number, weight: .bold))
                 .monospacedDigit()
                 .frame(minWidth: 36, alignment: .trailing)
         }
@@ -322,8 +310,6 @@ public struct SonosVolumeLine: View {
     }
 }
 
-/// The Night row: moon, "Night", what it will do, and a mark. Select turns Night on now, whatever
-/// the clock says, until the profile's end time.
 struct SonosNightRow: View {
     let isOn: Bool
     let until: String
@@ -336,14 +322,20 @@ struct SonosNightRow: View {
         Button(action: toggle) {
             HStack(spacing: 10) {
                 Image(systemName: isOn ? "moon.fill" : "moon")
-                    .font(.system(size: SonosMetrics.rowIcon))
+                    .font(PlozzTypography.font(size: SonosMetrics.rowIcon, weight: .regular))
                     .frame(width: SonosMetrics.rowIconWidth)
-                Text("Night").font(.system(size: SonosMetrics.rowText))
+                Text("Night").font(PlozzTypography.font(size: SonosMetrics.rowText, weight: .regular))
                 Spacer(minLength: 8)
-                Group { isOn ? Text("Until \(until)") : Text("Off") }
-                    .font(.system(size: SonosMetrics.rowText))
-                    .lineLimit(1)
-                    .playerMenuRowSecondary()
+                Group {
+                    if isOn {
+                        Text("Until \(until)", comment: "Audio menu Night row status naming the end time.")
+                    } else {
+                        Text("Off")
+                    }
+                }
+                .font(PlozzTypography.font(size: SonosMetrics.rowText, weight: .regular))
+                .lineLimit(1)
+                .playerMenuRowSecondary()
                 SonosNightMark(isOn: isOn)
             }
             .padding(.horizontal, 16)
@@ -355,13 +347,13 @@ struct SonosNightRow: View {
         .focusEffectDisabled()
         .focused($focus, equals: .row(slot))
         .accessibilityLabel(Text("Night"))
-        .accessibilityValue(isOn ? Text("On, until \(until)") : Text("Off"))
+        .accessibilityValue(isOn
+            ? Text("On, until \(until)", comment: "VoiceOver value for the Sonos Night row when active.")
+            : Text("Off"))
         .accessibilityIdentifier("player-sonos-night-row")
     }
 }
 
-/// The row's mark: an empty ring when off, a blue filled check when on (darker blue on the white
-/// focus plate), as in the mock's `.ck`.
 private struct SonosNightMark: View {
     let isOn: Bool
     @Environment(\.playerMenuRowIsFocused) private var focused
@@ -369,7 +361,7 @@ private struct SonosNightMark: View {
 
     var body: some View {
         Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-            .font(.system(size: SonosMetrics.rowMark))
+            .font(PlozzTypography.font(size: SonosMetrics.rowMark, weight: .regular))
             .foregroundStyle(color)
             .accessibilityHidden(true)
     }
@@ -380,8 +372,6 @@ private struct SonosNightMark: View {
     }
 }
 
-/// Everything the mock adds at the top of the Audio menu: the level line, the Night row and the
-/// hairline under them. The existing Enhance Dialogue row and the tracks follow unchanged.
 struct SonosAudioMenuSection: View {
     private let session: SonosPlaybackSession
     private let slot: Int
@@ -424,9 +414,6 @@ struct SonosAudioMenuSection: View {
     }
 }
 
-// MARK: - Transport: the moon button and its tip
-
-/// The moon beside Audio on the transport. Lit while Night is on.
 public struct SonosNightButton: View {
     private let isOn: Bool
     private let identifier: String
@@ -459,7 +446,6 @@ public struct SonosNightButton: View {
     }
 }
 
-/// The capsule above the moon while it is focused: "Night · Select: on until 07:00".
 public struct SonosNightTip: View {
     private let isOn: Bool
     private let until: String
@@ -473,11 +459,17 @@ public struct SonosNightTip: View {
         HStack(spacing: 10) {
             Image(systemName: "moon")
             Text("Night").fontWeight(.semibold)
-            Group { isOn ? Text("Select: turn off") : Text("Select: on until \(until)") }
-                .fontWeight(.medium)
-                .foregroundStyle(Color.white.opacity(0.7))
+            Group {
+                if isOn {
+                    Text("Select: turn off")
+                } else {
+                    Text("Select: on until \(until)", comment: "Tooltip above the Sonos Night button naming the end time.")
+                }
+            }
+            .fontWeight(.medium)
+            .foregroundStyle(Color.white.opacity(0.7))
         }
-        .font(.system(size: SonosMetrics.tipFont))
+        .font(PlozzTypography.font(size: SonosMetrics.tipFont, weight: .regular))
         .lineLimit(1)
         .padding(.horizontal, 22)
         .frame(height: SonosMetrics.tipHeight)

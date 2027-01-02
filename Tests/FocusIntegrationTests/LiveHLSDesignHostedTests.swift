@@ -40,8 +40,9 @@ final class LiveHLSDesignHostedTests: XCTestCase {
             let remote = try XCTUnwrap(observer(in: host.view))
             let confirm = try XCTUnwrap(select)
             func swipe(_ speed: Double, release: Bool) {
+                let distance = 150.0
                 remote.began?()
-                remote.changed?(CGPoint(x: -150, y: 0), speed)
+                remote.changed?(CGPoint(x: -distance, y: 0), speed, distance / speed)
                 remote.ended?(release)
             }
             swipe(100, release: false)
@@ -61,6 +62,13 @@ final class LiveHLSDesignHostedTests: XCTestCase {
             confirm()
             XCTAssertEqual(targets.count, 2)
             XCTAssertGreaterThan(try XCTUnwrap(targets.last), behind + movement)
+            swipe(100, release: true)
+            remote.began?()
+            remote.changed?(CGPoint(x: 20, y: 0), 100, 0.2)
+            remote.ended?(true)
+            confirm()
+            XCTAssertEqual(targets.count, 3)
+            XCTAssertEqual(try XCTUnwrap(targets.last), behind + movement, accuracy: 0.01, "A brush of the remote leaves the held position alone.")
         }
     }
 
@@ -72,7 +80,7 @@ final class LiveHLSDesignHostedTests: XCTestCase {
             LiveChannelTimeline(
                 program: nil, earlierPrograms: [], seekWindowSeconds: history,
                 behindLiveSeconds: behind, isAtLiveEdge: behind == 0, isPaused: false,
-                holdsFocusedShape: true, scrubBehind: .constant(preview)
+                holdsFocusedShape: true, followsRemotePan: preview != nil, scrubBehind: .constant(preview)
             )
             .frame(width: 400, height: 82)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -93,7 +101,6 @@ final class LiveHLSDesignHostedTests: XCTestCase {
         format.preferredRange = .standard
         let strip = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 1), format: format)
         func playheadX() throws -> Int {
-            // Above the fill, only the white tip of the focused playhead crosses this line.
             let image = strip.image { context in
                 context.cgContext.translateBy(x: 0, y: -9)
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
@@ -168,7 +175,6 @@ final class LiveHLSDesignHostedTests: XCTestCase {
         }
 
         for backdrop in [Color.black, .white] {
-            // Make More the sole VOD control regardless of simulator audio settings.
             let audio = SystemPlaybackAudio(backend: SystemPlaybackAudioPreferences(readState: { .init(values: [:]) }))
             let model = PlayerControlsModel(systemAudio: audio)
             model.controlsVisible = true
@@ -203,7 +209,6 @@ final class LiveHLSDesignHostedTests: XCTestCase {
                     .environment(\.locale, Locale(identifier: "en_US"))
             )
             try await Task.sleep(for: .milliseconds(1800))
-            // Live may also offer Audio; More is the trailing native button.
             let row = try XCTUnwrap(tracks.subtitles.controlsLayout.frame(for: .trackControls))
             let liveFrame = CGRect(x: row.maxX - referenceFrame.width, y: row.minY,
                                    width: referenceFrame.width, height: row.height)

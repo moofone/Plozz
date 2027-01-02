@@ -12,13 +12,13 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         defaults = UserDefaults(suiteName: "LiveTVFavoriteFilterTests.\(UUID().uuidString)")
     }
 
-    private func model(favoriteFilterStore: (any LiveTVFavoriteFilterStoring)? = nil) -> LiveTVPrototypeModel {
-        LiveTVPrototypeModel(channels: [
-            channel("1", "CA EN: CTV HD", ["CA| NEWS EN"]), channel("2", "CA EN: CBC HD", ["CA| NEWS EN"]),
-            channel("3", "US EN: CNN 4K", ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), channel("4", "CA EN: TSN 4K", ["CA| SPORT"]),
-            channel("5", "CA FR: AHC", ["CA| DOCUMENTARY FR"]),
+    private func model(favoriteFilterStore: (any LiveTVFavoriteFilterStoring)? = nil) -> LiveTVModel {
+        LiveTVModel(channels: [
+            channel("1", "CA EN: CTV HD", ["CA| NEWS TV EN"]), channel("2", "CA EN: CBC HD", ["CA| NEWS TV EN"]),
+            channel("3", "US EN: CNN 4K", ["US| NEWS ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), channel("4", "CA EN: TSN 4K", ["CA| SPORT"]),
+            channel("5", "CA FR: AHC", ["CA| DOCUMENTARY TV FR"]),
             channel("6", "#### SPORTSNET ####", ["CA| SPORT"]),
-            channel("7", "TSN+ 01 | Leafs vs. Bruins (\(LiveTVEventStamp.upcoming().stamp))", ["CA| TSN+ PPV"])
+            channel("7", "TSN+ 01 | Leafs vs. Bruins (\(LiveTVEventStamp.upcoming().stamp))", ["CA| TSN+ EVENTS PPV"])
         ], favoriteFilterStore: favoriteFilterStore)
     }
 
@@ -79,48 +79,57 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
 #if DEBUG
     // MARK: Test-only "Canada News" seed
 
+    func testSeedIsDisabledByDefaultAndRequiresExplicitLaunchArgument() {
+        XCTAssertFalse(LiveTVFavoriteFilterTestSeed.isEnabled(arguments: ["Plozz"]))
+        XCTAssertFalse(LiveTVFavoriteFilterTestSeed.isEnabled(arguments: ["Plozz", "-PlozzSeedTestSmartGuide", "0"]))
+        XCTAssertTrue(LiveTVFavoriteFilterTestSeed.isEnabled(arguments: ["Plozz", "-PlozzSeedTestSmartGuide", "1"]))
+        let store = LiveTVFavoriteFilterStore(defaults: defaults)
+        XCTAssertEqual(model(favoriteFilterStore: store).favoriteFilterList, [])
+    }
+
     func testSeedUsesRealCatalogTagsAndIsOfferedOnceAsAnOrdinaryFilter() throws {
         let seed = LiveTVFavoriteFilterTestSeed.filter
         for id in seed.tagIDs { XCTAssertNotNil(LiveTVFilterTagCatalog.tag(id: id), "\(id) is a catalog tag") }
         XCTAssertEqual(Set(seed.tagIDs), ["canada", "news"])
         let store = LiveTVFavoriteFilterStore(defaults: defaults)
-        let first = model(favoriteFilterStore: store)
-        XCTAssertEqual(first.favoriteFilterList.map(\.id), [seed.id])
-        XCTAssertEqual(first.favoriteFilterName(first.favoriteFilterList[0]), "Canada News")
-        XCTAssertNil(first.selectedFavoriteFilterID, "seeded, not selected: My Channels is still the default")
-        // Persisted, so a relaunch reads it back without adding a second.
-        XCTAssertEqual(model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults)).favoriteFilterList.map(\.id), [seed.id])
+        let first = LiveTVFavoriteFilterState(store: store, seed: seed)
+        XCTAssertEqual(first.filters.map(\.id), [seed.id])
+        XCTAssertEqual(first.name(of: first.filters[0]), "Canada News")
+        XCTAssertNil(first.selectedFilterID, "seeded, not selected: My Channels is still the default")
+        XCTAssertEqual(LiveTVFavoriteFilterState(store: LiveTVFavoriteFilterStore(defaults: defaults), seed: seed).filters.map(\.id), [seed.id])
     }
 
     func testDeletedOrEditedSeedIsNeverReAddedOrOverwritten() throws {
+        let seed = LiveTVFavoriteFilterTestSeed.filter
         let store = LiveTVFavoriteFilterStore(defaults: defaults)
-        let first = model(favoriteFilterStore: store)
-        let seedID = LiveTVFavoriteFilterTestSeed.filter.id
-        XCTAssertTrue(first.updateFavoriteFilter(id: seedID, tagIDs: ["canada", "sports"], name: "Mine"))
-        let edited = model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults))
-        XCTAssertEqual(edited.favoriteFilterList.first?.name, "Mine")
-        XCTAssertEqual(edited.favoriteFilterList.first?.tagIDs, ["canada", "sports"])
-        XCTAssertTrue(edited.deleteFavoriteFilter(id: seedID))
-        XCTAssertEqual(model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults)).favoriteFilterList, [], "not re-added")
+        let first = LiveTVFavoriteFilterState(store: store, seed: seed)
+        XCTAssertTrue(first.update(id: seed.id, tagIDs: ["canada", "sports"], name: "Mine"))
+        let edited = LiveTVFavoriteFilterState(store: LiveTVFavoriteFilterStore(defaults: defaults), seed: seed)
+        XCTAssertEqual(edited.filters.first?.name, "Mine")
+        XCTAssertEqual(edited.filters.first?.tagIDs, ["canada", "sports"])
+        XCTAssertTrue(edited.delete(id: seed.id))
+        XCTAssertEqual(LiveTVFavoriteFilterState(store: LiveTVFavoriteFilterStore(defaults: defaults), seed: seed).filters, [], "not re-added")
     }
 
     func testSeedIsAddedToExistingFiltersOnceAndNotDuplicatedByTheSameTags() throws {
+        let seed = LiveTVFavoriteFilterTestSeed.filter
         let store = LiveTVFavoriteFilterStore(defaults: defaults)
         try store.save([LiveTVFavoriteFilter(id: "mine", tagIDs: ["kids"])])
-        XCTAssertEqual(model(favoriteFilterStore: store).favoriteFilterList.map(\.id), ["mine", LiveTVFavoriteFilterTestSeed.filter.id])
-        // A profile that already made the same filter keeps just that one.
+        XCTAssertEqual(LiveTVFavoriteFilterState(store: store, seed: seed).filters.map(\.id), ["mine", seed.id])
         let other = UserDefaults(suiteName: "LiveTVFavoriteFilterTests.\(UUID().uuidString)")!
         let otherStore = LiveTVFavoriteFilterStore(defaults: other)
         try otherStore.save([LiveTVFavoriteFilter(id: "theirs", tagIDs: ["news", "canada"])])
-        XCTAssertEqual(model(favoriteFilterStore: otherStore).favoriteFilterList.map(\.id), ["theirs"])
+        XCTAssertEqual(LiveTVFavoriteFilterState(store: otherStore, seed: seed).filters.map(\.id), ["theirs"])
     }
 
     func testSeedIsPerProfile() throws {
+        let seed = LiveTVFavoriteFilterTestSeed.filter
         let a = LiveTVFavoriteFilterStore(defaults: defaults)
         let b = LiveTVFavoriteFilterStore(defaults: defaults, namespace: "profile-2")
-        XCTAssertEqual(model(favoriteFilterStore: a).favoriteFilterList.count, 1)
-        XCTAssertTrue(model(favoriteFilterStore: a).deleteFavoriteFilter(id: LiveTVFavoriteFilterTestSeed.filter.id))
-        XCTAssertEqual(model(favoriteFilterStore: b).favoriteFilterList.count, 1, "the other profile is offered it separately")
+        let stateA = LiveTVFavoriteFilterState(store: a, seed: seed)
+        XCTAssertEqual(stateA.filters.count, 1)
+        XCTAssertTrue(stateA.delete(id: seed.id))
+        XCTAssertEqual(LiveTVFavoriteFilterState(store: b, seed: seed).filters.count, 1, "the other profile is offered it separately")
     }
 #endif
 
@@ -235,7 +244,7 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
 
     func testSelectingClearsAProviderGroupAndResetFiltersClearsTheSelection() throws {
         let model = model()
-        model.category = "CA| NEWS EN"
+        model.category = "CA| NEWS TV EN"
         let filter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: ["canada"]))
         model.selectFavoriteFilter(filter.id)
         XCTAssertNil(model.category)
@@ -295,13 +304,13 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         let model = model()
         let filter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: ["canada", "news"]))
         model.selectFavoriteFilter(filter.id)
-        try model.replaceChannels([channel("9", "CA EN: CTV HD", ["CA| NEWS EN"]), channel("8", "US EN: CNN", ["US| NEWS"])])
+        try model.replaceChannels([channel("9", "CA EN: CTV HD", ["CA| NEWS TV EN"]), channel("8", "US EN: CNN", ["US| NEWS"])])
         XCTAssertEqual(model.visibleChannels.map(\.id), ["9"])
     }
 
     func testBackgroundPreparedBuildGivesTheSameSelection() async throws {
-        let lineup = (1...40).map { channel("\($0)", $0.isMultiple(of: 2) ? "CA EN: CTV \($0) HD" : "US EN: CNN \($0)", [$0.isMultiple(of: 2) ? "CA| NEWS EN" : "US| NEWS"]) }
-        let model = LiveTVPrototypeModel(channels: [])
+        let lineup = (1...40).map { channel("\($0)", $0.isMultiple(of: 2) ? "CA EN: CTV \($0) HD" : "US EN: CNN \($0)", [$0.isMultiple(of: 2) ? "CA| NEWS TV EN" : "US| NEWS"]) }
+        let model = LiveTVModel(channels: [])
         let filter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: ["canada", "news"]))
         model.selectFavoriteFilter(filter.id)
         await model.prepareCatalog(channels: lineup)
@@ -317,7 +326,7 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         XCTAssertEqual(model.visibleChannels.map(\.id), [])
         let start = model.now
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p1", channelID: "5", title: "Film", subtitle: "", start: start, end: start.addingTimeInterval(3_600),
                 details: LiveTVProgramDetails(categories: ["Movie"]))
         ])
@@ -332,12 +341,12 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         model.selectFavoriteFilter(filter.id)
         let start = model.now
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p1", channelID: "5", title: "Film", subtitle: "", start: start, end: start.addingTimeInterval(3_600),
                 details: LiveTVProgramDetails(categories: ["Movie"]))
         ])
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p2", channelID: "1", title: "Talk", subtitle: "", start: start, end: start.addingTimeInterval(3_600))
         ])
         XCTAssertEqual(model.visibleChannels.map(\.id), ["5"])
@@ -355,7 +364,7 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         XCTAssertEqual(model.favoriteFilterCount(filter), before - 1)
     }
 
-    private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVPrototypeChannel {
+    private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVChannel {
         .init(id: id, number: Int(id) ?? 1, name: name, category: groups[0], symbol: "tv", accent: 0,
               source: .iptv, tagline: "", groups: groups)
     }
@@ -374,24 +383,24 @@ final class LiveTVMyChannelsCountTests: XCTestCase {
         func save(_ preferences: LiveTVPreferences) throws { value = preferences }
     }
 
-    private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVPrototypeChannel {
+    private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVChannel {
         .init(id: id, number: Int(id) ?? 1, name: name, category: groups[0], symbol: "tv", accent: 0,
               source: .iptv, tagline: "", groups: groups)
     }
 
-    /// Owner bug: with "Canada News" selected the list read "My Channels 22". My Channels is the whole lineup (unhidden, no events).
+    /// With "Canada News" selected the list read "My Channels 22". My Channels is the whole lineup (unhidden, no events).
     func testMyChannelsLineupCountIgnoresFilterCategoryAndSearch() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "LiveTVMyChannelsCountTests.\(UUID().uuidString)"))
         let store = LiveTVFavoriteFilterStore(defaults: defaults)
         try store.save([LiveTVFavoriteFilter(id: "ca-news", tagIDs: ["canada", "news"], name: "Canada News")])
         let channels = [
-            channel("1", "CA EN: CTV HD", ["CA| NEWS EN"]), channel("2", "CA EN: CBC HD", ["CA| NEWS EN"]),
-            channel("3", "US EN: CNN 4K", ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), channel("4", "CA EN: TSN 4K", ["CA| SPORT"]),
-            channel("5", "CA FR: AHC", ["CA| DOCUMENTARY FR"]),
+            channel("1", "CA EN: CTV HD", ["CA| NEWS TV EN"]), channel("2", "CA EN: CBC HD", ["CA| NEWS TV EN"]),
+            channel("3", "US EN: CNN 4K", ["US| NEWS ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), channel("4", "CA EN: TSN 4K", ["CA| SPORT"]),
+            channel("5", "CA FR: AHC", ["CA| DOCUMENTARY TV FR"]),
             channel("6", "#### SPORTSNET ####", ["CA| SPORT"]),
-            channel("7", "TSN+ 01 | Leafs vs. Bruins (\(LiveTVEventStamp.upcoming().stamp))", ["CA| TSN+ PPV"])
+            channel("7", "TSN+ 01 | Leafs vs. Bruins (\(LiveTVEventStamp.upcoming().stamp))", ["CA| TSN+ EVENTS PPV"])
         ]
-        let model = LiveTVPrototypeModel(channels: channels, preferencesStore: PreferencesStore(), favoriteFilterStore: store)
+        let model = LiveTVModel(channels: channels, preferencesStore: PreferencesStore(), favoriteFilterStore: store)
         XCTAssertEqual(model.myChannelsLineupCount, 5, "markers and events are not My Channels")
         XCTAssertTrue(model.selectFavoriteFilter("ca-news"))
         XCTAssertEqual(model.visibleChannels.count, 2, "the filter narrows the guide")

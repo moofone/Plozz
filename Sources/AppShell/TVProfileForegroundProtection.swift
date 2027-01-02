@@ -1,4 +1,5 @@
 #if os(tvOS)
+import CoreUI
 import Observation
 import SwiftUI
 import UIKit
@@ -67,7 +68,6 @@ extension EnvironmentValues {
     }
 }
 
-/// Lifetime follows the mounted player host, not onDisappear (also fired by a cover).
 struct TVProfilePlaybackPresence: UIViewRepresentable {
     let isActive: Bool
     @Environment(\.tvProfileForegroundState) private var state
@@ -95,10 +95,16 @@ struct TVProfilePlaybackPresence: UIViewRepresentable {
     }
 }
 
-/// A scene-owned window covers already-presented sheets without dismantling their navigation.
 @MainActor
 final class TVProfileForegroundWindow<Content: View> {
+    private struct ShieldRoot: View {
+        let content: Content
+
+        var body: some View { content.correctsUnannouncedForeground() }
+    }
+
     private(set) var window: UIWindow?
+    private weak var shieldHost: UIHostingController<ShieldRoot>?
     private weak var coveredWindow: UIWindow?
     private weak var previousKeyWindow: UIWindow?
     private var previousInteractionEnabled = true
@@ -106,8 +112,9 @@ final class TVProfileForegroundWindow<Content: View> {
 
     func show(over source: UIWindow, content: Content) {
         guard let scene = source.windowScene else { return }
-        if let host = window?.rootViewController as? UIHostingController<Content> {
-            host.rootView = content
+        let root = ShieldRoot(content: content)
+        if let shieldHost {
+            shieldHost.rootView = root
             return
         }
         coveredWindow = source
@@ -119,9 +126,10 @@ final class TVProfileForegroundWindow<Content: View> {
         let shield = UIWindow(windowScene: scene)
         shield.windowLevel = source.windowLevel + 1
         shield.backgroundColor = .black
-        let host = UIHostingController(rootView: content)
+        let host = UIHostingController(rootView: root)
         host.view.backgroundColor = .black
         shield.rootViewController = host
+        shieldHost = host
         window = shield
         shield.makeKeyAndVisible()
     }
@@ -130,6 +138,7 @@ final class TVProfileForegroundWindow<Content: View> {
         guard let window else { return }
         let restoreKeyWindow = window.isKeyWindow
         window.isHidden = true
+        shieldHost = nil
         window.rootViewController = nil
         self.window = nil
         coveredWindow?.isUserInteractionEnabled = previousInteractionEnabled
@@ -174,7 +183,8 @@ struct TVProfileForegroundShield<Content: View>: UIViewRepresentable {
         }
 
         func attach(to source: UIWindow?) {
-            // Full-screen covers detach the root anchor without ending its lifetime.
+            // A full-screen cover can detach the root anchor without ending its
+            // lifetime, so a missing source must not clear the window.
             if let source { sourceWindow = source }
             updatePresentation()
         }
@@ -182,7 +192,8 @@ struct TVProfileForegroundShield<Content: View>: UIViewRepresentable {
         private func armObservation() {
             observationGeneration &+= 1
             let generation = observationGeneration
-            // A covered SwiftUI root can stop updating, including on later departures.
+            // A covered SwiftUI root can stop updating, so foreground protection must
+            // observe the lock independently on subsequent departures.
             withObservationTracking {
                 _ = flow?.isForegroundLocked
             } onChange: { [weak self] in

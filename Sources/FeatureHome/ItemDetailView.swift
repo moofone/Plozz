@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
 import CoreNetworking
 import SwiftUI
+import TrackerSettingsUI
 import CoreModels
 import CoreUI
 import FeatureHomeCore
@@ -8,121 +9,59 @@ import FeatureHomeCore
 import UIKit
 #endif
 
-/// Item detail screen: backdrop hero, metadata, Play/Resume, and children.
 public struct ItemDetailView: View {
     @State private var viewModel: ItemDetailViewModel
     private let spoilerSettings: SpoilerSettings
     private let onPlay: (MediaItem) -> Void
     private let onSelectChild: (MediaItem) -> Void
-    /// Routes a context-menu navigation action ("Episode Info", "Go to Season")
-    /// to this page's own navigation stack.
-    ///
-    /// Passed in rather than read from `Environment`: a `navigationDestination`
-    /// destination does not inherit environment installed on the stack that owns
-    /// it, so an environment-based router is silently nil on every pushed page —
-    /// which dropped these actions from every menu inside a detail page while
-    /// they kept working on the stack's root content.
+    /// A pushed navigationDestination can miss the router installed on the owning stack, so
+    /// pass the navigation handler directly.
     private let onNavigate: ((MediaItem) -> Void)?
-    /// Opens a cast member, told which account the *loaded* detail came from.
-    ///
-    /// The account has to be bound here rather than by the host, because only the
-    /// loaded detail knows its real source: the item a host pushes with is a seed
-    /// (and for a cross-server merged title may name no account at all), whereas
-    /// the cast on screen belongs to whichever server actually answered.
+    /// Cast IDs belong to the server that answered the detail request. A merged navigation seed
+    /// may not name that account.
     private let onSelectPerson: ((MediaPerson, String?) -> Void)?
     private let onSelectTag: ((String, MediaItem) -> Void)?
-    /// Detail-page depth for this navigation stack. Passed in for the same reason
-    /// as `onNavigate`: a `navigationDestination` destination does not inherit
-    /// environment installed on the stack that owns it.
     private let stackDepth: DetailStackDepth?
     @State private var pageIdentity = UUID()
     @State private var isPageVisible = false
     @State private var playbackPreparation = DetailPlaybackPreparationCoordinator()
+    @State private var movieCheckAttempt = 0
+    @Environment(\.detailPlaybackPreparationAllowed) private var preparationAllowed
     @State private var preparationSourceSwitch = UUID()
     @State private var isPreparationSourceSwitching = false
-    /// Fast/local trailer resolver. A nil result leaves the static detail hero;
-    /// online YouTube autoplay remains deliberately out of the first version.
     private let heroTrailerResolver: HeroTrailerResolving
-    /// Evaluated on exit, when the router knows which surface is receiving the
-    /// player. Merely belonging to Home's navigation stack is not a handoff.
     private let preservesHeroTrailerOnDisappear: @MainActor (String) -> Bool
-    /// Whether the opened item is a not-in-library **discovery** (Seerr) title.
-    /// When `true` the page renders a request-focused hero (no children rail,
-    /// server/version pickers, watchlist/watched actions) instead of the library
-    /// detail layout, and a season/series discovery title is NOT routed into
-    /// `SeriesDetailView` (which expects real library seasons/episodes).
     private var isDiscoveryItem: Bool { viewModel.isDiscoveryItem }
-    /// Whether Seerr is currently connected — gates the discovery Request pill.
     private let seerConnected: Bool
-    /// The active profile's live discovery policy. Gates only the IPTV hero's
-    /// "Request a better version" button (and its lookup); evaluated at each use so a profile
-    /// change during an async lookup is seen.
-    private let allowsIPTVSeerr: @MainActor () -> Bool
-    /// One-tap Seerr request for a not-in-library discovery title. Returns a
-    /// provider-agnostic ``MediaRequestActionResult`` — a status on success (the
-    /// pill flips to Requested/Downloading), or a user-facing failure the page
-    /// surfaces as an alert. Only used on the discovery page.
     private let onRequest: ((MediaItem) async -> MediaRequestActionResult)?
-    /// Season-level Seerr coverage for a normal playable library series.
     private let requestAvailabilityRefresh: (@Sendable (MediaItem) async -> MediaRequestAvailability?)?
-    /// Requests explicit season numbers for a playable library series.
     private let onRequestSeasons: ((MediaItem, [Int]) async -> MediaRequestActionResult)?
-    /// Display name of the Seerr user the active profile requests as, when mapped.
-    /// Drives the "Request as <name>" pill so a shared-TV request's identity is
-    /// visible **before** the press. `nil` = requests run as admin.
+    /// A nil acting name means Seerr requests run as the unrestricted admin.
     private let requestActingName: String?
-    /// Whether requesting as **admin** (unmapped) should show a confirm step
-    /// first — used in a multi-profile household so a member on an unmapped
-    /// profile doesn't silently one-tap-request (and possibly auto-approve) as the
-    /// unrestricted admin.
     private let confirmAdminRequest: Bool
-    /// When this detail is a series opened via "Go to Season", the season to
-    /// pre-select on the series page. Ignored for non-series items.
     private let initialSeasonID: String?
-    /// When a series is opened by tapping one of its episodes (rather than the
-    /// series itself), the tapped episode. The series page then opens with this
-    /// episode fronted in the hero (Play targets it), its season selected, the
-    /// episode row pre-scrolled to it, and focus on the hero Play button.
     private let initialEpisode: MediaItem?
-    /// Lands initial focus on the hero Play button (top) rather than letting tvOS
-    /// pick a bottom-anchored control in the full-screen hero — which would make
-    /// it auto-scroll the page down on arrival. Mirrors `SeriesDetailView`.
     @FocusState private var playFocused: Bool
+    @State private var movieReceded = false
+    @State private var movieTransitionID: UUID?
+    @State private var movieHeroReady = false
+    @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.seasonRequestContextID) private var seasonRequestContextID
-    @Environment(\.mediaRequestAudio) private var requestAudioActions
     @FocusState private var emptyBackFocused: Bool
-    /// The Seerr audio choice for a discovery movie, reloaded after each
-    /// request or switch. `nil` hides it.
-    @State private var requestAudio: MediaRequestAudioState?
-    @State private var requestAudioReload = 0
 
-    /// This device's capabilities, used only as a conservative ordering hint for
-    /// the smart default version/server. Actual delivery is resolved at play time.
     private let capabilities: MediaCapabilities
-    /// Persists the user's per-title preferred version (creative addition), so a
-    /// title reopens on the version they last chose rather than the default.
     private let versionPreferences: VersionPreferenceStoring
-    /// The user's explicit version override for this visit. `nil` means "use the
-    /// remembered preference, else the smart recommended default".
     @State private var versionOverride: String?
     @State private var linkedPlaybackItem: MediaItem?
-    /// The user's explicit server override for this visit (an `Account.id`). `nil`
-    /// means "use the cross-server best-source default". Cleared sources reset it.
     @State private var sourceOverride: String?
-    /// Optimistic availability override applied the instant the user taps Request
-    /// on a discovery title, so the pill flips to Requested/Downloading without
-    /// waiting for the next fetch; reconciled with the server's returned status
-    /// (or cleared on failure so Request returns for a retry). Mirrors the Home
-    /// hero's `requestOverrides` pattern.
+    @State private var isMovieRequestInFlight = false
+    @State private var checkingLibrary = false
     @State private var requestOverride: MediaAvailabilityStatus?
-    /// A pending request failure to surface as an alert (title + optional message),
-    /// set from the ``MediaRequestActionResult`` when a request is rejected.
     @State private var requestFailure: RequestFailureAlert?
-    /// Drives the "Request as Admin?" confirmation dialog for the unmapped case.
     @State private var showingAdminConfirm = false
     @State private var pendingAdminRequest: PendingRequestIntent?
     @State private var seasonRequestState = SeasonRequestState()
@@ -133,24 +72,12 @@ public struct ItemDetailView: View {
     @State private var seasonRequestAvailabilityFailed = false
     @State private var seasonRequestRetryToken = 0
     @State private var isSeasonRequestInFlight = false
-    /// The parent series of an IPTV episode page, whose TMDB id Seerr needs.
-    @State private var iptvParentSeries: MediaItem?
-    @State private var showingIPTVSeasonChooser = false
-    /// The open "Request a better version" sheet's model; `nil` when closed.
-    @State private var betterVersionModel: IPTVBetterVersionModel?
-    /// Runs once the sheet has finished dismissing, so the request's own dialogs
-    /// (admin confirmation, season chooser, failure alert) don't race the dismissal.
-    @State private var afterBetterVersionSheet: (() -> Void)?
-    /// One-time acknowledgement of the "requests as unrestricted admin" explainer.
-    /// Device-wide (shared with any other request surface via this key): once the
-    /// user has confirmed an admin request once, we don't nag on every subsequent
-    /// request — intentionally requesting as admin is a legitimate choice. Mapping
-    /// a profile to a Seerr user avoids the admin path (and this prompt) entirely.
+    @State private var seasonRequestPollCount = 0
+    @State private var lastFulfilledSeasonRefreshKey: String?
     @AppStorage("seerr.adminRequestAcknowledged") private var adminRequestAcknowledged = false
     @Environment(HeroTrailerController.self) private var heroTrailerController
     @Environment(HeroBackgroundSettingsModel.self) private var heroBackground
 
-    /// A user-facing request failure, wrapped for `.alert(item:)`.
     private struct RequestFailureAlert: Identifiable {
         let id = UUID()
         let title: Text
@@ -177,7 +104,6 @@ public struct ItemDetailView: View {
         initialEpisode: MediaItem? = nil,
         linkedPlaybackItem: MediaItem? = nil,
         seerConnected: Bool = false,
-        allowsIPTVSeerr: @escaping @MainActor () -> Bool = { true },
         onRequest: ((MediaItem) async -> MediaRequestActionResult)? = nil,
         requestAvailabilityRefresh: (@Sendable (MediaItem) async -> MediaRequestAvailability?)? = nil,
         onRequestSeasons: ((MediaItem, [Int]) async -> MediaRequestActionResult)? = nil,
@@ -201,7 +127,6 @@ public struct ItemDetailView: View {
         _linkedPlaybackItem = State(initialValue: linkedPlaybackItem)
         _versionOverride = State(initialValue: linkedPlaybackItem?.selectedVersionID)
         self.seerConnected = seerConnected
-        self.allowsIPTVSeerr = allowsIPTVSeerr
         self.onRequest = onRequest
         self.requestAvailabilityRefresh = requestAvailabilityRefresh
         self.onRequestSeasons = onRequestSeasons
@@ -218,21 +143,9 @@ public struct ItemDetailView: View {
             state: viewModel.state,
             onRetry: { Task { await viewModel.load() } }
         ) { detail in
-            // A season never has its own page: ItemDetailViewModel transparently
-            // redirects a season load to its parent series, so by the time we
-            // render here a season has become a `.series`. `container` only ever
-            // serves movies, episodes, folders and collections.
             if isShed {
-                // Buried under two or more pages: build nothing. Keeps this page's
-                // artwork out of memory and its subtree out of every diff pass,
-                // while the surrounding modifiers (`.task`, the DetailStackDepth
-                // bookkeeping in `.onAppear`/`.onDisappear`) stay attached and
-                // unaffected — so the page re-inflates in place when uncovered.
                 Color.clear
             } else if isDiscoveryItem {
-                // Rich provider-independent detail: same hero/information/cast/
-                // related composition as an owned title, with Play/library
-                // mutations gated off and Request/Trailer left available.
                 container(detail)
             } else if detail.item.kind == .series {
                 SeriesDetailView(
@@ -244,27 +157,26 @@ public struct ItemDetailView: View {
                     viewModel: viewModel,
                     spoilerSettings: spoilerSettings,
                     onPlay: onPlay,
-                    requestAvailability: seasonRequestAvailability?.markingPresentInLibrary(
-                        detail.children.compactMap { child in
-                            child.kind == .season || child.kind == .episode ? child.seasonNumber : nil
-                        }
-                    ),
+                    requestAvailability: viewModel.currentSourceForDisplay?.providerKind == .iptv
+                        ? seasonRequestAvailability
+                        : seasonRequestAvailability?.markingPresentInLibrary(
+                            detail.children.compactMap { child in
+                                (child.kind == .season || child.kind == .episode)
+                                    && child.locallyValidatedPlayableSource
+                                    ? child.seasonNumber : nil
+                            }
+                        ),
                     requestAvailabilityFailed: seasonRequestAvailabilityFailed,
-                    onRefreshRequests: { seasonRequestRetryToken += 1 },
+                    onRefreshRequests: {
+                        seasonRequestPollCount = 0
+                        lastFulfilledSeasonRefreshKey = nil
+                        seasonRequestRetryToken += 1
+                    },
                     isRequestingSeasons: isSeasonRequestInFlight,
                     onRequestSeasons: onRequestSeasons == nil ? nil : { seasons in
                         requestTapped(detail.item, seasons: seasons)
                     },
-                    iptvSeerr: { iptvSeerrPresentation(for: $0) },
-                    onIPTVSeerrRequest: { iptvSeerrRequestTapped($0) },
                     onSelectServer: { source in
-                        // Switch to the chosen server's copy of this show IN PLACE
-                        // (reload its seasons/episodes) rather than pushing a new
-                        // page — so the cross-server picker doesn't grow the back
-                        // stack. SeriesDetailView preserves the fronted episode by
-                        // its season+episode NUMBER across the switch (per-server
-                        // ids differ). Movies already switch in place via state
-                        // override; this brings series to parity.
                         switchPreparationSource(source.accountID)
                     },
                     onSelectRelated: onSelectChild,
@@ -282,10 +194,9 @@ public struct ItemDetailView: View {
             } else if isEmptyContainer(detail) {
                 emptyFolderState(detail.item)
             } else if isLoadingContainer(detail) {
-                // A folder/collection whose children haven't arrived yet has NO
-                // focusable element in `container` (no Play button, no rail, no
-                // picker) — on tvOS that makes Menu quit the app. Show a focusable
-                // loading placeholder for the whole fetch so Back always works.
+                // Keep a focusable Back control while a folder is loading or empty.
+                // With no focus target, tvOS Menu can exit the app instead of
+                // popping the page.
                 loadingFolderState(detail.item)
             } else {
                 container(detail)
@@ -295,7 +206,6 @@ public struct ItemDetailView: View {
         .artworkGradientBackground(
             scope: ObjectIdentifier(viewModel), isVisible: isPageVisible && !hasChildOnTop
         )
-        // Detail is a full-screen sub-page: hide the top tab bar.
         .toolbar(.hidden, for: .tabBar)
         .cinematicDetailPage(isEnabled:
             initialEpisode != nil
@@ -307,8 +217,6 @@ public struct ItemDetailView: View {
                 || viewModel.state.value?.item.kind == .series
                 || viewModel.state.value?.item.kind == .season
         )
-        // A seeded page only paints the hero, so it is not finished: loadIfNeeded
-        // still fetches its detail and children (seasons/episodes).
         .task(id: locale.identifier) {
             viewModel.updateMetadataLanguage(locale.identifier)
             await viewModel.loadIfNeeded()
@@ -331,6 +239,14 @@ public struct ItemDetailView: View {
             isActive: isTrailerOwner && !isPreparationSourceSwitching,
             coordinator: playbackPreparation
         )
+        .task(id: movieCheckID) {
+            guard movieCheckID != nil, let item = viewModel.state.value?.item else { return }
+            if streamCheck(for: item) == .unavailable {
+                await viewModel.loadUnavailableMovieRelease(for: item)
+            } else {
+                await viewModel.checkMovieStreams(for: item)
+            }
+        }
         .alert("Couldn't load versions", isPresented: Binding(
             get: { viewModel.playbackInventoryRetryError != nil },
             set: { if !$0 { viewModel.playbackInventoryRetryError = nil } }
@@ -365,33 +281,26 @@ public struct ItemDetailView: View {
                 Task { await viewModel.reload() }
             }
         }
-        .task(id: iptvParentSeriesKey) {
-            guard let item = viewModel.state.value?.item, initialEpisode == nil, !isDiscoveryItem,
-                  IPTVSeerrRequestState.needsParentSeries(
-                      for: item, providerKind: iptvProviderKind, seerConnected: seerConnected,
-                      allowsDiscovery: allowsIPTVSeerr()
-                  ) else {
-                iptvParentSeries = nil
-                return
-            }
-            iptvParentSeries = await viewModel.parentSeriesForRequest()
+        .onChange(of: seasonRequestContextID) { _, _ in
+            if !isMovieRequestInFlight { requestOverride = nil }
         }
         .task(id: seasonRequestRefreshKey) {
             await refreshVisibleSeasonRequests()
         }
-        .task(id: requestAudioKey) {
-            guard let requestAudioActions, seerConnected, isDiscoveryItem,
-                  let item = viewModel.state.value?.item, item.kind == .movie || item.kind == .series
-            else { requestAudio = nil; return }
-            let state = await requestAudioActions.state(item)
-            guard !Task.isCancelled else { return }
-            requestAudio = state
+        .task(id: checkingLibrary) {
+            guard checkingLibrary else { return }
+            defer { checkingLibrary = false }
+            await viewModel.refreshDiscoveryStatusNow()
+            if !Task.isCancelled, isDiscoveryItem, viewModel.state.value?.item.availability?.reportsLibraryCopy == true {
+                requestFailure = RequestFailureAlert(title: Text("No matching title in your libraries."), message: nil)
+            }
         }
         .task(id: heroBackground.settings.trailerSources) {
             await viewModel.refreshTrailerPolicy()
         }
         .task(id: heroTrailerTaskID) {
             guard let item = viewModel.state.value?.item else { return }
+            HandoffDiagnostics.emit("trailer DETAIL item=\(HandoffDiagnostics.correlationID(item.id)) enabled=\(heroBackground.settings.detailTrailerEnabled) owner=\(isTrailerOwner)")
             guard isTrailerOwner else {
                 if isPageVisible || !preservesHeroTrailerOnDisappear(item.id) {
                     heroTrailerController.stop(ifShowing: item.id, ownedBy: trailerHandlerOwnerID)
@@ -408,16 +317,10 @@ public struct ItemDetailView: View {
                !heroTrailerController.isShowing(item.id) {
                 heroTrailerController.stop()
             }
-            // Detail owns end-of-item while it is frontmost. This replaces Home's
-            // page-advance callback so the hidden carousel cannot start a
-            // different title behind this detail page.
             let ownerID = trailerHandlerOwnerID
             heroTrailerController.setEndHandler(ownerID: ownerID) {
                 heroTrailerController.stop(ifShowing: item.id, ownedBy: ownerID)
             }
-            // Home→detail continuity: if the shared controller already has this
-            // item, do nothing — the picture keeps rolling (and keeps its live
-            // session mute) while metadata swaps.
             guard !heroTrailerController.isShowing(item.id) else {
                 heroTrailerController.claimSurface(.detail, itemID: item.id)
                 heroTrailerController.setPaused(false, surfaceRole: .detail)
@@ -456,33 +359,6 @@ public struct ItemDetailView: View {
         } message: {
             Text("This profile isn’t linked to a Seerr user, so the request is made as the unrestricted admin. Link a user in Settings to track requests per person.")
         }
-        #if os(tvOS)
-        .sheet(isPresented: betterVersionSheetPresented, onDismiss: {
-            let action = afterBetterVersionSheet
-            afterBetterVersionSheet = nil
-            action?()
-        }) {
-            betterVersionSheetContent()
-        }
-        // A different title, source or profile policy ends the sheet's lookups with it.
-        .onChange(of: iptvParentSeriesKey) { closeBetterVersionSheet() }
-        #endif
-        .confirmationDialog("Request Seasons", isPresented: $showingIPTVSeasonChooser, titleVisibility: .visible) {
-            if let availability = seasonRequestAvailability, let subject = iptvRequestSubject {
-                SeasonRequestMenuContent(
-                    availability: availability,
-                    requestAllTitle: "Request All Seasons",
-                    isSubmitting: isSeasonRequestInFlight,
-                    refreshFailed: seasonRequestAvailabilityFailed,
-                    onRefresh: { seasonRequestRetryToken += 1 },
-                    onRequest: { seasons in
-                        showingIPTVSeasonChooser = false
-                        requestTapped(subject, seasons: seasons)
-                    }
-                )
-            }
-            Button("Cancel", role: .cancel) { showingIPTVSeasonChooser = false }
-        }
         .alert(item: $requestFailure) { failure in
             Alert(
                 title: failure.title,
@@ -503,20 +379,10 @@ public struct ItemDetailView: View {
         )
         #endif
         .mediaItemNavigator(onNavigate, preservingInherited: true)
-        // A push does not disappear the page beneath it, so a page can only learn
-        // it has been covered from the *child's* lifecycle — see DetailStackDepth.
+        // Pushing a child can leave the covered page mounted without calling onDisappear,
+        // so coverage must be reported by the child.
         .onAppear { stackDepth?.pageAppeared(pageIdentity) }
         .onDisappear { stackDepth?.pageDismissed(pageIdentity) }
-        // Bound from the loaded detail, which is the only thing that knows which
-        // server answered for this title — and therefore whose person ids the
-        // cast list holds.
-        // Installed ONLY when this page was actually given somewhere to push a
-        // person. Installing unconditionally overrode any ancestor-provided
-        // navigator with a closure that called a nil handler — so a construction
-        // site that forgot `onSelectPerson` produced a cast row that focused and
-        // pressed normally and silently did nothing, with no ancestor able to
-        // rescue it. Four of this page's six construction sites had done exactly
-        // that.
         .mediaPersonNavigator(
             onSelectPerson.map { handler in
                 { person in
@@ -537,16 +403,8 @@ public struct ItemDetailView: View {
 
     private var trailerHandlerOwnerID: String { "detail-\(pageIdentity)" }
 
-    /// Layout for non-series detail: a hero plus, for seasons/folders/collections,
-    /// a single rail of children. Movies and episodes show just the hero + Play.
     private static let topAnchorID = "item-hero-top"
 
-    /// Handles a Request tap: confirm ONCE for the unmapped admin case in a
-    /// household (see `confirmAdminRequest`) so a member on an unmapped profile is
-    /// told their request goes as the unrestricted admin — but only until they've
-    /// acknowledged it once (intentional admin use shouldn't nag every time).
-    /// Mapped requests, and everything after the one-time acknowledgement, fire
-    /// directly.
     private func requestTapped(_ item: MediaItem, seasons: [Int]? = nil) {
         let intent = PendingRequestIntent(item: item, seasons: seasons)
         if confirmAdminRequest && requestActingName == nil && !adminRequestAcknowledged {
@@ -557,68 +415,27 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// Sends a one-tap Seerr request for a discovery title, optimistically flipping
-    /// the pill to Requested/Downloading immediately, then reconciling with the
-    /// returned result: a success keeps the new status; a failure clears the
-    /// optimistic override (so Request returns for a retry) and surfaces an alert.
     private func performRequest(_ intent: PendingRequestIntent) {
         if let seasons = intent.seasons {
             performSeasonRequest(intent.item, seasons: seasons)
             return
         }
-        guard let onRequest else { return }
-        requestOverride = .pending
+        guard let onRequest, !isMovieRequestInFlight else { return }
+        isMovieRequestInFlight = true
         Task {
             let result = await onRequest(intent.item)
-            // The optimistic override already changed the key while the request
-            // was in flight; reload once it has landed so the pill names the
-            // audio Seerr actually recorded.
-            defer { requestAudioReload &+= 1 }
+            isMovieRequestInFlight = false
             if let status = result.status {
                 requestOverride = status
-                if iptvRequestSubject != nil { seasonRequestRetryToken += 1 }
+                if status == .pending { await viewModel.refreshDiscoveryStatusNow() }
             } else {
                 requestOverride = nil
                 if let message = result.confirmation {
-                    requestFailure = RequestFailureAlert(title: Text(verbatim: "Seerr"), message: .copy(message))
+                    requestFailure = RequestFailureAlert(title: Text("Requests"), message: .copy(message))
                 } else if let title = result.failureTitle {
                     requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
                 }
             }
-        }
-    }
-
-    private var requestAudioKey: String {
-        let item = viewModel.state.value?.item
-        return "\(item?.id ?? "")|\(String(describing: requestOverride))|\(seasonRequestContextID)|\(requestAudioReload)"
-    }
-
-    private func selectRequestAudio(_ audio: MediaRequestAudio, for item: MediaItem) {
-        requestAudioActions?.select(audio, item)
-        requestAudio?.selected = audio
-    }
-
-    /// Picks the resolution; an audio pick without a profile at it falls back
-    /// to Best Available so Request never asks for a missing profile.
-    private func selectRequestVideo(_ video: MediaRequestVideo, for item: MediaItem) {
-        guard let requestAudioActions, var state = requestAudio else { return }
-        requestAudioActions.selectVideo(video, item)
-        let previous = state.selected
-        let audio = state.selectVideo(video)
-        if audio != previous, item.kind == .movie { requestAudioActions.select(audio, item) }
-        requestAudio = state
-    }
-
-    /// Moves the open request to Best Available, then reloads the choice.
-    private func switchToBestAvailable(_ item: MediaItem) {
-        guard let requestAudioActions else { return }
-        Task {
-            let result = await requestAudioActions.switchToBestAvailable(item)
-            if let status = result.status { requestOverride = status }
-            if let title = result.failureTitle {
-                requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
-            }
-            requestAudioReload &+= 1
         }
     }
 
@@ -635,130 +452,27 @@ public struct ItemDetailView: View {
         Task {
             let result = await onRequestSeasons(item, selected)
             guard seasonRequestScope == scope else { return }
-            // A sent request clears the one-time resolution pick; show the default again.
-            requestAudioReload &+= 1
-            if result.status != nil { seasonRequestState.accept(selected) }
+            if result.status != nil {
+                seasonRequestState.accept(selected)
+                seasonRequestPollCount = 0
+            }
             isSeasonRequestInFlight = false
             seasonRequestRetryToken += 1
             if let message = result.confirmation {
-                requestFailure = RequestFailureAlert(title: Text(verbatim: "Seerr"), message: .copy(message))
+                requestFailure = RequestFailureAlert(title: Text("Requests"), message: .copy(message))
             } else if let title = result.failureTitle {
                 requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
             }
         }
     }
 
-    /// The title whose Seerr coverage this page tracks: a library series with a
-    /// TMDB id, or the IPTV movie / IPTV episode's series behind the hero's
-    /// "Request a better version" button.
-    private var seasonRequestSubject: MediaItem? {
-        guard seerConnected, let item = viewModel.state.value?.item else { return nil }
-        if item.kind == .series, item.providerIDs["Tmdb"] != nil { return item }
-        return iptvRequestSubject
-    }
-
-    private var iptvProviderKind: ProviderKind? { viewModel.currentSourceForDisplay?.providerKind }
-
-    /// The Seerr subject for an IPTV movie, episode (its series) or series page.
-    /// tvOS only; `nil` everywhere else.
-    private var iptvRequestSubject: MediaItem? {
-        #if os(tvOS)
-        guard !isDiscoveryItem, let item = viewModel.state.value?.item else { return nil }
-        // A series page seeded with its tapped episode is not an episode page.
-        if item.kind == .episode, initialEpisode != nil { return nil }
-        return IPTVSeerrRequestState.subject(
-            for: item,
-            providerKind: iptvProviderKind,
-            seerConnected: seerConnected,
-            parentSeries: iptvParentSeries.flatMap { $0.id == item.seriesID ? $0 : nil },
-            allowsDiscovery: allowsIPTVSeerr()
-        )
-        #else
-        return nil
-        #endif
-    }
-
-    private var iptvParentSeriesKey: String {
-        let item = viewModel.state.value?.item
-        return "\(item?.id ?? "-")|\(item?.sourceAccountID ?? "_")|\(seerConnected)|\(allowsIPTVSeerr())|\(iptvProviderKind?.rawValue ?? "-")"
-    }
-
-    /// The button for `item` (the movie, or the episode fronted by the hero), once
-    /// Seerr's state has resolved and the matching request handler exists.
-    private func iptvSeerrPresentation(for item: MediaItem) -> IPTVSeerrRequestState.Presentation? {
-        guard iptvRequestSubject != nil, requestAvailabilityRefresh != nil,
-              seasonRequestAvailabilityResolved, !seasonRequestAvailabilityFailed
-        else { return nil }
-        if item.kind == .movie {
-            guard onRequest != nil else { return nil }
-        } else {
-            guard onRequestSeasons != nil else { return nil }
-        }
-        return IPTVSeerrRequestState.presentation(
-            for: item, availability: seasonRequestAvailability, optimisticStatus: requestOverride
-        )
-    }
-
-    /// Opens the "Request a better version" sheet for `item` (the movie, or the episode
-    /// fronted by the hero). Nothing is read until the sheet appears.
-    private func iptvSeerrRequestTapped(_ item: MediaItem) {
-        guard let subject = iptvRequestSubject, let requestAvailabilityRefresh else { return }
-        betterVersionModel = IPTVBetterVersionModel(
-            item: item, seerrSubject: subject,
-            lookupAvailability: requestAvailabilityRefresh,
-            probeStream: viewModel.streamQualityProber,
-            isAllowed: allowsIPTVSeerr
-        )
-    }
-
-    /// A movie goes through the ordinary request flow; an episode opens the season
-    /// chooser for its series.
-    private func performIPTVSeerrRequest() {
-        guard let subject = iptvRequestSubject else { return }
-        if subject.kind == .movie {
-            requestTapped(subject)
-        } else {
-            showingIPTVSeasonChooser = true
-        }
-    }
-
-    private func closeBetterVersionSheet() {
-        betterVersionModel?.cancel()
-        betterVersionModel = nil
-    }
-
-    #if os(tvOS)
-    private var betterVersionSheetPresented: Binding<Bool> {
-        Binding(
-            get: { betterVersionModel != nil },
-            set: { if !$0 { closeBetterVersionSheet() } }
-        )
-    }
-
-    @ViewBuilder
-    private func betterVersionSheetContent() -> some View {
-        if let model = betterVersionModel {
-            IPTVBetterVersionSheet(
-                model: model,
-                onRequest: {
-                    model.submitRequest {
-                        afterBetterVersionSheet = {
-                            // The policy may have flipped while the sheet was dismissing.
-                            guard allowsIPTVSeerr() else { return }
-                            performIPTVSeerrRequest()
-                        }
-                        closeBetterVersionSheet()
-                    }
-                },
-                onClose: { closeBetterVersionSheet() }
-            )
-        }
-    }
-    #endif
-
     private var seasonRequestScopeKey: String {
-        guard let item = seasonRequestSubject else { return "disabled" }
-        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(item.requestTMDbID.map(String.init) ?? "")"
+        guard seerConnected,
+              let item = viewModel.state.value?.item,
+              item.kind == .series,
+              let tmdbID = item.requestTMDbID
+        else { return "disabled" }
+        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(tmdbID)"
     }
 
     private var seasonRequestRefreshKey: String {
@@ -774,35 +488,42 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityResolved = false
             seasonRequestAvailabilityFailed = false
             isSeasonRequestInFlight = false
+            seasonRequestPollCount = 0
+            lastFulfilledSeasonRefreshKey = nil
             pendingAdminRequest = nil
             showingAdminConfirm = false
         }
         guard scenePhase == .active, !hasChildOnTop else { return }
         repeat {
-            await refreshSeasonRequestAvailability()
+            let currentPoll = seasonRequestPollCount
+            await refreshSeasonRequestAvailability(pollAttempt: currentPoll)
             guard !seasonRequestAvailabilityFailed,
-                  seasonRequestIsInFlight,
+                  seasonRequestAvailability?.seasons.contains(where: \.isInFlight) == true,
+                  let delay = Self.inFlightPollDelay(afterAttempt: currentPoll),
                   !Task.isCancelled else { return }
-            do { try await Task.sleep(for: .seconds(15)) }
+            seasonRequestPollCount = currentPoll + 1
+            do { try await Task.sleep(for: delay) }
             catch { return }
         } while !Task.isCancelled
     }
 
-    /// Whether Seerr still has work in flight for the tracked title, so the page
-    /// keeps polling: a season, or a requested/downloading movie.
-    private var seasonRequestIsInFlight: Bool {
-        guard let availability = seasonRequestAvailability else { return false }
-        if availability.seasons.contains(where: \.isInFlight) { return true }
-        return seasonRequestSubject?.kind == .movie
-            && (availability.status == .pending || availability.status == .processing)
+    /// Bounded stepped backoff for active in-flight season request polling (~10 min ceiling)
+    /// so a forgotten detail screen can never poll indefinitely.
+    private static func inFlightPollDelay(afterAttempt attempt: Int) -> Duration? {
+        switch attempt {
+        case 0..<8: return .seconds(15)
+        case 8..<16: return .seconds(30)
+        case 16..<20: return .seconds(60)
+        default: return nil
+        }
     }
 
-    private func refreshSeasonRequestAvailability() async {
+    private func refreshSeasonRequestAvailability(pollAttempt: Int = 0) async {
         let scope = seasonRequestScopeKey
         let refreshID = UUID()
         seasonRequestRefreshID = refreshID
         guard scope != "disabled",
-              let item = seasonRequestSubject,
+              let item = viewModel.state.value?.item,
               let requestAvailabilityRefresh
         else {
             seasonRequestState.reset()
@@ -810,6 +531,9 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityFailed = false
             return
         }
+        let previousSeasons = Dictionary(
+            uniqueKeysWithValues: (seasonRequestAvailability?.canonicalNumberedSeasons ?? []).map { ($0.number, $0) }
+        )
         if seasonRequestAvailability == nil {
             seasonRequestAvailabilityResolved = false
             seasonRequestAvailabilityFailed = false
@@ -821,8 +545,7 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityFailed = true
             return
         }
-        // Discovery titles own nothing; an IPTV copy must not hide the request.
-        let ownedSeasonNumbers = isDiscoveryItem || iptvRequestSubject != nil
+        let ownedSeasonNumbers = isDiscoveryItem
             ? Set<Int>()
             : await viewModel.ownedSeasonNumbersAcrossSources()
         guard !Task.isCancelled, seasonRequestScope == scope,
@@ -830,16 +553,42 @@ public struct ItemDetailView: View {
         seasonRequestState.apply(availability, presentInLibrary: Array(ownedSeasonNumbers))
         seasonRequestAvailabilityResolved = true
         seasonRequestAvailabilityFailed = false
+
+        guard !isDiscoveryItem else { return }
+        let availableSeasons = Set(availability.canonicalNumberedSeasons.compactMap { season -> Int? in
+            season.status == .available || season.status == .partiallyAvailable ? season.number : nil
+        })
+        let newlyAvailable = Set(availability.canonicalNumberedSeasons.compactMap { season -> Int? in
+            guard season.status == .available || season.status == .partiallyAvailable else { return nil }
+            guard let previous = previousSeasons[season.number] else { return nil }
+            return (previous.status != .available && previous.status != .partiallyAvailable) || previous.isInFlight
+                ? season.number : nil
+        })
+        // Only probe the media server during in-flight polling when a request is actively
+        // processing (not while sitting unapproved in an admin queue).
+        let processingSeasons = Set(
+            (seasonRequestAvailability?.canonicalNumberedSeasons ?? [])
+                .filter { $0.isInFlight && !$0.isAwaitingApproval }
+                .map(\.number)
+        )
+        let isViewingIPTVWithManagedAvailability =
+            viewModel.currentSourceForDisplay?.providerKind == .iptv && !availableSeasons.isEmpty
+        let shouldRefreshForInFlightPoll = pollAttempt > 0 && !processingSeasons.isEmpty
+        let refreshTargetSeasons = newlyAvailable
+            .union(isViewingIPTVWithManagedAvailability ? availableSeasons : [])
+            .union(shouldRefreshForInFlightPoll ? processingSeasons : [])
+        guard !refreshTargetSeasons.isEmpty else { return }
+
+        let signature = "\(scope)|\(pollAttempt > 0 ? "poll-\(pollAttempt)" : "avail")|\(refreshTargetSeasons.sorted())"
+        guard lastFulfilledSeasonRefreshKey != signature else { return }
+        lastFulfilledSeasonRefreshKey = signature
+        // Schedule on the ViewModel so changing `sources` or switching from IPTV to Jellyfin
+        // does not cancel reload() when SwiftUI restarts `.task(id: seasonRequestRefreshKey)`.
+        viewModel.scheduleLibraryRefreshAfterSeasonRequestFulfilled(requestedSeasons: refreshTargetSeasons)
     }
 
-    /// Whether the episode is this page's *subject* rather than a season/series
-    /// page's fronted child.
-    ///
-    /// `detail.item.kind` alone is not enough: an `EpisodeContextRoute` seeds the
-    /// tapped episode as `initialItem` for an instant first paint and only then
-    /// loads the series over it, so during that window the page is showing an
-    /// episode while genuinely being the *series* page. `initialEpisode` is set
-    /// on exactly that route and nowhere else, so it separates the two.
+    /// A series route can initially display the tapped episode as its seed, so item kind alone
+    /// cannot identify an episode page.
     private var presentsEpisodeAsSubject: Bool {
         initialEpisode == nil && viewModel.state.value?.item.kind == .episode
     }
@@ -869,32 +618,16 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// Whether another detail page is pushed on top of this one.
     private var hasChildOnTop: Bool {
         coveredBy > 0
     }
 
-    /// How many detail pages are stacked on top of this one.
     private var coveredBy: Int {
         stackDepth?.pagesCovering(pageIdentity) ?? 0
     }
 
-    /// Pages buried at least this deep stop building their content.
-    ///
-    /// A `NavigationStack` never disappears the page a push covers, so without
-    /// this every page ever visited stays fully built — holding its artwork and
-    /// re-participating in every SwiftUI invalidation pass. Measured on device:
-    /// ~22MB and a growing main-thread stall per level, reaching a 1076ms hitch
-    /// by the tenth push. Both symptoms are the same cause counted twice.
-    ///
-    /// Two, not one: the page directly under the top one is where a Back lands,
-    /// so keeping it built makes the common Back instant. Anything deeper needs
-    /// at least two presses to reach and can afford to rebuild — and its view
-    /// model is usually still in `detailViewModels` (an LRU of 4), so rebuilding
-    /// is a re-render rather than a re-fetch.
     private static let shedWhenCoveredBy = 2
 
-    /// Whether this page should stand down and render nothing.
     private var isShed: Bool { coveredBy >= Self.shedWhenCoveredBy }
 
     private func container(_ detail: ItemDetailViewModel.Detail) -> some View {
@@ -907,20 +640,16 @@ public struct ItemDetailView: View {
         let selectedPlayItem = linkedPlaybackItem.map {
             DetailPlaybackSelection.applyingResumeItem(detail.item, to: $0)
         } ?? selection.playItem
-        // A not-in-library Plex Discover title (a Watchlist movie the user doesn't
-        // own on any server) resolves to a global Discover stub with nothing to
-        // play — so it must NOT offer a dead Play button. The body (overview/cast/
-        // ratings) still renders; the Watchlist toggle keeps the row focusable.
-        // Cross-server discovery restores Play the instant it folds in a real copy.
         let hasValidatedPlayableSource =
             detail.item.hasPlayableLibraryTarget(additionalSources: sources)
         let usesExternalDetail = isDiscoveryItem
             || !hasValidatedPlayableSource
-        let canPlay = isPlayable(detail.item)
-            && hasValidatedPlayableSource
-        let effectiveAvailability = requestOverride ?? detail.item.availability
+        let check = streamCheck(for: detail.item)
+        let retry = inventoryRetry(for: detail.item, check: check)
+        let canPlay = isPlayable(detail.item) && hasValidatedPlayableSource && check == nil && retry == nil
         let requestCTA = MediaItem.heroCTA(
-            availability: effectiveAvailability,
+            availability: detail.item.availability,
+            requestOverride: requestOverride,
             downloadProgress: detail.item.downloadProgress,
             hasValidatedPlayableSource: hasValidatedPlayableSource,
             seerConnected: seerConnected,
@@ -929,48 +658,29 @@ public struct ItemDetailView: View {
         )
         let discoveryStatusLine: LocalizedStringResource? = {
             guard usesExternalDetail else { return nil }
-            // A schedule that has nothing to SAY must not silence the streaming
-            // line. Having fetched a schedule is not the same as having an
-            // upcoming episode: for a series that has ended, `heroLine` returns
-            // nil, and returning that directly meant the hero went from
-            // "Streaming on Starz" to blank the moment the schedule landed —
-            // which reads as the page losing information a second after opening.
             if detail.item.kind == .series,
                let schedule = detail.upcomingSchedule,
-               let line = SeriesUpcoming.heroLine(
-                   nextEpisode: schedule.upcomingEpisode,
-                   cadence: schedule.cadence,
-                   schedule: schedule.upcomingEpisodes
-               ) {
+               let line = SeriesUpcoming.heroLine(for: schedule) {
                 return line
             }
             return detail.externalAvailability?.primaryLine()
         }()
+        let stagesMovie = detail.item.kind == .movie && detail.children.isEmpty
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 32) {
+                VStack(alignment: .leading, spacing: stagesMovie ? 0 : 32) {
                     DetailHeroView(
                         item: detail.item,
                         heroHeightFraction: detail.children.isEmpty ? 1.0 : 0.8,
-                        // "Go to Episode" can open this page from outside
-                        // the show, so offer a way over to its parent.
                         offersParentNavigation: presentsEpisodeAsSubject,
                         presentsEpisodeStill: presentsEpisodeAsSubject,
+                        browserReceded: stagesMovie ? $movieReceded : nil,
                         scheduleLine: discoveryStatusLine,
                         spoilerSettings: spoilerSettings,
                         playTitle: canPlay ? selectedPlayItem.playActionTitle : nil,
                         onPlay: canPlay ? {
-                            // CRITICAL: re-resolve sources/versions from the
-                            // view model at FIRE time, not from the body-eval
-                            // capture. Without this, a tap that races a
-                            // discovery/snapshot update can fire the old
-                            // closure where the picker had already moved on
-                            // to a richer version set — picker highlights
-                            // 4K, play target still points at the originally-
-                            // opened 720p item. Reading viewModel.sources
-                            // here guarantees the play target derives from
-                            // the SAME source of truth the UI most recently
-                            // showed.
+                            // Discovery can change the version after SwiftUI captures the action.
+                            // Resolve Play at tap time.
                             let item = self.currentPlayItem(for: detail.item)
                             if !item.opensExternalSource { playbackPreparation.handoff(item) }
                             onPlay(item)
@@ -983,14 +693,14 @@ public struct ItemDetailView: View {
                             let item = self.currentPlayItem(for: detail.item)
                             onPlay(item.requestingExternalPlayer(player))
                         } : nil,
-                        showsPlayPlaceholder: !usesExternalDetail && DetailPlaybackSelection.showsPlayPlaceholder(
+                        showsPlayPlaceholder: check == .checking || retry != nil || (!usesExternalDetail && DetailPlaybackSelection.showsPlayPlaceholder(
                             for: detail.item, hasPlayTarget: canPlay,
                             childrenLoaded: detail.childrenLoaded,
                             seasonLoadState: nil
-                        ),
-                        onRetryPlaybackInventory: viewModel.hasNoPlaybackStreams(for: detail.item) ? {
-                            Task { await viewModel.retryPlaybackInventory(for: detail.item) }
-                        } : nil,
+                        )),
+                        movieStreamCheck: check,
+                        movieRelease: check == .unavailable ? viewModel.unavailableMovieRelease : nil,
+                        onRetryPlaybackInventory: retry,
                         isRetryingPlaybackInventory: viewModel.isRetryingPlaybackInventory(for: detail.item),
                         allowsDeferredActivation: isPageVisible && !hasChildOnTop,
                         deferredActionOwner: ObjectIdentifier(viewModel),
@@ -1001,28 +711,22 @@ public struct ItemDetailView: View {
                             if viewModel.canPlayTrailer(trailer) { onPlay(trailer) }
                         } },
                         trailerItem: viewModel.trailers.first,
-                        versions: usesExternalDetail ? [] : effectiveVersions,
+                        versions: usesExternalDetail || check != nil ? [] : effectiveVersions,
                         selectedVersionID: effectiveVersionID,
                         onSelectVersion: { id in selectVersion(id, for: detail.item) },
-                        loadVersions: viewModel.playbackVersionsLoader(for: detail.item),
+                        loadVersions: check == nil ? viewModel.playbackVersionsLoader(for: detail.item) : nil,
                         sources: usesExternalDetail ? [] : serverChoices,
                         offlineSourceAccountIDs: viewModel.unreachableSourceAccountIDs,
                         selectedSourceAccountID: effectiveSource?.accountID,
                         onSelectSource: serverChoices.count > 1 ? { id in selectSource(id) } : nil,
                         fallbackTechnicalBadges: detail.children.representativeTechnicalBadges,
                         playButtonFocus: $playFocused,
-                        // Whenever focus lands on (or moves between) any hero action
-                        // button, re-pin the page to the hero top.
                         onHeroActionFocused: {
-                            #if os(tvOS)
-                            guard !DetailTransitionNavigation.isRestoringSourcePage else { return }
-                            #endif
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
-                                proxy.scrollTo(Self.topAnchorID, anchor: .top)
-                            }
+                            restoreHero(using: proxy, stagesMovie: stagesMovie)
                         },
                         isDiscoveryItem: usesExternalDetail,
                         requestCTA: requestCTA,
+                        isRequestingMovie: isMovieRequestInFlight,
                         requestActingName: requestActingName,
                         onRequest: (
                             usesExternalDetail
@@ -1030,10 +734,8 @@ public struct ItemDetailView: View {
                                 && onRequest != nil
                                 && requestCTA == .request
                         ) ? { requestTapped(detail.item) } : nil,
-                        requestAudio: usesExternalDetail ? requestAudio : nil,
-                        onSelectRequestAudio: { audio in selectRequestAudio(audio, for: detail.item) },
-                        onSelectRequestVideo: { video in selectRequestVideo(video, for: detail.item) },
-                        onSwitchToBestAvailable: { switchToBestAvailable(detail.item) },
+                        onCheckLibrary: isDiscoveryItem && detail.item.kind == .movie
+                            && detail.item.availability?.reportsLibraryCopy == true ? { checkingLibrary = true } : nil,
                         seasonRequestAvailability:
                             usesExternalDetail && detail.item.kind == .series
                                 ? seasonRequestAvailability
@@ -1054,9 +756,7 @@ public struct ItemDetailView: View {
                                 : nil,
                         onRetrySeasonRequestAvailability: usesExternalDetail
                             ? { seasonRequestRetryToken &+= 1 }
-                            : nil,
-                        iptvSeerr: usesExternalDetail ? nil : iptvSeerrPresentation(for: detail.item),
-                        onIPTVSeerrRequest: { iptvSeerrRequestTapped($0) }
+                            : nil
                     )
                     .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                     .id(Self.topAnchorID)
@@ -1081,6 +781,32 @@ public struct ItemDetailView: View {
                             : effectiveVersions.first { $0.id == effectiveVersionID }
                                 ?? MediaVersion.synthesized(from: detail.item),
                         leadingInset: PlozzTheme.Metrics.heroLeadingPadding,
+                        movieReceded: stagesMovie ? $movieReceded : nil,
+                        // The compositor can start a queued Down as soon as the
+                        // destination mounts, without a round trip through Play.
+                        movieHeroReady: (movieHeroReady || legacyTV)
+                            && isPageVisible && !hasChildOnTop && scenePhase == .active,
+                        movieTransitionInFlight: movieTransitionID != nil,
+                        onMovieLoadingUp: {
+                            guard !hasChildOnTop else { return }
+                            restoreHero(using: proxy, stagesMovie: stagesMovie)
+                            playFocused = true
+                        },
+                        onMovieRowEntered: {
+                            guard !hasChildOnTop, !movieReceded else { return }
+                            #if os(tvOS)
+                            guard !DetailTransitionNavigation.isRestoringSourcePage else { return }
+                            #endif
+                            let reveal = UUID()
+                            movieTransitionID = reveal
+                            withAnimation(reduceMotion ? nil : SeriesHeroRevealTransition.ambient,
+                                          completionCriteria: .logicallyComplete) {
+                                movieReceded = true
+                                proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                            } completion: {
+                                if movieTransitionID == reveal { movieTransitionID = nil }
+                            }
+                        },
                         relatedEntries: viewModel.relatedTitlesLoader?.entries ?? [],
                         relatedHasResolved: viewModel.relatedTitlesLoader?.hasResolved ?? true,
                         onSelectRelated: onSelectChild,
@@ -1095,49 +821,50 @@ public struct ItemDetailView: View {
                     )
                 }
                 .padding(.bottom, PlozzTheme.Metrics.screenVerticalPadding)
-                // Cap the whole scroll column to the proposed (safe viewport)
-                // width so an over-wide row can't inflate the column past the
-                // viewport and pan the page sideways. The hero backdrop still
-                // paints edge-to-edge using its explicit screen-width frame.
                 .modifier(DetailForegroundWidth())
             }
-            // `.userInitiated` rather than the default `.automatic`: automatic is
-            // only a hint, and tvOS otherwise takes the topmost focusable element
-            // — which on an episode page is the show breadcrumb above the title,
-            // so the page opened focused on "leave" instead of "play".
+            .mdbListDetailRatings(for: detail.item, spoilers: spoilerSettings)
+            .scrollDisabled(stagesMovie && !movieReceded)
             .defaultFocus($playFocused, true, priority: .userInitiated)
             .task {
-                // An episode page puts a focusable breadcrumb above the title,
-                // and tvOS takes that topmost element on entry no matter what
-                // `defaultFocus` declares (tried at both `.automatic` and
-                // `.userInitiated`). Naming the target outright is what actually
-                // holds. Scoped to episodes so no other detail page changes.
+                // On episode pages tvOS can favor the topmost breadcrumb even with
+                // userInitiated default focus, so target Play explicitly.
                 if detail.item.kind == .episode, canPlay {
                     playFocused = true
                 }
             }
-            // Snap back to the hero top whenever Play regains focus (e.g. moving
-            // "up" from a children rail), animated so the page glides up smoothly.
-            // Without this the movie hero stays scrolled down after tvOS frames
-            // the bottom-anchored Play button on first focus.
             .onChange(of: playFocused) { _, focused in
-                #if os(tvOS)
-                guard !DetailTransitionNavigation.isRestoringSourcePage else { return }
-                #endif
-                if focused {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
-                        proxy.scrollTo(Self.topAnchorID, anchor: .top)
-                    }
-                }
+                if focused { restoreHero(using: proxy, stagesMovie: stagesMovie) }
             }
-            // Never clip a focused card's lift, shadow or border.
             .scrollClipDisabled()
             .modifier(DetailTopSafeAreaBreakout())
         }
     }
 
+    private func restoreHero(using proxy: ScrollViewProxy, stagesMovie: Bool) {
+        #if os(tvOS)
+        guard !DetailTransitionNavigation.isRestoringSourcePage, !hasChildOnTop else { return }
+        #endif
+        if stagesMovie {
+            movieHeroReady = true
+            guard movieReceded else { return }
+            #if os(tvOS)
+            if let item = viewModel.state.value?.item,
+               DetailTransitionNavigation.isTransferringMovieFocus(for: item) { return }
+            #endif
+        }
+        let animation = stagesMovie ? SeriesHeroRevealTransition.movieReturn : Animation.easeInOut(duration: 0.4)
+        let returning = stagesMovie ? UUID() : nil
+        movieTransitionID = returning
+        withAnimation(reduceMotion ? nil : animation) {
+            movieReceded = false
+            proxy.scrollTo(Self.topAnchorID, anchor: .top)
+        } completion: {
+            if movieTransitionID == returning { movieTransitionID = nil }
+        }
+    }
+
     private func isPlayable(_ item: MediaItem) -> Bool {
-        // An unaired episode has no file on any server yet.
         guard !item.isUpcomingUnaired else { return false }
         switch item.kind {
         case .movie, .episode, .video: return true
@@ -1145,9 +872,6 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// A folder/collection that finished loading with no playable contents. Only
-    /// these get the empty state — a series/season with no episodes keeps its
-    /// normal hero (its emptiness is a metadata gap, not a browse dead-end).
     private func isEmptyContainer(_ detail: ItemDetailViewModel.Detail) -> Bool {
         switch detail.item.kind {
         case .folder, .collection:
@@ -1157,12 +881,6 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// A folder/collection whose children are still being fetched (empty list,
-    /// not yet loaded). `container` renders nothing focusable for such an item —
-    /// no Play button, no children rail, no version/source picker — so on tvOS the
-    /// Menu button would exit the app instead of popping the page. We surface a
-    /// focusable loading placeholder (with a working Back) for the whole fetch,
-    /// which for a slow SMB share can be tens of seconds.
     private func isLoadingContainer(_ detail: ItemDetailViewModel.Detail) -> Bool {
         switch detail.item.kind {
         case .folder, .collection:
@@ -1172,12 +890,6 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// Shown when the user drills into a folder that holds no sub-folders and no
-    /// playable video (e.g. a folder of `.zip`s). Without this the page would be a
-    /// blank hero with NOTHING focusable — and on tvOS a screen with no focusable
-    /// element makes the Menu button exit the app instead of popping the page,
-    /// trapping the user. The focusable "Go Back" button both explains the empty
-    /// folder and restores a working Back.
     private func emptyFolderState(_ item: MediaItem) -> some View {
         VStack(spacing: 24) {
             Image(systemName: "folder")
@@ -1205,11 +917,6 @@ public struct ItemDetailView: View {
         .defaultFocus($emptyBackFocused, true)
     }
 
-    /// Shown while a folder's contents are still being listed (a slow SMB share
-    /// can take tens of seconds). Mirrors `emptyFolderState` but with a spinner
-    /// and no "empty" copy — its whole job is to keep a focusable element (the
-    /// Back button) on screen so tvOS never treats the page as focusless and lets
-    /// Menu quit the app mid-load.
     private func loadingFolderState(_ item: MediaItem) -> some View {
         VStack(spacing: 24) {
             ProgressView()
@@ -1257,8 +964,6 @@ public struct ItemDetailView: View {
         return playbackSelection(for: item).playItem
     }
 
-    /// Records the user's server choice for this visit and clears the version
-    /// override so the newly-selected server re-defaults to its own best version.
     private func selectSource(_ accountID: String) {
         playbackPreparation.invalidate()
         sourceOverride = accountID
@@ -1278,8 +983,6 @@ public struct ItemDetailView: View {
         }
     }
 
-    /// Records the user's version choice for this visit and remembers it for next
-    /// time, keyed per title (per series for an episode).
     private func selectVersion(_ id: String, for item: MediaItem) {
         playbackPreparation.invalidate()
         linkedPlaybackItem = nil
@@ -1291,19 +994,41 @@ public struct ItemDetailView: View {
             versionPreferences.setPreferredVersionDescriptor(nil, forTitle: key)
             return
         }
-        // Remember the exact file AND its shape: the id is what a movie returns
-        // to, the shape is what an episode can carry forward.
         versionPreferences.rememberVersion(version, forTitle: key)
     }
 
-    /// Stable key for the per-title version preference. Episodes share their
-    /// series' key so a whole show remembers one preferred version.
     private func versionPreferenceKey(for item: MediaItem) -> String {
         DetailPlaybackSelection.versionPreferenceKey(for: item)
     }
 
+    private func inventoryRetry(for item: MediaItem, check: ItemDetailViewModel.MovieStreamCheck?) -> (() -> Void)? {
+        if check == .failed { return { movieCheckAttempt += 1 } }
+        guard check != .unavailable, viewModel.hasNoPlaybackStreams(for: item) else { return nil }
+        return { Task { await viewModel.retryPlaybackInventory(for: item) } }
+    }
+
+    private func streamCheck(for item: MediaItem) -> ItemDetailViewModel.MovieStreamCheck? {
+        guard linkedPlaybackItem == nil, !OfflineMode.shared.isEnabled, !item.isUpcomingUnaired,
+              item.hasPlayableLibraryTarget(additionalSources: viewModel.sources),
+              let check = viewModel.movieStreamCheck(for: item) else { return nil }
+        let target = currentPlayItem(for: item)
+        guard target.id == item.id, target.sourceAccountID == item.sourceAccountID,
+              !target.opensExternalSource else { return nil }
+        return check
+    }
+
+    private var movieCheckID: String? {
+        guard isTrailerOwner, !isPreparationSourceSwitching, preparationAllowed, scenePhase == .active,
+              let item = viewModel.state.value?.item, let check = streamCheck(for: item),
+              let loader = viewModel.playbackVersionsLoader(for: item) else { return nil }
+        if check == .unavailable { return "\(loader.id):release:\(item.providerID(.tmdb) ?? "")" }
+        guard case let .streamPointer(revision) = item.filePresentationEvidence else { return nil }
+        return "\(loader.id):\(revision ?? ""):\(movieCheckAttempt)"
+    }
+
     private var preparationItem: MediaItem? {
         guard !isDiscoveryItem, let item = viewModel.state.value?.item,
+              streamCheck(for: item) == nil,
               [.movie, .episode].contains(item.kind),
               !item.isUpcomingUnaired, !viewModel.hasNoPlaybackStreams(for: item) else { return nil }
         return currentPlayItem(for: item)
@@ -1313,10 +1038,8 @@ public struct ItemDetailView: View {
 private struct DetailForegroundWidth: ViewModifier {
     func body(content: Content) -> some View {
         #if os(tvOS)
-        // Constrain the ScrollView's actual content, not an outer wrapper. A
-        // vertical ScrollView may keep a transient 2,408-point coordinate space
-        // during a cold NavigationStack push even inside a 1,760-point frame; its
-        // exact-width child remains centered at x=80 and cannot lay out off-screen.
+        // During a cold push the vertical ScrollView can retain an oversized content area
+        // even inside a narrower frame. Constrain its child directly.
         content.frame(width: UIScreen.main.bounds.width - 160, alignment: .leading)
         #else
         content.frame(maxWidth: .infinity, alignment: .leading)

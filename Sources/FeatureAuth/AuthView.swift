@@ -3,15 +3,11 @@ import SwiftUI
 import CoreModels
 import FeatureAuthCore
 
-/// Authentication coordinator shown once a server is selected.
-///
-/// Quick Connect is the primary, default path. A low-emphasis secondary action
-/// lets users who prefer (or must, when Quick Connect is disabled) sign in with
-/// a username and password. Both paths produce the same `UserSession`.
 public struct AuthView: View {
     private let server: MediaServer
     private let deviceID: String
     private let onAuthenticated: (UserSession) throws -> Void
+    private let onEmbySetup: ((UserSession, String) -> Void)?
     private let verificationOnly: Bool
     private let onCancel: () -> Void
 
@@ -21,12 +17,14 @@ public struct AuthView: View {
         server: MediaServer,
         deviceID: String,
         verificationOnly: Bool = false,
+        onEmbySetup: ((UserSession, String) -> Void)? = nil,
         onAuthenticated: @escaping (UserSession) throws -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.server = server
         self.deviceID = deviceID
         self.verificationOnly = verificationOnly
+        self.onEmbySetup = verificationOnly ? nil : onEmbySetup
         self.onAuthenticated = onAuthenticated
         self.onCancel = onCancel
     }
@@ -42,6 +40,7 @@ public struct AuthView: View {
             PasswordSignInView(
                 viewModel: PasswordSignInViewModel(
                     service: PasswordSignInService(server: server, deviceID: deviceID),
+                    onEmbySetup: onEmbySetup,
                     onAuthenticated: onAuthenticated
                 ),
                 serverName: server.name,

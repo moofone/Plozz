@@ -1,18 +1,10 @@
 import Foundation
 
-/// Detects explicit permanent-discontinuation notices carried in EPG programmes,
-/// channel names, or M3U stream lines across providers and languages.
-///
-/// Intentionally narrow: temporary off-air messages (`Sendepause`, `End of Transmission`,
-/// `Off Air`, `SIGN OFF`, `No Broadcasting`) and missing-metadata fillers (`To Be Announced`,
-/// `Unknown show`, `No information`, `Informação Não Disponibilizada Pelo Canal`) are
-/// never treated as discontinued channels.
 public enum LiveTVDiscontinuedChannel {
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
     private static let trimCharacters = CharacterSet.whitespacesAndNewlines
         .union(CharacterSet(charactersIn: ".!?:;-–—[]()"))
 
-    /// Exact folded titles that unambiguously state the channel itself is no longer available.
     private static let exactTitles: Set<String> = [
         "channel no longer available",
         "this channel is no longer available",
@@ -48,9 +40,6 @@ public enum LiveTVDiscontinuedChannel {
         "канал больше не доступен",
     ]
 
-    /// Substring phrases that explicitly declare permanent closure/discontinuation of a channel
-    /// even when paired with a date or channel name (e.g. `Channel Closed On 11 Nov`,
-    /// `Конный мир (прекратил вещание 01.04.2026)`).
     private static let titleSubstrings: [String] = [
         "channel no longer available",
         "channel is no longer available",
@@ -74,7 +63,6 @@ public enum LiveTVDiscontinuedChannel {
         "канал больше не доступен",
     ]
 
-    /// Explicit permanent-discontinuation phrases in programme descriptions.
     private static let descriptionSubstrings: [String] = [
         "channel is no longer available",
         "channel no longer available",
@@ -90,9 +78,6 @@ public enum LiveTVDiscontinuedChannel {
         "прекратил вещание",
     ]
 
-    /// Pure-ASCII lowercase 4+ byte stems that cover every Latin phrase in `exactTitles`,
-    /// `titleSubstrings`, and `descriptionSubstrings`. A zero-allocation UTF-8 scan rejects
-    /// ~99.9% of regular titles/descriptions without touching Foundation string folding.
     private static let asciiSignalStems: [[UInt8]] = [
         Array("avail".utf8),
         Array("dispo".utf8),
@@ -112,8 +97,6 @@ public enum LiveTVDiscontinuedChannel {
         Array("gestopt".utf8),
     ]
 
-    /// Returns `true` when an EPG programme's title or description explicitly reports that
-    /// the channel itself has been permanently discontinued or is no longer available.
     public static func isDiscontinuedProgramme(title: String, description: String? = nil) -> Bool {
         if mayContainDiscontinuedSignal(title) {
             let foldedTitle = normalize(title)
@@ -129,8 +112,6 @@ public enum LiveTVDiscontinuedChannel {
         return false
     }
 
-    /// Returns `true` when a raw channel name itself is a discontinuation notice
-    /// (e.g. `"Channel No Longer Available"` or `"CA: Channel No Longer Available"`).
     public static func isDiscontinuedChannelName(_ name: String) -> Bool {
         guard mayContainDiscontinuedSignal(name) else { return false }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,8 +122,6 @@ public enum LiveTVDiscontinuedChannel {
         return false
     }
 
-    /// Returns `true` when a standalone text string (such as an unbracketed M3U stream line
-    /// or a stripped channel name) is an explicit discontinuation notice.
     public static func isDiscontinuedNoticeText(_ text: String) -> Bool {
         guard mayContainDiscontinuedSignal(text) else { return false }
         let folded = normalize(text)
@@ -151,8 +130,6 @@ public enum LiveTVDiscontinuedChannel {
         return titleSubstrings.contains(where: folded.contains)
     }
 
-    /// Fast zero-allocation UTF-8 pre-filter. Returns `true` if `text` contains any
-    /// case-insensitive ASCII stem from `asciiSignalStems` or any Cyrillic UTF-8 lead byte.
     private static func mayContainDiscontinuedSignal(_ text: String) -> Bool {
         guard text.utf8.count >= 4 else { return false }
         return text.utf8.withContiguousStorageIfAvailable(bufferMayContainSignal)
@@ -164,35 +141,33 @@ public enum LiveTVDiscontinuedChannel {
         var index = 0
         while index < count {
             let raw = bytes[index]
-            // Cyrillic UTF-8 two-byte lead bytes (U+0400...U+04FF).
             if raw == 0xD0 || raw == 0xD1 { return true }
             let lower = (raw >= 0x41 && raw <= 0x5A) ? (raw | 0x20) : raw
-            // Quick first-byte dispatch to avoid scanning all stems at every offset.
             switch lower {
-            case 0x61: // 'a': avail
+            case 0x61:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[0]) { return true }
-            case 0x62: // 'b': beschik
+            case 0x62:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[14]) { return true }
-            case 0x63: // 'c': clos, ceas, cerrad, chiuso
+            case 0x63:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[2])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[5])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[8])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[13]) { return true }
-            case 0x64: // 'd': dispo, discont, descont
+            case 0x64:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[1])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[3])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[4]) { return true }
-            case 0x65: // 'e': encerr, emitir, eingestellt
+            case 0x65:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[9])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[10])
                     || matchesASCII(bytes, at: index, stem: asciiSignalStems[12]) { return true }
-            case 0x67: // 'g': gestopt
+            case 0x67:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[15]) { return true }
-            case 0x6F: // 'o': offres
+            case 0x6F:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[7]) { return true }
-            case 0x73: // 's': supprim
+            case 0x73:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[6]) { return true }
-            case 0x76: // 'v': verf
+            case 0x76:
                 if matchesASCII(bytes, at: index, stem: asciiSignalStems[11]) { return true }
             default:
                 break
@@ -225,6 +200,6 @@ public enum LiveTVDiscontinuedChannel {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: posixLocale)
         let stripped = folded.trimmingCharacters(in: trimCharacters)
         return stripped.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .replacingOccurrences(of: "closed caption", with: "caption") // `CHANNEL CLOSED CAPTIONS` is a subtitled feed.
+            .replacingOccurrences(of: "closed caption", with: "caption")
     }
 }

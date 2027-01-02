@@ -21,8 +21,15 @@ import FeatureSyncCloud
 import MDBListService
 import MetadataKit
 import RatingsService
+import SeerService
 
 extension AppState: SiriMediaSource {
+    var mediaRequestServers: MediaRequestServers? {
+        guard isActiveProfileAuthorized, !profilesModel.activeProfile.isKids,
+              !profilesModel.activeProfile.needsSetup, !OfflineMode.shared.isEnabled else { return nil }
+        return MediaRequestServers(profile: profilesModel.activeProfile, accounts: accountsProviders.homeAccounts)
+    }
+
     package var siriMediaContext: SiriMediaContext? {
         guard isActiveProfileAuthorized, !profilesModel.activeProfile.needsSetup,
               plexHomeUsers.plexReauthentication == nil, plexHomeUsers.pendingPlexUserSelection == nil,
@@ -43,7 +50,21 @@ extension AppState: SiriVideoCatalogSource {
         guard let scope = mediaLinkScope, let viewer = topShelfViewer else { return nil }
         return .init(profile: profilesModel.activeProfileID, authorization: viewer.homeScope + "|" + scope.authorization,
                      accounts: accountsProviders.resolvedActiveAccounts, disabledLibraries: scope.hiddenLibraries,
-                     index: identityIndex)
+                     index: identityIndex, searchCatalog: siriSearchCatalog)
+    }
+
+    /// The search page's catalog, with the same limits for a child's profile.
+    private var siriSearchCatalog: MediaSearchCatalog {
+        let profile = profilesModel.activeProfileID, scope = mediaLinkScope
+        return DiscoverRuntime.makeSearchCatalog(
+            accounts: accountsProviders.resolvedActiveAccounts, identitySources: identityIndex.identitySourcesProvider,
+            indexedAccountIDs: identityIndex.indexedAccountIDsProvider,
+            visibility: profileSettings.homeLibraryVisibilityModel.visibility,
+            includesDiscovery: !profilesModel.activeProfile.isKids && profileSettings.navigationStyleModel.showsDiscoverInSearch,
+            language: Locale.current.identifier,
+            pendingWatchMutations: { [weak self] in await self?.pendingWatchMutations() ?? [] },
+            isCurrent: { [weak self] in self?.profilesModel.activeProfileID == profile && self?.mediaLinkScope == scope }
+        )
     }
 }
 
@@ -65,17 +86,35 @@ private struct DismissSettingsForExternalNavigation: ViewModifier {
 
 @MainActor
 extension AppState {
-    /// The Home view model's scope: shared by `RootView` and Home's startup preload.
+    var homeHeroSetup: HomeHeroSetup? {
+        let generation = profilesModel.selectionGeneration
+        switch state {
+        case .onboarding(.selectSeerr, _), .onboarding(.selectTheme, _), .onboarding(.selectNavigation, _):
+            break
+        case .ready:
+            guard profileFlow.ownsSetup(for: profilesModel.activeProfileID, visit: profileFlow.setupVisit),
+                  [.seerr, .theme, .navigation, .lockOffer].contains(profileFlow.setupStep) else { return nil }
+        default: return nil
+        }
+        guard permitsSourceSetup(generation: generation), !profilesModel.activeProfile.needsSetup,
+              profileFlow.pendingIdentityAccountID == nil, plexHomeUsers.pendingPlexUserSelection == nil else { return nil }
+        return HomeHeroSetup(
+            scope: currentHomeScopeKey, selection: generation, accounts: accountsProviders,
+            visibility: profileSettings.homeLibraryVisibilityModel, settings: profileSettings.heroSettingsModel.effectiveSettings
+        )
+    }
+
     var currentHomeScopeKey: String {
         HomeRuntimeScope.homeScopeKey(
             profileID: profilesModel.activeProfileID, accounts: accountsProviders.homeAccounts.map(\.account),
             plexIdentityGeneration: plexHomeUsers.plexIdentityGeneration,
-            signInGeneration: accountsProviders.activeSignInGeneration
+            signInGeneration: accountsProviders.activeSignInGeneration,
+            vodFilterRevision: accountsProviders.vodFilterRevision
         )
     }
 
     func allowsHomeAccess(to key: String) -> Bool {
-        isActiveProfileAuthorized && currentHomeModelKey == key
+        isActiveProfileAuthorized && currentHomeScopeKey == key
     }
 
     var activeMDBListService: MDBListService? {
@@ -85,20 +124,29 @@ extension AppState {
         )
     }
 
-    // Keep media-link and Top Shelf authorization independent of list connections.
-    var currentHomeModelKey: String {
+    private var isPreparingHomeCatalog: Bool {
+        isActiveProfileAuthorized && !profilesModel.activeProfile.isKids
+            && mdbListService.supportsDeviceAuthorization && !trackersAreScopedToActiveProfile
+    }
+
+    var homeCatalogKey: String {
         let scope = currentHomeScopeKey
+        if isPreparingHomeCatalog { return "\(scope)#mdblist:preparing" }
         return activeMDBListService?.homeModelKey(scope: scope) ?? scope
+    }
+
+    func updateHomeCatalog(_ model: HomeViewModel) {
+        model.updateMDBListHome(makeMDBListHome(), isPreparing: isPreparingHomeCatalog)
     }
 
     func makeMDBListHome() -> MDBListHomeContext? {
         guard let service = activeMDBListService else { return nil }
-        let modelKey = currentHomeModelKey
+        let catalogKey = homeCatalogKey
         return MDBListHomeRuntime.make(
             reader: service.homeReader, identitySources: identityIndex.identitySourcesProvider,
-            isCurrent: { [weak self] in self?.currentHomeModelKey == modelKey },
+            isCurrent: { [weak self] in self?.homeCatalogKey == catalogKey },
             allowsDiscovery: { [weak self] in
-                guard let self, currentHomeModelKey == modelKey else { return false }
+                guard let self, homeCatalogKey == catalogKey else { return false }
                 return profilesModel.activeProfile.allowsMDBListDiscovery(on: accountsProviders.homeAccounts.map(\.account))
             }
         )
@@ -111,29 +159,23 @@ private struct RuntimeHomeContentSnapshot: HomeContentSnapshotProviding {
     let models: LazyViewState<HomeViewModel>
 
     var recommendationScope: HomeRecommendationScope? {
-        models.existingValue(forKey: appState.currentHomeModelKey)?.recommendationScope
+        models.existingValue(forKey: appState.currentHomeScopeKey)?.recommendationScope
     }
 
     var mdbListHome: MDBListHomeContext? {
-        models.existingValue(forKey: appState.currentHomeModelKey)?.mdbListHome ?? appState.makeMDBListHome()
+        models.existingValue(forKey: appState.currentHomeScopeKey)?.mdbListHome ?? appState.makeMDBListHome()
     }
 
     func layoutSample(for id: HomeRowID, visibility: HomeLibraryVisibility) -> HomeRowLayoutSample? {
-        models.existingValue(forKey: appState.currentHomeModelKey)?.layoutSample(for: id, visibility: visibility)
+        models.existingValue(forKey: appState.currentHomeScopeKey)?.layoutSample(for: id, visibility: visibility)
     }
 
     func contentSnapshot(for kind: HomeGlobalRow, visibility: HomeLibraryVisibility) throws -> [MediaItem] {
-        guard let model = models.existingValue(forKey: appState.currentHomeModelKey) else { throw AppError.notFound }
+        guard let model = models.existingValue(forKey: appState.currentHomeScopeKey) else { throw AppError.notFound }
         return try model.contentSnapshot(for: kind, visibility: visibility)
     }
 }
 
-/// Composes the identity that scopes the Home tab subtree — and the retained
-/// ``HomeHeroRuntimeState`` it owns — to the active profile and Plex Home-user
-/// generation. A change to either forces SwiftUI to tear down and rebuild
-/// `MainTabView`, resetting the retained hero runtime, so watched overlays and
-/// curated items from one profile can never leak into another. Extracted as a
-/// pure function so this profile-isolation invariant is locked by a test.
 enum HomeRuntimeScope {
     static func identityKey(profileID: String, plexPlaybackIdentityKey: String) -> String {
         "\(profileID)#\(plexPlaybackIdentityKey)"
@@ -146,31 +188,19 @@ enum HomeRuntimeScope {
             .joined(separator: "|")
     }
 
-    /// The identity of the Home/Search subtree: which accounts AND which profile.
-    ///
-    /// The profile half is the point. `accountScopeKey` alone was the `.id()` of
-    /// both tabs, so switching between two profiles that share the same servers —
-    /// the normal case in a household — produced an unchanged key, SwiftUI kept
-    /// the subtree, and the cached `HomeViewModel` went on serving the previous
-    /// profile's content. The watchlist row was the visible symptom; every
-    /// curated row had the same problem.
-    /// - Parameter plexIdentityGeneration: bumps whenever the effective Plex
-    ///   identity changes. Switching "watching as" swaps the token behind the
-    ///   SAME account, so neither the profile nor the account list moves and the
-    ///   key was unchanged — Home and Search kept serving the previous user's
-    ///   rows until the viewer switched profiles away and back, which was the
-    ///   only thing that did move it.
     static func homeScopeKey(
         profileID: String,
         accounts: [Account],
-        plexIdentityGeneration: Int = 0, signInGeneration: UInt64 = 0
+        plexIdentityGeneration: Int = 0,
+        signInGeneration: UInt64 = 0,
+        vodFilterRevision: UInt64 = 0
     ) -> String {
         "\(profileID)|\(plexIdentityGeneration)|" + accountScopeKey(accounts)
             + (signInGeneration == 0 ? "" : "#auth:\(signInGeneration)")
+            + (vodFilterRevision == 0 ? "" : "#vod:\(vodFilterRevision)")
     }
 }
 
-/// Top-level view that renders one screen per `SessionState`.
 public struct RootView: View {
     @Environment(TVSearchIntentInbox.self) private var searchInbox: TVSearchIntentInbox?
     private static let hardwareTier = HardwarePerformanceTier.resolve()
@@ -180,7 +210,6 @@ public struct RootView: View {
     @State private var showSyncReceiveFromSettings = false
     @State private var showSyncErasure = false
     @State private var showsMarkerPreview = false
-    /// Library discovery for the setup step's cover.
     @State private var showSyncSend = false
     @State private var rootPresentation = RootPresentationCoordinator()
     @State private var startupNotesPrepared = false
@@ -188,57 +217,25 @@ public struct RootView: View {
     @State private var settingsCoverPresented = false
     @State private var deferredStartupURL: URL?
     @State private var presentedSetupOffer: SyncPairingRendezvous?
-    /// Home's view model, owned here because this is the highest view whose
-    /// identity is genuinely stable for the signed-in session. Kept out of the
-    /// tab tree so a `TabView` re-host cannot discard it mid-load; see
-    /// ``LazyViewState`` for the measurements that forced this.
     @State private var homeViewModelBox = LazyViewState<HomeViewModel>()
     @State private var contentRefreshCoordinator = ContentRefreshCoordinator(profile: .tvOS)
-    /// The device appearance, mirrored into state by `ColorSchemeMirror` rather
-    /// than read from the environment here.
-    ///
-    /// Reading `@Environment(\.colorScheme)` in this view meant every appearance
-    /// change re-evaluated RootView — and RootView is the root, so that cascaded
-    /// through MainTabView, HomeTab and a detail page's whole subtree. Measured on
-    /// the Apple TV at 861ms of blocked main thread, arriving with no relation to
-    /// anything the viewer had done. Mirrored into `@State` and written only when
-    /// the value genuinely differs, so a re-reported appearance costs nothing.
     @State private var systemColorScheme: ColorScheme = .dark
-    /// The reader's text size. Feeds `PlozzMetrics` so the shared type/geometry
-    /// table rebuilds when it changes (see where the metrics are injected below).
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// The OS-level Reduce Transparency setting, resolved against the active
-    /// profile's in-app "Transparency (liquid glass)" preference (Settings ▸
-    /// Appearance) and injected as `\.plozzReduceTransparency`. `tvOS Default`
-    /// follows this OS value; `On` forces glass; `Off` forces solid.
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
-    /// Retained playback classification for HDR-compensated presentation.
-    ///
-    /// Owned here so players can balance their presentation state across handoffs.
     @State private var glassPerformance = GlassPerformanceModel()
-    /// Window-level black veil that survives the player's dismiss into Home so it
-    /// can cover the TV's *physical* HDR/DV → SDR panel switch (which on some TVs
-    /// lags ~1s behind tvOS's `displayDidSettle`). Injected into the environment so
-    /// `PlayerView` can `engage()` it on exit; rendered as the topmost overlay here.
+    /// A TV can finish switching from HDR to SDR after tvOS reports displayDidSettle, so the
+    /// black veil must survive player dismissal.
     @State private var displayVeil = DisplayVeilModel()
     #if os(tvOS)
     @State private var foregroundProtection = TVProfileForegroundState()
     #endif
 
-    /// Owns the opt-in crash reporter. Created once from the DSN baked into this
-    /// build (empty ⇒ a true no-op). Started/stopped in response to the app-wide
-    /// consent in `appState.crashReportingModel` — nothing is sent unless the user
-    /// has opted in AND a DSN is present.
     @State private var crashReporting = CrashReportingController()
     private var releaseNotes: ReleaseNotesModel { .shared }
     @State private var pendingFeatureIntroduction: FeatureIntroduction?
     @State private var isDismissingFeatureIntroduction = false
     private let featureIntroductionStore: any FeatureIntroductionStoring
 
-    /// Maps the active content identity (profile + accounts + Plex Home-user
-    /// generation) to one scoped detail-snapshot cache, memoized for the app's
-    /// lifetime so every detail destination under the same identity shares one
-    /// instance and a switch of identity reads from a different on-disk scope.
     @State private var detailCacheFactory = DetailSnapshotCacheFactory()
     @State private var episodeDiagnosticBox = LazyViewState<EpisodeRailDiagnosticStore>()
 
@@ -283,20 +280,10 @@ public struct RootView: View {
         }
     }
 
-    /// The palette for the currently-selected theme. `.system` resolves against
-    /// `systemColorScheme` — which stays the TRUE device scheme because we no
-    /// longer force `preferredColorScheme` (that override polluted every colour-
-    /// scheme source, incl. `@Environment` and the screen trait). We instead push
-    /// the effective scheme DOWN via `.environment(\.colorScheme,)`, which never
-    /// propagates back up to pollute this read. Re-resolves when the chosen theme
-    /// or the device appearance changes.
     private var resolvedPalette: ThemePalette {
         ThemePalette.palette(for: appState.profileSettings.themeModel.theme, systemColorScheme: systemColorScheme)
     }
 
-    /// Reconcile the crash reporter with the current opt-in consent. Safe to call
-    /// repeatedly: starts on the first opt-in, stops on opt-out, no-op otherwise
-    /// (and always a no-op when the build has no DSN).
     private func reconcileCrashReporting() {
         crashReporting.setScreen(CrashReportScreen(context: MainThreadStallProbe.context))
         crashReporting.apply(
@@ -305,8 +292,6 @@ public struct RootView: View {
         )
     }
 
-    /// Non-secret context tagged onto crash reports: coarse provider *kinds*
-    /// (Jellyfin/Plex), version/build/tvOS/device — never server names or tokens.
     private func makeCrashContext() -> CrashReportContext {
         var seen = Set<String>()
         let providers = appState.accountsProviders.accounts
@@ -321,9 +306,6 @@ public struct RootView: View {
         )
     }
 
-    /// The identity of the whole signed-in subtree. Logged under the diagnostic
-    /// flag because a change here throws away every `@State` below it — including
-    /// Home's view model and its in-flight load.
     private var rootScopeIdentity: String {
         let profile = appState.profilesModel.activeProfile
         let accounts = appState.accountsProviders.homeAccounts.map(\.account)
@@ -468,7 +450,6 @@ public struct RootView: View {
         case nil:
             break
         }
-        // Re-evaluate after the source callbacks, not from the pre-dismissal queue.
         rootPresentation.didDismiss()
         updateRootPresentation()
     }
@@ -639,7 +620,6 @@ public struct RootView: View {
                     && LibraryChannelHistorySettings.shared(namespace: namespace).authorizationID == authorizationID
                     && owner.accountsProviders.resolvedActiveAccounts.contains { $0.account.id == accountID }
             }
-            // Broadcast playback never registered an ordinary resume session.
             appState.finishLiveWatchSession(
                 accountID: nil, itemID: item.id, watchedPercent: 100, mutation: mutation, item: item
             )
@@ -662,7 +642,7 @@ public struct RootView: View {
                         launchView
                             .background { AppBackground(palette: resolvedPalette) }
                     } else if needsDiagnosticConsent {
-                        CrashReportingConsentView { enabled in
+                        CrashReportingConsentView(changed: appState.crashReportingModel.diagnosticsHaveChanged) { enabled in
                             appState.crashReportingModel.isEnabled = enabled
                         }
                     } else if appState.syncSetup.needsOnboardingChoice {
@@ -697,6 +677,7 @@ public struct RootView: View {
         .onChange(of: showsStartupLogo, initial: true) { _, launching in
             if !launching { SiriMediaSession.shared.source = appState }
         }
+        .modifier(LiveTVSiriNames(appState: appState, isLaunching: showsStartupLogo))
         .receiveVideoActions(profile: appState.profilesModel.activeProfileID,
                              ready: appState.mediaLinkScope != nil && !showsStartupLogo && !needsDiagnosticConsent) { link in
             guard let scope = appState.mediaLinkScope else { return }
@@ -718,7 +699,7 @@ public struct RootView: View {
             canPresent: startupPresentationReady && rootPresentation.active == nil
                 && presentationRequests.isEmpty && appState.isActiveProfileAuthorized
                 && !settingsCoverPresented && !appState.profileFlow.managementRequiresParentalPIN,
-            sourceNames: { $0.accounts.map { "\($0.server.name) — \($0.userName)" }.joined(separator: "\n") }
+            sourceNames: { $0.sourceNames }
         ) { request, allow in
             if appState.providerCredentialSync.resolvePublicationPermission(request, allow: allow) {
                 appState.scheduleCloudPublish()
@@ -750,8 +731,6 @@ public struct RootView: View {
         }
     }
 
-    /// The first screen the launch has reached, for launch timing; `nil` while the logo, a pending iCloud restore or the
-    /// account restore still hold it.
     private var launchScreen: LaunchDiagnostic.Screen? {
         guard startupLogoIntroCompleted else { return nil }
         if needsDiagnosticConsent { return .consent }
@@ -786,17 +765,10 @@ public struct RootView: View {
 
     private var routedContent: some View {
         ZStack {
-            // After the intro, profile setup outranks the global session machine. Add-user auth
-            // temporarily moves that machine to `.onboarding`, but setup must
-            // remain mounted underneath so its exact NavigationStack path
-            // survives and the auth screen can behave as an overlay.
             if showsStartupLogo {
                 launchView
             } else if appState.allowsStandalonePlayback && appState.profileFlow.isPresentingProfileSelection
                 && !appState.profileFlow.isForegroundLocked {
-                // Standalone can resume profile confirmation without a server.
-                // A remembered locked profile must still be selected/unlocked
-                // before its confirmation or editor can appear.
                 ProfileSelectionView(
                     appState: appState,
                     canCancel: appState.profileFlow.isProfileSelectionCancelable
@@ -814,7 +786,6 @@ public struct RootView: View {
             } else {
                 switch appState.rootPresentationState {
             case .launching:
-                // Handled before profile routing so readiness cannot cut the wink short.
                 EmptyView()
 
             case let .onboarding(step, canReturnToApp):
@@ -835,19 +806,9 @@ public struct RootView: View {
                 } else if showsMarkerPreview, !appState.profilesModel.activeProfile.isKids {
                     markerPreview
                 } else {
-                    // Rendered even when `homeAccounts` is EMPTY. Switching the
-                    // last server off used to skip this whole branch, so the
-                    // window held nothing: a blank screen with nothing
-                    // focusable, which the remote could not escape and which
-                    // persisted across relaunch because the choice is saved per
-                    // profile. Settings was unreachable, so the setting that
-                    // caused it could not be undone from inside the app.
-                    //
-                    // Watching nothing is a legitimate state, and the shell is
-                    // what makes it recoverable: the tab bar stays, Home shows
-                    // its own empty state, and Settings - which lists every
-                    // household server regardless of what is switched on - is
-                    // still reachable through the profile picker.
+                    // Disabling every server persists across launches. Keep
+                    // Settings reachable with no accounts so the viewer can
+                    // enable one again.
                     let accounts = appState.accountsProviders.homeAccounts
                     let detailCache = detailCacheFactory.cache(
                         for: DetailSnapshotCacheScope(
@@ -859,12 +820,6 @@ public struct RootView: View {
                             ) + "|" + HomeRuntimeScope.accountScopeKey(accounts.map(\.account))
                         )
                     )
-                    // Hoisted into explicitly-typed locals so the (very large)
-                    // MainTabView initializer stays within the Swift type-checker's
-                    // time budget — inline trailing closures here tip it over.
-                    // Explicitly typed, like its neighbours: this initializer is
-                    // at the Swift type-checker's budget and an inline closure
-                    // here tips it into "unable to type-check in reasonable time".
                     let createProfileForSetup: (ProfileDraft) -> Void = { draft in
                         appState.createProfileForSetup(draft, isKids: false)
                     }
@@ -877,7 +832,6 @@ public struct RootView: View {
                         redownload: { appState.redownloadCloudSync() },
                         reset: { appState.resetCloudSync() }
                     )
-                    // Onboarding and profile selection use the device language.
                     AppLanguageScope(model: appState.profileSettings.appLanguageModel) {
                     MainTabView(
                         accounts: accounts,
@@ -916,7 +870,7 @@ public struct RootView: View {
                         audioController: appState.audioController,
                         homeLayoutStore: HomeLayoutStore(namespace: appState.profilesModel.activeNamespace),
                         homeContentStore: HomeContentStore(namespace: appState.profilesModel.activeNamespace),
-                        watchlistHasItems: { appState.navigationWatchlistHasItems },
+                        watchlistAvailability: { appState.navigationWatchlistAvailability },
                         mediaItemActionHandler: appState.mediaItemActionHandler,
                         enqueueWatchMutation: { appState.enqueueWatchMutation($0) },
                         completeLibraryChannelPlayback: makeLibraryChannelCompletionHandler(
@@ -941,17 +895,8 @@ public struct RootView: View {
                         ),
                         homeRuntime: HomeTabRuntime(
                             homeViewModel: homeViewModelBox,
-                            // The key that governs the Home VIEW MODEL, which
-                            // lives here rather than in the tab tree so a
-                            // TabView re-host can't discard it mid-load. That
-                            // also means re-identifying the tab subtree does not
-                            // rebuild it: without the identity generation here,
-                            // switching "watching as" rebuilt the views and
-                            // handed them the same model, still holding rows
-                            // fetched as the previous user.
                             scopeKey: appState.currentHomeScopeKey,
-                            modelKey: appState.currentHomeModelKey,
-                            makeMDBListHome: { [weak appState] in appState?.makeMDBListHome() },
+                            updateHomeCatalog: { [weak appState] in appState?.updateHomeCatalog($0) },
                             allowsHomeAccess: { [weak appState] key in
                                 appState?.allowsHomeAccess(to: key) == true
                             },
@@ -964,7 +909,9 @@ public struct RootView: View {
                             startupWorkGate: appState.startupBackgroundWorkGate
                         ),
                         upcomingAccounts: { appState.upcomingAccounts },
-                        upcomingWatchlist: { appState.resolvedUniversalWatchlistItems(candidates: []) },
+                        upcomingWatchlist: {
+                            (appState.resolvedUniversalWatchlistItems(candidates: []), appState.mediaAliasLedger.activeSnapshot)
+                        },
                         refreshWatchlist: {
                             guard appState.isActiveProfileAuthorized else { return }
                             await appState.refreshWatchlistOnRevisit()
@@ -976,12 +923,6 @@ public struct RootView: View {
                         onUpdateProfileCosmetics: { appState.profileFlow.updateProfileCosmetics($0) },
                         onDeleteProfile: { appState.profileFlow.removeProfile(id: $0) },
                         onAddAccount: { appState.addAccount() },
-                        // `beginAddingUser`, not `selectServer`: the session
-                        // machine is `.ready` here, and `serverSelected` is
-                        // illegal from `.ready`, so the reducer dropped it and
-                        // the button did nothing. Profile setup already learned
-                        // this — Settings has to enter the add-account state the
-                        // same way.
                         onAddUser: { appState.beginAddingUser(on: $0) },
                         onRemoveAccount: { appState.removeAccount(id: $0.id) },
                         onRemoveAccountEverywhere: { appState.removeAccountEverywhere(id: $0.id) },
@@ -1008,6 +949,7 @@ public struct RootView: View {
                         onProfileUnlocked: { appState.profileFlow.noteUnlocked($0) },
                         onSetSeerrUser: { appState.setSeerrUserForProfile(profileID: $0, user: $1) },
                         metadataSettings: appState.makeMetadataSettingsDependencies(),
+                        aiEndpoint: appState.aiEndpointModel,
                         identitySources: appState.identityIndex.identitySourcesProvider,
                         searchTitleIndex: appState.identityIndex.identitySnapshotStore,
                         identityRevision: appState.identityIndex.identityRevisionProvider,
@@ -1015,11 +957,6 @@ public struct RootView: View {
                         onSetUpAnotherDevice: { showSyncSend = true },
                         syncEnabled: appState.syncSetup.isEnabled,
                         onSetSyncEnabled: { appState.setSyncSetupEnabled($0) },
-                        // A closure, so the CloudSyncStatus properties are read
-                        // in the Settings row that shows them. Reading them here
-                        // subscribed the ROOT of the app to a model that ticks
-                        // through every sync, and a root re-render dirties every
-                        // view below it — the widest possible invalidation.
                         syncStatusSummary: SyncStatusProvider(inventory: {
                             guard let sync = appState.cloudSync else { throw CocoaError(.featureUnsupported) }
                             return try await sync.dataInventory()
@@ -1045,6 +982,12 @@ public struct RootView: View {
                             appState.profileFlow.consumeSettingsEntry(for: appState.profilesModel.activeProfileID)
                         }
                     )
+                    .sonosVolumeOverlay(
+                        namespace: appState.profilesModel.activeNamespace,
+                        isEnabled: appState.isActiveProfileAuthorized
+                            && !appState.profilesModel.activeProfile.isKids
+                            && !appState.profileFlow.isForegroundLocked
+                    )
                     .id(rootScopeIdentity)
                     .transition(.opacity)
                     }
@@ -1061,8 +1004,8 @@ public struct RootView: View {
         }
     }
 
-    // Keep the route, appearance and lifecycle types bounded. Resolving them as one
-    // nested ModifiedContent type overflowed the main-thread stack at launch on tvOS.
+    // Combining routing, appearance and lifecycle modifiers into one nested type can overflow
+    // the tvOS main-thread stack at launch.
     private var setupContent: some View {
         AnyView(routedContent)
         .modifier(AccountSetupOverlay(
@@ -1071,8 +1014,6 @@ public struct RootView: View {
             onAppearanceSelected: completeAppearanceIntroductions
         ))
         .environment(\.settingsPageCoverWrapper, { content in
-            // Sidebar settings live above the root in a native cover, so that
-            // cover must own account setup while retaining its navigation path.
             AnyView(content
                 .modifier(DismissSettingsForExternalNavigation(
                     pending: appState.pendingPlay,
@@ -1086,7 +1027,6 @@ public struct RootView: View {
                 .onDisappear { settingsCoverPresented = false })
         })
         .background { AppBackground(palette: resolvedPalette) }
-        .mdbListTitleActions(service: appState.activeMDBListService)
         .environment(\.mdbListService, appState.activeMDBListService)
         .environment(\.themePalette, resolvedPalette)
         .environment(contentRefreshCoordinator)
@@ -1125,6 +1065,7 @@ public struct RootView: View {
             settings: appState.profileSettings.libraryPresentationModel,
             namespace: appState.profilesModel.activeNamespace
         ))
+        .environment(\.useServerVersionFormatting, appState.profileSettings.playbackModel.settings.useServerVersionFormatting)
         .environment(
             \.versionPickerAudioLanguage,
             appState.profileSettings.playbackModel.settings.audioLanguagePreference.explicitLanguageCode
@@ -1137,10 +1078,8 @@ public struct RootView: View {
             presenter: appState.transientStatusPresenter,
             palette: resolvedPalette
         )
-        // `dynamicTypeSize` is read here on purpose: PlozzMetrics samples its
-        // typography once at construction, so this dependency is what makes the
-        // whole table rebuild when the reader changes their text size. Without it
-        // the sizes stay frozen at whatever they were when the app launched.
+        // PlozzMetrics samples typography only at construction, so reading dynamicTypeSize
+        // here is what keeps text sizes responsive to changes.
         .environment(
             \.plozzMetrics,
             PlozzMetrics(
@@ -1169,15 +1108,13 @@ public struct RootView: View {
         .environment(\.plozzShowsUnwatchedEpisodeCount, appState.profileSettings.watchStatusIndicatorModel.showsUnwatchedEpisodeCount)
         .environment(\.plozzShowsProgressBars, appState.profileSettings.watchStatusIndicatorModel.showsProgressBars)
         .environment(\.plozzEpisodeCountBadgeStyle, appState.profileSettings.watchStatusIndicatorModel.episodeCountStyle)
-        // Read by the corner mark on a card whose title isn't in the library:
-        // connected turns "not yours" into "you can ask for this". Injected here
-        // rather than passed down because the mark is drawn beneath every row,
-        // grid and shelf in the app.
-        .environment(\.plozzSeerConnected, appState.seerService.isConfigured)
+        .environment(\.plozzSeerConnected, appState.seerService.hasRequestDestination)
+        .task(id: appState.mediaRequestServers, priority: .utility) {
+            await appState.seerService.refreshRequestServers(appState.mediaRequestServers) { [weak appState] in
+                appState?.mediaRequestServers
+            }
+        }
         .environment(\.plozzNavigationStyle, appState.profileSettings.navigationStyleModel.style)
-        // Accessibility and user intent only. Performance does NOT enter here:
-        // this reaches every glass surface in the app, including controls small
-        // enough that their backdrop sample costs nothing worth reclaiming.
         .environment(
             \.plozzReduceTransparency,
             appState.profileSettings.transparencyModel.preference.reducesTransparency(
@@ -1185,11 +1122,7 @@ public struct RootView: View {
             )
         )
         .environment(\.plozzHardwareTier, Self.hardwareTier)
-        // So a hairline tuned against an SDR backdrop can compensate for SDR
-        // white being mapped brighter once the panel switches to HDR.
         .environment(\.plozzHDRDisplayActive, glassPerformance.budget.contentIsHDR)
-        // Injected so deep settings screens can read household profile
-        // state without another argument on an already ~60-argument chain.
         .environment(appState.profilesModel)
         .environment(appState.profileSettings.navigationStyleModel)
         .environment(appState.profileSettings.homeLibraryVisibilityModel)
@@ -1197,6 +1130,7 @@ public struct RootView: View {
         .environment(appState.guidePreparation)
         .environment(appState.liveTVAlternateAddresses)
         .environment(appState.extraGuides)
+        .environment(appState.liveTVVODFilter)
         .environment(glassPerformance)
         .environment(displayVeil)
         #if os(tvOS)
@@ -1209,22 +1143,24 @@ public struct RootView: View {
             .frame(width: 0, height: 0)
         )
         #endif
-        // Push the theme's effective scheme DOWN into the tree instead of forcing
-        // it on the window via `preferredColorScheme`. A downward environment value
-        // themes SwiftUI content (materials, text, symbols) without propagating up
-        // to override the window — so `systemColorScheme` above stays the real
-        // device scheme and `.system` can follow it (and switching away from a
-        // forced scheme never gets stuck).
+        // preferredColorScheme overrides the window and masks the device scheme needed by
+        // System mode. Set the environment only for descendants.
         .environment(\.colorScheme, resolvedPalette.isLight ? .light : .dark)
     }
 
     private var appContent: some View {
         let _ = plozzPrintChanges { Self._printChanges() }
         let requests = presentationRequests
+        let setup = appState.homeHeroSetup
         return AnyView(themedContent)
-        // Resumes setup that was abandoned part-way — quit mid-flow, or synced
-        // from a device where it was never finished. The gate is persisted, so a
-        // profile left behind it would otherwise never import a watchlist at all.
+        .task(id: setup, priority: .utility) {
+            guard let setup else { return }
+            await setup.prepare(
+                accounts: appState.accountsProviders, layout: appState.profileSettings.homeLibraryVisibilityModel,
+                artwork: appState.profileSettings.cardStyleModel.artwork, style: .landscape,
+                isCurrent: { appState.homeHeroSetup == setup }
+            )
+        }
         .task { appState.profileFlow.resumeSetupIfNeeded() }
         .task(id: featureIntroductionStartupReady) {
             if featureIntroductionStartupReady {
@@ -1266,16 +1202,11 @@ public struct RootView: View {
                 }
                 guard !Task.isCancelled else { return }
                 guard namespace == appState.profilesModel.activeNamespace else { continue }
-                if case .launching = appState.state { appState.bootstrap() }
+                await appState.bootstrapForLaunch()
+                guard !Task.isCancelled else { return }
             }
             appState.topShelfPublication.start()
             ScreenshotSeed.applyIfRequested(to: appState)
-            if !showsMarkerPreview {
-                HomeTabRuntime.preloadHomeIfAuthorized(
-                    appState: appState,
-                    homeViewModelBox: homeViewModelBox
-                )
-            }
             appState.drainWatchOutbox()
             reconcileCrashReporting()
         }
@@ -1289,9 +1220,17 @@ public struct RootView: View {
                 homeViewModelBox.discard { $0.invalidate() }
             }
         }
-        .onChange(of: appState.currentHomeModelKey) { previous, _ in
-            if homeViewModelBox.existingValue(forKey: previous) != nil {
+        .onChange(of: appState.isActiveProfileAuthorized ? appState.currentHomeScopeKey : nil, initial: true) { previous, current in
+            if let previous, previous != current, homeViewModelBox.existingValue(forKey: previous) != nil {
                 homeViewModelBox.discard { $0.invalidate() }
+            }
+            if current != nil, !showsMarkerPreview, !settingsCoverPresented {
+                HomeTabRuntime.preloadHomeIfAuthorized(appState: appState, homeViewModelBox: homeViewModelBox)
+            }
+        }
+        .onChange(of: appState.homeCatalogKey) { _, _ in
+            if let model = homeViewModelBox.existingValue(forKey: appState.currentHomeScopeKey) {
+                appState.updateHomeCatalog(model)
             }
         }
         .onChange(of: appState.profilesModel.activeProfileID) { _, _ in
@@ -1316,19 +1255,8 @@ public struct RootView: View {
             }
             #endif
         }
-        // Scene-phase side effects live in a zero-size child, NOT here.
-        //
-        // Reading `@Environment(\.scenePhase)` in this view made every phase
-        // change re-evaluate RootView — and RootView is the root, so that cascades
-        // through MainTabView, HomeTab and the whole ItemDetailView subtree.
-        // Measured on the Apple TV: 800ms-1s main-thread stalls, arriving well
-        // after whatever the viewer had actually done. The phase is only ever used
-        // to FIRE things, never to build anything, so nothing here needs to depend
-        // on it.
         .background(
             ColorSchemeMirror { scheme in
-                // Guarded: an unconditional assignment would reinstate the very
-                // invalidation this exists to remove.
                 if systemColorScheme != scheme { systemColorScheme = scheme }
             }
         )
@@ -1367,10 +1295,6 @@ public struct RootView: View {
                     appState.accountsProviders.refreshProfilePhotos()
                     appState.retryUnconfirmedCredentials()
                     appState.drainWatchOutbox()
-                    // Pull the latest synced config when the app comes to the
-                    // foreground (tvOS push is best-effort), so profile/setting
-                    // changes made elsewhere show up promptly instead of waiting
-                    // for a manual sync.
                     appState.syncCloudOnForeground()
                 }
             )
@@ -1380,29 +1304,14 @@ public struct RootView: View {
             legacySettings: { appState.profileSettings.playbackModel.settings.externalPlayer },
             onProgress: { try await appState.finishExternalPlayback($0) }
         )
-        // Window-level HDR/DV exit veil: a black layer above Home that the player
-        // raises (via the injected `DisplayVeilModel`) just before it dismisses, so
-        // black survives the dismiss and keeps covering the screen through the TV's
-        // slow physical panel switch. Always returns to 0 (settle+buffer, no-settle
-        // fallback, or the safety cap), so it can never strand the user on black.
         .overlay {
             Color.black
                 .opacity(displayVeil.veilOpacity)
                 .ignoresSafeArea()
                 .allowsHitTesting(displayVeil.veilOpacity > 0.01)
-                // No `.animation` here on purpose. `engage()` must snap to black
-                // instantly so the player's dismiss lands on an already-opaque
-                // window veil and Home never shows through, and `lower()` owns its
-                // own fade-out transaction (at a duration that suits the handshake
-                // being hidden). A conditional modifier here would fight both.
         }
         .modifier(RootDisplaySettleObserver { displayVeil.displayDidSettle() })
         .displayModeSwitchDiagnostics()
-        // Per-profile Night Shift: a warm/dim screen tint that multiplies the
-        // whole app (player included) on the active profile's schedule. Installed
-        // at the app root so it floats above every screen and modal cover. The
-        // model is rebuilt on profile switch by AppState, so each profile gets its
-        // own tint without re-architecting this call site.
         .installNightShiftOverlay(appState.profileSettings.nightShiftModel)
         .modifier(ReducedMotion())
     }
@@ -1422,8 +1331,6 @@ public struct RootView: View {
     }
     #endif
 
-    /// Keeps status reads inside the leaf view that renders them. Reading the
-    /// observable phase at the app root would invalidate the entire app per tick.
     private static func syncStatusPresentation(
         _ status: CloudSyncStatus
     ) -> SyncStatusPresentation {
@@ -1762,7 +1669,10 @@ private struct OnboardingPageContent: View {
                     .font(.title2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                AuthView(server: server, deviceID: appState.accountsProviders.deviceID, onAuthenticated: { session in
+                AuthView(server: server, deviceID: appState.accountsProviders.deviceID, onEmbySetup: { session, password in
+                    guard !appState.profilesModel.firstRunProfileSetupComplete || appState.profilesModel.activeProfile.needsSetup else { return }
+                    appState.seerService.prepareEmbySignIn(session, password: password, accounts: appState.accountsProviders.accounts)
+                }, onAuthenticated: { session in
                     guard permitsSetup() else { throw AppError.cancelled }
                     guard appState.didAuthenticate(session) else { throw AppError.invalidResponse }
                 }, onCancel: cancel)
@@ -1820,7 +1730,6 @@ private struct OnboardingPageContent: View {
     }
 }
 
-/// In-app authentication covers navigation instead of destroying its current path.
 struct AccountSetupOverlay: ViewModifier {
     let appState: AppState
     let deviceColorScheme: ColorScheme
@@ -1861,7 +1770,6 @@ struct AccountSetupOverlay: ViewModifier {
     }
 }
 
-/// Keeps PIN and add-account detours inside the new-profile setup cover.
 struct ProfileSetupFlowView: View {
     let appState: AppState
     let profile: Profile
@@ -1886,9 +1794,6 @@ struct ProfileSetupFlowView: View {
         let managesLibraries = flow.setupStep == .libraries && !appState.isConnectingFirstProfileSource
             && (flow.usesSetupLibraryManagement || appState.accountsProviders.navigationAccounts.isEmpty)
         ZStack {
-            // Permanent cover backdrop. Every page change happens above this, so
-            // even a frame with neither outgoing nor incoming content cannot
-            // reveal the profile picker/Home below.
             AppBackground(palette: setupPalette)
                 .ignoresSafeArea()
 
@@ -1934,7 +1839,6 @@ struct ProfileSetupFlowView: View {
                 stageContent(visit: visit, advance: advance, back: back, close: close)
             }
         }
-        // Explicitly disable implicit fades between stage enum values.
         .transaction { $0.animation = nil }
         .onChange(of: flow.setupStep == .source && appState.state == .ready
                   && appState.profilesModel.sourceMembershipsPrepared
@@ -2122,9 +2026,6 @@ struct ForegroundProfileGateView: View {
     }
 }
 
-/// Persistent profile-entry gate: profile PIN first, Plex PIN second when needed.
-///
-/// Captures the PIN chain before switching clears `pendingLockedProfile`.
 struct ProfileAccessGateView: View {
     let appState: AppState
     private let selectedProfile: Profile?
@@ -2156,8 +2057,6 @@ struct ProfileAccessGateView: View {
            appState.plexHomeUsers.plexPINEntryAvailability == .checking {
             return retainedStep
         }
-        // The outgoing identity must survive cancellation long enough to move
-        // back to its tile; clearing authorization must still disable its keys.
         return pending ?? retainedStep
     }
 
@@ -2176,16 +2075,11 @@ struct ProfileAccessGateView: View {
 
     var body: some View {
         ZStack {
-            // Remains behind BOTH steps, so even the content cross-fade can never
-            // reveal Home.
             AppBackground(palette: palette).ignoresSafeArea()
                 .opacity(profileTransition == nil ? 1 : 0)
 
             switch displayedStep {
             case let .parental(target):
-                // Comes first: this gate decides whether you may leave the
-                // child's profile at all, before any question about the profile
-                // you're heading for.
                 ParentalPINView(
                     destination: target,
                     errorMessage: appState.profileFlow.parentalPINError,
@@ -2238,10 +2132,6 @@ struct ProfileAccessGateView: View {
     }
 }
 
-/// Observes the tvOS display manager at the app root and forwards mode-switch-end
-/// to the window-level `DisplayVeilModel`, so the exit veil can time its hold off
-/// the *reported* settle even after the player has been dismissed. A no-op on
-/// platforms without `AVDisplayManager` (e.g. macOS).
 private struct RootDisplaySettleObserver: ViewModifier {
     let onSettle: () -> Void
 
@@ -2258,15 +2148,7 @@ private struct RootDisplaySettleObserver: ViewModifier {
     }
 }
 
-/// Modal PIN entry shown when switching to a profile mapped to a PIN-protected
-/// Plex Home user. The PIN is passed straight to Plex and never stored.
-///
-/// tvOS lacks a numeric keyboard (`.keyboardType(.numberPad)` is ignored), so
-/// a SecureField forces the full QWERTY remote keyboard for a 4-digit code.
-/// Layout mirrors Plex's own tvOS PIN screen: the Home user's avatar (with a
-/// small lock badge) and name at the top, an "PIN" pill that fills as digits
-/// are entered, and a single horizontal strip of digit keys + delete below.
-/// One axis of focus is what the Siri remote handles best.
+/// tvOS ignores numberPad and presents the full QWERTY keyboard for a SecureField.
 struct PlexPINEntryView: View {
     let appState: AppState
     let userName: String
@@ -2341,7 +2223,6 @@ struct PlexPINEntryView: View {
             }
         }
         .onChange(of: pendingRequest?.id) { _, newValue in
-            // Both a successful switch and a cancelled proposal dismiss the cover.
             if newValue == nil, dismissOnSuccess {
                 PlozzLog.auth.debug("pendingPlexPINRequest cleared — calling dismiss()")
                 dismiss()
@@ -2350,7 +2231,6 @@ struct PlexPINEntryView: View {
     }
 }
 
-/// Person glyph shown when no Plex thumb is cached for the Home user.
 private struct PlexPINFallbackGlyph: View {
     var body: some View {
         Image(systemName: "person.fill")
@@ -2359,7 +2239,6 @@ private struct PlexPINFallbackGlyph: View {
     }
 }
 
-/// Brief splash while we check for a stored session.
 private struct LaunchView: View {
     var onIntroCompleted: (() -> Void)? = nil
 
@@ -2396,12 +2275,6 @@ private struct FailureView: View {
 
 #endif
 
-/// Zero-size observer that turns scene-phase transitions into callbacks.
-///
-/// Exists so that reading `scenePhase` invalidates only this view instead of the
-/// one it hangs off. A `@State`-free `View` whose body is `Color.clear` costs
-/// nothing to rebuild, where re-evaluating the app's root costs the whole tree —
-/// including a detail page's full subtree, measured at 800ms-1s on the Apple TV.
 private struct ScenePhaseEffects: View {
     let onPhaseChange: (ScenePhase) -> Void
     let onBackgroundWorkAllowed: (Bool) -> Void
@@ -2424,10 +2297,6 @@ private struct ScenePhaseEffects: View {
     }
 }
 
-/// Zero-size mirror of the device's colour scheme.
-///
-/// Same shape as `ScenePhaseEffects`: the environment read lives in a view whose
-/// rebuild is free, instead of in the root, whose rebuild is the whole app.
 private struct ColorSchemeMirror: View {
     let onChange: (ColorScheme) -> Void
 

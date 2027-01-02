@@ -4,15 +4,15 @@ import XCTest
 
 @MainActor
 final class LiveTVEventLogoTests: XCTestCase {
-    private func slot(_ label: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(id: "slot", number: 1, name: label, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "")
+    private func slot(_ label: String) -> LiveTVChannel {
+        LiveTVChannel(id: "slot", number: 1, name: label, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "")
     }
 
     func testLeagueHeaderDoesNotUseEventTitleOrOtherLeagues() {
         for name in ["US (MLB 004) | MiLB", "US (MiLB) | Game", "US (MiLB 00) | Game", "US (MiLB 4B) | Game", "US: Channel | (WNBA 02)"] {
             XCTAssertNil(LiveTVEventLogo.numberedTag(name: name, groups: []))
         }
-        XCTAssertNil(LiveTVEventLogo.numberedTag(name: "US (MiLB 04) | Game", groups: ["US| NFL PPV"]))
+        XCTAssertNil(LiveTVEventLogo.numberedTag(name: "US (MiLB 04) | Game", groups: ["US| NFL EVENTS PPV"]))
     }
 
     func testNumberedLeagueArtSurvivesEventChangesButNotLeagueChanges() async throws {

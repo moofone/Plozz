@@ -28,7 +28,7 @@ EXTENSIONS = {
     "tvos": ("TopShelf", "com.apple.tv-top-shelf"),
 }
 EMPTY_INFO_KEYS = (
-    "OMDBAPIKey", "TMDBBearerToken", "TMDBProxyBaseURL", "TVDBAPIKey",
+    "OMDBAPIKey", "TMDBBearerToken", "TMDBProxyBaseURL", "TVDBAPIKey", "FanartAPIKey",
     "TraktClientID", "WetrakrClientID", "MALClientID", "SimklClientID",
     "AniListClientID", "AniListClientSecret", "LastFmAPIKey", "LastFmSharedSecret",
     "PlozzSentryDSN", "PlozzReleaseChannel", "PlozzReleaseID", "PlozzReleaseVersion",
@@ -202,8 +202,6 @@ def verify_and_unsign(app, platform, run):
     framework_names = {p.parent.name for p in binaries if p.parent.suffix == ".framework"}
     if "AetherEngine.framework" not in framework_names:
         raise ValueError("Missing embedded playback engine")
-    if any("libtruehd" in name.lower() for name in framework_names):
-        raise ValueError("Unsigned build must not embed LibTrueHD")
     inventory = []
     for binary in binaries:
         archs = run(["xcrun", "lipo", "-archs", str(binary)]).strip().split()

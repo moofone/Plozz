@@ -14,31 +14,27 @@ enum LiveTVDedupSpec {
     struct Settings: Equatable, Sendable {
         var deduplicateChannels: Bool
         var providerPriority: [String]
-        var collapseWithinProvider: Bool
 
         init(
             deduplicateChannels: Bool = true,
-            providerPriority: [String] = [],
-            collapseWithinProvider: Bool = true
+            providerPriority: [String] = []
         ) {
             self.deduplicateChannels = deduplicateChannels
             self.providerPriority = providerPriority
-            self.collapseWithinProvider = collapseWithinProvider
         }
 
         var options: LiveTVDeduplicationOptions {
             LiveTVDeduplicationOptions(
                 isEnabled: deduplicateChannels,
-                providerPriority: providerPriority,
-                collapseWithinProvider: collapseWithinProvider
+                providerPriority: providerPriority
             )
         }
     }
 
     static func deduplicate(
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         settings: Settings = Settings(),
-        programsByChannelID: [String: [LiveTVPrototypeProgram]] = [:],
+        programsByChannelID: [String: [LiveTVProgram]] = [:],
         resolvedStationByChannelID: [String: String] = [:],
         measuredQuality: LiveChannelMeasuredQualityStore? = nil,
         unhealthyChannelIDs: Set<String> = [],
@@ -63,8 +59,8 @@ enum LiveTVDedupSpec {
         let label: String
         let rawCount: Int
         let placeholderCount: Int
-        let channels: [LiveTVPrototypeChannel]
-        let programsByChannelID: [String: [LiveTVPrototypeProgram]]
+        let channels: [LiveTVChannel]
+        let programsByChannelID: [String: [LiveTVProgram]]
     }
 
     struct AuditReport: Codable, Equatable, Sendable {
@@ -168,7 +164,7 @@ enum LiveTVDedupSpec {
         now: Date = Date()
     ) -> (evaluation: EvaluationResult, report: AuditReport) {
         let allChannels = inputs.flatMap(\.channels)
-        var allPrograms: [String: [LiveTVPrototypeProgram]] = [:]
+        var allPrograms: [String: [LiveTVProgram]] = [:]
         for input in inputs {
             for (channelID, programs) in input.programsByChannelID {
                 allPrograms[channelID] = programs
@@ -252,14 +248,14 @@ enum LiveTVDedupSpec {
     static func loadProviderInput(
         label: String,
         url: URL,
-        lineup: LiveTVLineup? = .standard
+        lineup: LiveTVLineup? = .canadaUSAndUK
     ) throws -> ProviderInput {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
         guard exists else { throw CocoaError(.fileReadNoSuchFile) }
 
-        var parsedChannels: [LiveTVPrototypeChannel] = []
-        var programsByChannelID: [String: [LiveTVPrototypeProgram]] = [:]
+        var parsedChannels: [LiveTVChannel] = []
+        var programsByChannelID: [String: [LiveTVProgram]] = [:]
 
         if isDirectory.boolValue {
             let channelsURL = url.appendingPathComponent(LiveTVGuideSnapshot.channelsFileName)
@@ -290,7 +286,7 @@ enum LiveTVDedupSpec {
                 let data = try Data(contentsOf: url)
                 let imported = try LiveTVPlaylistParser().parse(data)
                 parsedChannels = imported.channels.enumerated().map { index, channel in
-                    LiveTVPrototypeChannel(
+                    LiveTVChannel(
                         id: "\(label):\(index):\(channel.id)",
                         number: channel.number,
                         name: channel.name,
@@ -335,11 +331,11 @@ enum LiveTVDedupSpec {
         }
     }
 
-    private static func loadSnapshotChannels(label: String, fileURL: URL) throws -> [LiveTVPrototypeChannel] {
+    private static func loadSnapshotChannels(label: String, fileURL: URL) throws -> [LiveTVChannel] {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
         let rows = try LiveTVGuideSnapshot.decodeLines(LiveTVGuideSnapshot.Channel.self, from: text)
         return rows.enumerated().map { index, row in
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "\(label):\(row.stableID)",
                 number: row.number.flatMap(Int.init) ?? (index + 1),
                 name: row.name,
@@ -357,15 +353,15 @@ enum LiveTVDedupSpec {
         }
     }
 
-    private static func loadSnapshotPrograms(label: String, fileURL: URL) throws -> [String: [LiveTVPrototypeProgram]] {
+    private static func loadSnapshotPrograms(label: String, fileURL: URL) throws -> [String: [LiveTVProgram]] {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
         let records = try LiveTVGuideSnapshot.decodeLines(LiveTVGuideSnapshot.GuideRecord.self, from: text)
-        var byChannel: [String: [LiveTVPrototypeProgram]] = [:]
+        var byChannel: [String: [LiveTVProgram]] = [:]
         for (index, record) in records.enumerated() where record.type == "programme" {
             guard let channel = record.channel, let title = record.title,
                   let start = record.start, let end = record.end, start < end else { continue }
             let scopedID = "\(label):\(channel)"
-            byChannel[scopedID, default: []].append(LiveTVPrototypeProgram(
+            byChannel[scopedID, default: []].append(LiveTVProgram(
                 id: "\(label):prog:\(index)",
                 channelID: scopedID,
                 title: title,
@@ -377,7 +373,7 @@ enum LiveTVDedupSpec {
         return byChannel
     }
 
-    private static func loadXtreamJSONChannels(label: String, fileURL: URL) throws -> [LiveTVPrototypeChannel] {
+    private static func loadXtreamJSONChannels(label: String, fileURL: URL) throws -> [LiveTVChannel] {
         let data = try Data(contentsOf: fileURL)
         let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
         let categoryNamesByID = loadSiblingXtreamCategories(near: fileURL)
@@ -421,7 +417,7 @@ enum LiveTVDedupSpec {
             let streamType = (entry["stream_type"] as? String)?.lowercased()
             let symbol = streamType == "radio_streams" ? "radio" : "tv"
 
-            return LiveTVPrototypeChannel(
+            return LiveTVChannel(
                 id: "\(label):\(streamID)",
                 number: num,
                 name: name,
@@ -471,14 +467,14 @@ enum LiveTVDedupSpec {
         return nil
     }
 
-    private static func loadTSVChannels(label: String, fileURL: URL) throws -> [LiveTVPrototypeChannel] {
+    private static func loadTSVChannels(label: String, fileURL: URL) throws -> [LiveTVChannel] {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
         return text.split(separator: "\n").enumerated().compactMap { index, line in
             let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 2, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let group = parts.count >= 3 && !parts[2].isEmpty ? parts[2] : "Live TV"
             let guideID = parts.count >= 4 && !parts[3].isEmpty ? parts[3] : nil
-            return LiveTVPrototypeChannel(
+            return LiveTVChannel(
                 id: "\(label):\(parts[0])",
                 number: index + 1,
                 name: parts[1],

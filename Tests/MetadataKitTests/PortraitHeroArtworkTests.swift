@@ -36,6 +36,19 @@ final class PortraitHeroArtworkTests: XCTestCase {
         )
     }
 
+    func testACleanPosterReplacesOnlyLetteredBackdrops() {
+        typealias Provider = TMDbMetadataProvider
+        let posters = [
+            image("/titled.jpg", language: "en", votes: 10), image("/clean.jpg", votes: 3), image("/better.jpg", votes: 5)
+        ]
+        let lettered = [image("/lettered.jpg", language: "en", votes: 10)]
+        XCTAssertEqual(Provider.textlessPosterPath(posters: posters, backdrops: lettered), "/better.jpg")
+        XCTAssertEqual(Provider.textlessPosterPath(posters: posters, backdrops: nil), "/better.jpg")
+        XCTAssertNil(Provider.textlessPosterPath(posters: posters, backdrops: lettered + [image("/wide.jpg")]))
+        XCTAssertNil(Provider.textlessPosterPath(posters: [posters[0]], backdrops: lettered))
+        XCTAssertNil(Provider.textlessPosterPath(posters: nil, backdrops: nil))
+    }
+
     func testAnyUsableArtworkRemainsAvailableWhenNeutralArtworkIsMissing() {
         let poster = image("/poster.jpg", language: "en")
         let backdrop = image("/backdrop.jpg", language: "ja")

@@ -1,9 +1,6 @@
 import Foundation
 import ImageIO
 
-/// Measures a guide (XMLTV) icon's pixel size, so only a crisp one is drawn.
-///
-/// One bounded download per icon (10 s, 4 MB), decoded for its size only. An SVG is a vector.
 public enum LiveTVGuideIconMeasurer {
     static let maximumBytes = 4_000_000
 

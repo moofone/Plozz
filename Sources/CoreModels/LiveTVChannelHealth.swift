@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// These values describe reachability, not decoder or entitlement support.
 public enum LiveTVChannelHealthStatus: String, Codable, Equatable, Sendable {
     case reachable
     case unavailable
@@ -32,8 +31,8 @@ public enum LiveTVChannelHealthReason: String, Codable, Equatable, Sendable {
     }
 }
 
-/// Every identity component is hashed, including legacy channel IDs which may
-/// have been derived from a credential-bearing address. No locator is retained.
+/// Even a legacy channel ID can derive from a credential-bearing address, so hash every identity
+/// component.
 public struct LiveTVChannelHealthIdentity: Codable, Hashable, Sendable {
     public let profile: String
     public let source: String
@@ -50,7 +49,6 @@ public struct LiveTVChannelHealthIdentity: Codable, Hashable, Sendable {
     public static func digest(_ components: [String]) -> String {
         var hash = SHA256()
         for component in components {
-            // Length-prefixing prevents ambiguous concatenations.
             hash.update(data: Data("\(component.utf8.count):".utf8))
             hash.update(data: Data(component.utf8))
         }
@@ -115,30 +113,30 @@ public enum LiveTVChannelHealthStoreError: Error, Equatable, Sendable {
     case encodingFailed
 }
 
-/// Separate from favorites, mappings and manual hides. Corruption is surfaced,
-/// never silently replaced with an empty value.
-///
-/// Uses a file in Application Support when backed by `UserDefaults.standard` so large
-/// 50k–250k channel lineups never hit tvOS `UserDefaults` size ceilings (migrating any
-/// existing `UserDefaults.standard` records transparently on first load). Custom
-/// `UserDefaults` suites (e.g., unit tests) continue storing directly in `defaults`.
 public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchecked Sendable {
     static let baseKey = "com.plozz.liveTV.channelHealth"
     private let defaults: UserDefaults
     private let key: String
     private let fileURL: URL?
+    private static let maximumRetainedHidden = 2_000
+    private var hiddenKey: String { key + ".hidden" }
     private let lock = NSLock()
+    private var isKnownReadable = false
 
-    public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
+    public init(directory: URL? = nil, defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         let scoped = SettingsKey.scoped(Self.baseKey, namespace: namespace)
         key = scoped
-        fileURL = defaults === UserDefaults.standard ? Self.defaultFileURL(for: scoped) : nil
+        if let directory {
+            let name = LiveTVChannelHealthIdentity.digest([scoped])
+            fileURL = directory.appendingPathComponent("\(name).json")
+        } else {
+            fileURL = defaults === UserDefaults.standard ? Self.defaultFileURL(for: scoped) : nil
+        }
     }
 
-    private static func defaultFileURL(for key: String) -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+    static func defaultFileURL(for key: String, fileManager: FileManager = .default) -> URL {
+        let base = PlozzLocalStorage.baseDirectory(fileManager: fileManager)
         let name = LiveTVChannelHealthIdentity.digest([key])
         return base
             .appendingPathComponent("Plozz", isDirectory: true)
@@ -149,7 +147,14 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
     public func load() throws -> [LiveTVChannelHealthRecord] {
         lock.lock()
         defer { lock.unlock() }
-        return try loadLocked()
+        isKnownReadable = false
+        let records = try loadLocked()
+        isKnownReadable = true
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path),
+           defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
+        return records
     }
 
     public func save(_ records: [LiveTVChannelHealthRecord]) throws {
@@ -159,7 +164,7 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
         catch { throw LiveTVChannelHealthStoreError.encodingFailed }
         lock.lock()
         defer { lock.unlock() }
-        _ = try loadLocked()
+        if !isKnownReadable { _ = try loadLocked() }
         if let fileURL {
             do {
                 try FileManager.default.createDirectory(
@@ -169,12 +174,14 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
                 if defaults.object(forKey: key) != nil {
                     defaults.removeObject(forKey: key)
                 }
+                try retainHidden(records)
             } catch {
                 throw LiveTVChannelHealthStoreError.encodingFailed
             }
         } else {
             defaults.set(data, forKey: key)
         }
+        isKnownReadable = true
     }
 
     private func loadLocked() throws -> [LiveTVChannelHealthRecord] {
@@ -187,8 +194,7 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
                 }
                 return records
             }
-            // One-time transparent migration from legacy UserDefaults.standard storage.
-            guard let stored = defaults.object(forKey: key) else { return [] }
+            guard let stored = defaults.object(forKey: key) else { return try retainedHidden() }
             guard let data = stored as? Data,
                   let records = try? JSONDecoder().decode([LiveTVChannelHealthRecord].self, from: data),
                   Self.valid(records) else {
@@ -197,7 +203,7 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
             try? FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
             )
-            if (try? data.write(to: fileURL, options: .atomic)) != nil {
+            if (try? data.write(to: fileURL, options: .atomic)) != nil, (try? retainHidden(records)) != nil {
                 defaults.removeObject(forKey: key)
             }
             return records
@@ -205,6 +211,29 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
         guard let stored = defaults.object(forKey: key) else { return [] }
         guard let data = stored as? Data,
               let records = try? JSONDecoder().decode([LiveTVChannelHealthRecord].self, from: data),
+              Self.valid(records) else { throw LiveTVChannelHealthStoreError.invalidStoredValue }
+        return records
+    }
+
+    private func retainHidden(_ records: [LiveTVChannelHealthRecord]) throws {
+        let hidden = records.filter(\.isScanHidden).sorted {
+            $0.checkedAt != $1.checkedAt ? $0.checkedAt > $1.checkedAt
+                : ($0.identity.channel, $0.identity.stream) < ($1.identity.channel, $1.identity.stream)
+        }.prefix(Self.maximumRetainedHidden)
+        guard !hidden.isEmpty else {
+            if defaults.object(forKey: hiddenKey) != nil { defaults.removeObject(forKey: hiddenKey) }
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = try (encoder.encode(Array(hidden)) as NSData).compressed(using: .zlib) as Data
+        if defaults.data(forKey: hiddenKey) != data { defaults.set(data, forKey: hiddenKey) }
+    }
+
+    private func retainedHidden() throws -> [LiveTVChannelHealthRecord] {
+        guard let stored = defaults.object(forKey: hiddenKey) else { return [] }
+        guard let data = stored as? Data, let json = try? (data as NSData).decompressed(using: .zlib) as Data,
+              let records = try? JSONDecoder().decode([LiveTVChannelHealthRecord].self, from: json),
               Self.valid(records) else { throw LiveTVChannelHealthStoreError.invalidStoredValue }
         return records
     }

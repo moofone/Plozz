@@ -4,9 +4,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// How a search guide shows its answer: the cells of the programmes it names are a little brighter with white titles, and
-/// everything else recedes (other programmes to near-glass with faint titles, every channel logo dimmed). No edges or glow:
-/// contrast carries it. Focus draws the guide's ordinary white card over any cell.
 struct PrototypeSearchGuideMark: View {
     static let extraFillOpacity: CGFloat = 0.1
     static let recededFillOpacity: CGFloat = 0.035
@@ -15,7 +12,7 @@ struct PrototypeSearchGuideMark: View {
     @Environment(\.isFocused) private var focused
 
     var body: some View {
-        RoundedRectangle(cornerRadius: PrototypeLayout.programRadius, style: .continuous)
+        RoundedRectangle(cornerRadius: LiveTVLayout.programRadius, style: .continuous)
             .fill(Color.white.opacity(Self.extraFillOpacity))
             .opacity(focused ? 0 : 1)
             .allowsHitTesting(false)
@@ -23,9 +20,6 @@ struct PrototypeSearchGuideMark: View {
     }
 }
 
-#if os(tvOS)
-/// One of the search page's choices (what it looks in, or when) as a small glass capsule naming the current choice, with a
-/// chevron: Select opens the system menu of choices. Moving focus over it changes nothing.
 struct PrototypeSearchMenu<Value: Hashable>: View {
     let items: [(value: Value, title: LocalizedStringResource)]
     @Binding var selection: Value
@@ -45,10 +39,10 @@ struct PrototypeSearchMenu<Value: Hashable>: View {
         } label: {
             HStack(spacing: 12) {
                 Text(items.first { $0.value == selection }?.title ?? "")
-                    .font(.system(size: Self.fontSize, weight: .semibold))
+                    .font(PlozzTypography.font(size: Self.fontSize, weight: .semibold))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 20, weight: .bold))
+                    .font(PlozzTypography.font(size: 20, weight: .bold))
                     .opacity(0.55)
             }
             .padding(.horizontal, 22)
@@ -78,26 +72,18 @@ struct PrototypeSearchMenu<Value: Hashable>: View {
         }
     }
 }
-#endif
 
-/// Under the search's choices: the time it covers (Now, Next 3 hours, Tonight, Any time) and what it found
-/// ("12 channels air “news” until 8:23 PM"). The summary waits for words to search.
 struct PrototypeSearchGuideHeader: View {
     let guide: LiveTVSearchGuide?
-    /// The channels listed as airing a match (`LiveTVPrototypeModel.searchGuideAiringCount`): the guide's, less those the viewer
-    /// hides, with the 24/7 channels it names.
     var airingCount: Int? = nil
     let subject: String
     @Binding var window: LiveTVSearchWindow
     let now: Date
-    /// Channels has no time to choose.
     var showsWindow = true
     @Environment(\.themePalette) private var palette
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            #if os(tvOS)
-            // A time said in the search ("in the next 2 hours") that is not one of the choices is offered too.
             let choices = LiveTVSearchWindow.choices.contains(window)
                 ? LiveTVSearchWindow.choices : LiveTVSearchWindow.choices + [window]
             if showsWindow {
@@ -105,52 +91,15 @@ struct PrototypeSearchGuideHeader: View {
                     items: choices.map { (value: $0, title: $0.title) }, selection: $window,
                     accessibilityIdentifier: "live-tv-search-window")
             }
-            #else
-            if showsWindow {
-                windowMenu
-            }
-            #endif
             summary
-                #if os(tvOS)
-                .font(.system(size: 21))
+                .font(PlozzTypography.font(size: 21, weight: .regular))
                 .lineLimit(1)
                 .padding(.leading, 14)
-                #else
-                .font(.subheadline)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                #endif
                 .foregroundStyle(palette.secondaryText)
                 .accessibilityIdentifier("live-tv-search-guide-summary")
         }
     }
 
-    #if os(iOS)
-    /// The time the search covers, as the system menu of choices (a time said in the words that is not one of them is offered too).
-    private var windowMenu: some View {
-        let choices = LiveTVSearchWindow.choices.contains(window)
-            ? LiveTVSearchWindow.choices : LiveTVSearchWindow.choices + [window]
-        return Menu {
-            Picker(selection: $window) {
-                ForEach(choices, id: \.self) { Text($0.title).tag($0) }
-            } label: {
-                Text("Time")
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Label {
-                Text(window.title)
-            } icon: {
-                Image(systemName: "clock")
-            }
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .fixedSize()
-        .accessibilityIdentifier("live-tv-search-window")
-    }
-    #endif
 
     @ViewBuilder
     private var summary: some View {
@@ -171,8 +120,6 @@ struct PrototypeSearchGuideHeader: View {
 }
 
 extension LiveTVSearchPhrase {
-    /// What `text` searches for, as the viewer wrote it ("Smurfs", not the folded "smurfs"); the folded name when the
-    /// words were reworded beyond finding.
     static func subject(of text: String) -> String {
         let name = LiveTVSearchPhrase(text).name
         guard !name.isEmpty,
@@ -182,7 +129,6 @@ extension LiveTVSearchPhrase {
 }
 
 extension LiveTVSearchWindow {
-    /// The window's choice on the search page.
     var title: LocalizedStringResource {
         switch self {
         case .now: "Now"
@@ -193,7 +139,6 @@ extension LiveTVSearchWindow {
         }
     }
 
-    /// When the guide's matches air, for the summary: "now", "until 11:00 PM", "tonight", "in the retained guide".
     func span(_ span: DateInterval) -> Text {
         switch self {
         case .now: Text("now", comment: "Search guide summary: a programme airs now.")
@@ -205,15 +150,11 @@ extension LiveTVSearchWindow {
     }
 }
 
-/// Keeps `model`'s search guide (`LiveTVSearchGuide`) answering `query` within `window` while the view is shown: the
-/// programme search runs again as the catalogue, the guide and the clock change, so a channel leaves when its airing ends
-/// and joins when one comes into the window. An empty query leaves the ordinary guide.
 struct PrototypeSearchGuideUpdates: ViewModifier {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let query: String
     let window: LiveTVSearchWindow
-    /// All lists the channels whose name matches after those airing a match; Programs leaves them out.
     var includesNamedChannels = true
 
     func body(content: Content) -> some View {
@@ -230,14 +171,12 @@ struct PrototypeSearchGuideUpdates: ViewModifier {
         let window: LiveTVSearchWindow
         let includesNamedChannels: Bool
 
-        /// `guide` is the answer found for these words in this window (not one still being found).
         func answers(_ guide: LiveTVSearchGuide?) -> Bool {
             guard let guide, guide.isComplete else { return false }
             return guide.query == programs.query && guide.window == window
         }
     }
 
-    /// The rows appear once, with the answer: a search still running lists no channels, not those named by the words so far.
     private func scoped(_ guide: LiveTVSearchGuide) -> LiveTVSearchGuide {
         var guide = guide
         guide.includesNamedChannels = includesNamedChannels
@@ -253,34 +192,26 @@ struct PrototypeSearchGuideUpdates: ViewModifier {
             return
         }
         let interval = window.interval(at: model.now)
-        // All and Programs differ only in the channels named by the words: the answer on screen is listed again at once.
         if let current = model.searchGuide, request.answers(current),
            current.includesNamedChannels != request.includesNamedChannels {
             model.setSearchGuide(scoped(current))
             return
         }
-        // A refresh for the same words and window keeps the guide (and focus) in place and waits a moment, so a burst of
-        // catalogue changes searches once. New words or another window show the search as pending at once.
         let refreshing = request.answers(model.searchGuide)
-        // While an answer is on screen, new words or another window keep it until theirs lands (after a short pause, so
-        // typing searches once): the rows never pass through a half-built list. Until the first answer the search shows
-        // as pending, and each word typed replaces it.
         let replacing = !refreshing && model.searchGuide?.isComplete == true
         if !refreshing, !replacing {
             model.setSearchGuide(scoped(LiveTVSearchGuide(pending: query, window: window, interval: interval)))
         }
         if replacing {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            do { try await LiveTVTimer.sleep(for: .milliseconds(250)) } catch { return }
         }
         guard !request.programs.channelIDs.isEmpty else {
             model.setSearchGuide(scoped(LiveTVSearchGuide(programs: [], query: query, window: window, interval: interval, now: model.now)))
             return
         }
         do {
-            // Coalesce listing bursts only once there's a programme to show. An empty answer during
-            // startup can be superseded as soon as the saved guide becomes available.
             if refreshing, model.searchGuide?.channelIDs.isEmpty == false {
-                try await Task.sleep(for: .milliseconds(1_500))
+                try await LiveTVTimer.sleep(for: .milliseconds(1_500))
             }
             let programs = try await imports.searchPrograms(
                 query: query, range: interval, limit: LiveTVProgramSearchResults.maximumLimit,
@@ -291,7 +222,6 @@ struct PrototypeSearchGuideUpdates: ViewModifier {
                 programs: available, query: query, window: window, interval: interval, now: model.now)))
         } catch {
             guard !Task.isCancelled, !refreshing else { return }
-            // The guide shows the channels whose name matches; the summary says nothing was found to air.
             model.setSearchGuide(scoped(LiveTVSearchGuide(programs: [], query: query, window: window, interval: interval, now: model.now)))
         }
     }
@@ -299,7 +229,7 @@ struct PrototypeSearchGuideUpdates: ViewModifier {
 
 extension View {
     func searchGuideUpdates(
-        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel, query: String, window: LiveTVSearchWindow,
+        model: LiveTVModel, imports: LiveTVImportModel, query: String, window: LiveTVSearchWindow,
         includesNamedChannels: Bool = true
     ) -> some View {
         modifier(PrototypeSearchGuideUpdates(

@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreModels
+import SharedRendering
 
 private struct DetailHeaderSettingsKey: EnvironmentKey {
     static let defaultValue: DetailPageSettingsModel? = nil
@@ -12,8 +13,6 @@ public extension EnvironmentValues {
     }
 }
 
-/// One line at every width; formats yield individually before lower-priority ratings.
-/// Only an overflowing row opens a disclosure; fully visible metadata is static.
 public struct DetailHeaderMetadataRow: View {
     private let ratings: [ExternalRating]
     private let badges: [MediaBadge]
@@ -65,7 +64,7 @@ public struct DetailHeaderMetadataRow: View {
                                 }
                                 ForEach(ratings) { rating in
                                     HStack {
-                                        Text(verbatim: rating.displayName)
+                                        rating.ratingName()
                                         Spacer()
                                         RatingBadge(rating: rating)
                                     }
@@ -102,7 +101,6 @@ public struct DetailHeaderMetadataRow: View {
     }
 
     private var previews: [Preview] {
-        // ViewThatFits needs a globally unique identity for every flattened candidate.
         (0...ratings.count).reversed().flatMap { ratingCount in
             (0...badges.count).reversed().map { badgeCount in
                 Preview(ratingCount: ratingCount, badgeCount: badgeCount)
@@ -115,10 +113,10 @@ public struct DetailHeaderMetadataRow: View {
     ) -> some View {
         WrappingHStackLayout(spacing: 12 * textScale, lineSpacing: 8 * textScale) {
             if let familyGuidanceAge {
-                FamilyGuidanceAgeBadge(age: familyGuidanceAge)
+                FamilyGuidanceAgeBadge(age: familyGuidanceAge).heroFactArrival(HeroFactID.familyGuidance)
             }
-            ForEach(Array(ratings.prefix(ratingCount))) { RatingBadge(rating: $0) }
-            ForEach(Array(badges.prefix(badgeCount))) { MetadataMediaBadgeChip(badge: $0) }
+            ForEach(Array(ratings.prefix(ratingCount))) { RatingBadge(rating: $0).heroFactArrival($0.id) }
+            ForEach(Array(badges.prefix(badgeCount))) { MetadataMediaBadgeChip(badge: $0).heroFactArrival($0.id) }
             if showsDisclosure {
                 disclosureChevron.accessibilityHidden(
                     familyGuidanceAge != nil || ratingCount > 0 || badgeCount > 0

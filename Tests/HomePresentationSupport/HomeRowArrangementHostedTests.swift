@@ -119,7 +119,6 @@ extension HomeRowArrangementHostedTests {
                 #if os(iOS)
                 if !refreshing && failure == nil { titleEnd = headingBox.maxX }
                 #endif
-                // Vision can group the status glyph with the heading; compare title ink only.
                 headingBox.size.width *= 0.4
                 let bitmap = try XCTUnwrap(image.cgImage)
                 let pixels = try rgba(bitmap)
@@ -537,7 +536,7 @@ extension HomeRowArrangementHostedTests {
                     .environment(\.plozzCardStyle, .borderless)
                     .environment(\.horizontalSizeClass, width > 600 ? .regular : .compact)
             } inspect: { window in
-                let text = try await self.capture(window, name: "Upcoming poster groups \(width)")
+                let text = try await self.capture(window, name: "Upcoming poster groups \(width)", scale: 2)
                 let frames = try titles.map { title in
                     try XCTUnwrap(text.first { $0.0 == title }, title).1
                 }
@@ -553,7 +552,7 @@ extension HomeRowArrangementHostedTests {
                 } else {
                     XCTAssertEqual(frames[4].midY, frames[0].midY, accuracy: 0.005)
                 }
-                XCTAssertTrue(text.contains { $0.0.contains("S1") && $0.0.contains("E1") })
+                XCTAssertTrue(text.contains { $0.0.contains("Series premiere") }, "\(text.map(\.0))")
             }
         }
     }
@@ -667,7 +666,6 @@ extension HomeRowArrangementHostedTests {
             XCTAssertGreaterThan(row.height, 0)
             let leading = row.minX - group.minX
             let trailing = group.maxX - row.maxX
-            // The group reserves eight points before its surface, outside the row insets.
             let top = row.minY - group.minY - 8
             let bottom = group.maxY - row.maxY
             let geometry = XCTAttachment(string:
@@ -853,6 +851,265 @@ extension HomeRowArrangementHostedTests {
         }
     }
 
+    func testListBrowseProtectsUnfinishedEpisodeAndUpdatesPreviewOnFocus() async throws {
+        let suite = "ListBrowse.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let presentation = LibraryPresentationSettingsModel(store: LibraryPresentationSettingsStore(defaults: defaults))
+        presentation.settings.usesTVList = true
+        var episode = MediaItem(id: "episode", title: "Secret ending", kind: .episode,
+                                parentTitle: "Northern Lights", seasonNumber: 1, episodeNumber: 2)
+        episode.overview = "The hidden treasure"
+        episode.resumePosition = 60
+        episode.runtime = 1200
+        var movie = MediaItem(id: "movie", title: "Daybreak", kind: .movie, productionYear: 2024)
+        movie.overview = "A journey across the mountains"
+        let model = HomeRowBrowseModel(title: "Featured", snapshot: [episode, movie])
+        try await withWindow {
+            HomeRowBrowseView(model: model, columns: PlozzMetrics.standard.posterColumns) { _ in
+                Text("Grid only")
+            }
+            .tvListBrowsing(spoilers: SpoilerSettings(isEnabled: true), select: { _ in })
+            .environment(presentation)
+        } inspect: { window in
+            let first = try await self.capture(window, name: "Protected list preview", scale: 2)
+            XCTAssertFalse(first.contains { $0.0.contains("Secret ending") || $0.0.contains("hidden treasure") })
+            XCTAssertTrue(first.contains { $0.0.contains("Northern Lights") })
+            XCTAssertFalse(first.contains { $0.0.contains("2024") })
+            let row = try XCTUnwrap(first.first { $0.0.contains("Daybreak") }).1
+            let point = CGPoint(x: row.midX * window.bounds.width, y: (1 - row.midY) * window.bounds.height)
+            try await self.focus(try XCTUnwrap(self.focusableItem(at: point, in: window)), in: window)
+            let second = try await self.capture(window, name: "Focused movie preview", scale: 2)
+            XCTAssertTrue(second.contains { $0.0.contains("2024") && $0.1.minX > 0.5 })
+            XCTAssertTrue(second.contains { $0.0.contains("journey across") && $0.1.minX > 0.5 }, "\(second.map(\.0))")
+        }
+    }
+
+    func testWatchlistListFocusAndPreviewFollowSavedSortAndLiveFilter() async throws {
+        let suite = "WatchlistList.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            UserDefaults.standard.removeObject(forKey: SettingsKey.scoped(WatchlistBrowsePreferencesStore.storageKey, namespace: suite))
+        }
+        let presentation = LibraryPresentationSettingsModel(store: LibraryPresentationSettingsStore(defaults: defaults))
+        presentation.settings.usesTVList = true
+        let show = MediaItem(id: "show", title: "Winter", kind: .series, productionYear: 2019)
+        let movie = MediaItem(id: "movie", title: "Daybreak", kind: .movie, productionYear: 2025)
+        WatchlistBrowsePreferencesStore(namespace: suite).save(.init(sort: .init(field: .name, direction: .ascending)))
+        let model = HomeViewModel(
+            accounts: [], profileNamespace: suite, layoutStore: InMemoryHomeLayoutStore(),
+            contentStore: InMemoryHomeContentStore(.init(watchlist: [show, movie])),
+            isLoadingAllowed: { false }, isSnapshotAccessAllowed: { true }
+        )
+        try await withWindow {
+            WatchlistBrowseView(viewModel: model, visibility: .default, onSelect: { _ in })
+                .environment(presentation)
+        } inspect: { window in
+            let initial = try await self.capture(window, name: "Watchlist list entry", scale: 2)
+            @MainActor func row(_ title: String) throws -> any UIFocusItem {
+                let rect = try XCTUnwrap(initial.first { $0.0.contains(title) && $0.1.midX < 0.5 }).1
+                let point = CGPoint(x: rect.midX * window.bounds.width, y: (1 - rect.midY) * window.bounds.height)
+                return try XCTUnwrap(self.focusableItem(at: point, in: window))
+            }
+            let first = try row(movie.title)
+            XCTAssertTrue(UIFocusSystem.focusSystem(for: window)?.focusedItem === first)
+            XCTAssertTrue(initial.contains { $0.0.contains("2025") && $0.1.minX > 0.5 })
+            try await self.focus(row(show.title), in: window)
+            let focused = try await self.capture(window, name: "Focused Watchlist show", scale: 2)
+            XCTAssertTrue(focused.contains { $0.0.contains("2019") && $0.1.minX > 0.5 })
+
+            model.watchlistBrowse.preferences.filter = .movies
+            let filtered = try await self.capture(window, name: "Watchlist movies", scale: 2)
+            XCTAssertFalse(filtered.contains { $0.0.contains("Winter") || $0.0.contains("2019") })
+            XCTAssertTrue(filtered.contains { $0.0.contains("2025") && $0.1.minX > 0.5 })
+        }
+    }
+
+    func testWatchlistGridUpdatesRemovalAndFilterWithoutLosingEntryFocus() async throws {
+        let suite = "WatchlistGrid.\(UUID())"
+        defer {
+            UserDefaults.standard.removeObject(forKey: SettingsKey.scoped(WatchlistBrowsePreferencesStore.storageKey, namespace: suite))
+        }
+        let movie = MediaItem(id: "film", title: "Air", kind: .movie, productionYear: 2023)
+        let show = MediaItem(id: "show", title: "Winter", kind: .series)
+        WatchlistBrowsePreferencesStore(namespace: suite).save(.init(sort: .init(field: .name, direction: .ascending)))
+        let model = HomeViewModel(
+            accounts: [], profileNamespace: suite, layoutStore: InMemoryHomeLayoutStore(),
+            contentStore: InMemoryHomeContentStore(.init(watchlist: [show, movie])),
+            isLoadingAllowed: { false }, isSnapshotAccessAllowed: { true }
+        )
+        let actions = WatchlistGridActions()
+        try await withWindow {
+            WatchlistBrowseView(viewModel: model, visibility: .default, onSelect: { _ in })
+                .environment(\.plozzCardFocusStyle, .system)
+                .mediaItemActionHandler(actions)
+        } inspect: { window in
+            let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
+            let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (system.focusedItem as? NativeTVLibraryCell)?.item?.id == movie.id
+            }, object: nil)
+            await fulfillment(of: [entered], timeout: 4)
+            let first = try XCTUnwrap(system.focusedItem as? NativeTVLibraryCell)
+            let initial = first.accessibilityValue
+            actions.removing = movie.id
+            NotificationCenter.default.post(name: .watchlistIntentDidChange, object: nil)
+            let removing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                first.accessibilityValue == String(localized: WatchlistRemovalOverlay.status)
+            }, object: nil)
+            await fulfillment(of: [removing], timeout: 3)
+            actions.removing = nil
+            NotificationCenter.default.post(name: .watchlistIntentDidChange, object: nil)
+            model.watchlistBrowse.preferences.filter = .movies
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                first.accessibilityValue == initial && (first.superview as? UICollectionView)?.numberOfItems(inSection: 0) == 1
+            }, object: nil)
+            await fulfillment(of: [updated], timeout: 3)
+            XCTAssertTrue(system.focusedItem === first)
+        }
+    }
+
+    func testScrolledWatchlistKeepsFocusedTitleThroughFilterAndReorder() async throws {
+        let suite = "WatchlistGrid.\(UUID())"
+        defer {
+            UserDefaults.standard.removeObject(forKey: SettingsKey.scoped(WatchlistBrowsePreferencesStore.storageKey, namespace: suite))
+        }
+        let items = (0..<105).map {
+            MediaItem(id: "\($0)", title: String(format: "Title %03d", $0), kind: $0 == 0 ? .series : .movie,
+                      allowsTitleBasedMetadataMatching: false)
+        }
+        WatchlistBrowsePreferencesStore(namespace: suite).save(.init(sort: .init(field: .name, direction: .ascending)))
+        let model = HomeViewModel(
+            accounts: [], profileNamespace: suite, layoutStore: InMemoryHomeLayoutStore(),
+            contentStore: InMemoryHomeContentStore(.init(watchlist: items)),
+            isLoadingAllowed: { false }, isSnapshotAccessAllowed: { true }
+        )
+        try await withWindow {
+            WatchlistBrowseView(viewModel: model, visibility: .default, onSelect: { _ in })
+                .environment(\.plozzCardFocusStyle, .system)
+        } inspect: { window in
+            let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
+            let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (system.focusedItem as? NativeTVLibraryCell)?.item?.id == "0"
+            }, object: nil)
+            await fulfillment(of: [entered], timeout: 4)
+            let collection = try XCTUnwrap(self.verticalBrowserScroll(in: window) as? UICollectionView)
+            let path = IndexPath(item: 35, section: 0)
+            collection.scrollToItem(at: path, at: .centeredVertically, animated: false)
+            collection.layoutIfNeeded()
+            try await self.focus(try XCTUnwrap(collection.cellForItem(at: path)), in: window)
+            try XCTUnwrap(window.rootViewController as? HomeRowsFocusHost).target = nil
+            XCTAssertEqual((system.focusedItem as? NativeTVLibraryCell)?.item?.id, "35")
+            @MainActor func assertRetained(at index: Int) async {
+                let retained = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    guard let cell = system.focusedItem as? NativeTVLibraryCell else { return false }
+                    return cell.item?.id == "35" && collection.indexPath(for: cell)?.item == index
+                        && collection.bounds.intersects(cell.frame)
+                }, object: nil)
+                await self.fulfillment(of: [retained], timeout: 4)
+                XCTAssertGreaterThan(collection.contentOffset.y, 0)
+            }
+            model.watchlistBrowse.preferences.filter = .movies
+            await assertRetained(at: 34)
+            model.watchlistBrowse.preferences.sort = .init(field: .name, direction: .descending)
+            await assertRetained(at: 69)
+        }
+    }
+
+    private func verticalBrowserScroll(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, scroll.bounds.height > 0,
+           scroll.contentSize.height > scroll.bounds.height { return scroll }
+        for child in view.subviews {
+            if let scroll = verticalBrowserScroll(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    func testPerformanceSeeAllGridTraversal() async throws {
+        try PerformanceProbe.requireEnabled()
+        let columns = PlozzMetrics.standard.posterColumns
+        let items = (0..<(columns.count * 24)).map {
+            MediaItem(id: "\($0)", title: "Movie \($0)", kind: .movie, allowsTitleBasedMetadataMatching: false)
+        }
+        let model = HomeRowBrowseModel(title: "Movies", snapshot: items)
+        try await withWindow {
+            HomeRowBrowseView(model: model, columns: columns) { item in
+                PosterCardView(item: item) {}
+            }
+            .tvListBrowsing(spoilers: .default, select: { _ in })
+            .environment(\.plozzCardFocusStyle, .system)
+            .environment(\.plozzCardStyle, .borderless)
+        } inspect: { window in
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                self.verticalBrowserScroll(in: window) != nil && !model.isLoading
+            }, object: nil)
+            await fulfillment(of: [ready], timeout: 5)
+            let scroll = try XCTUnwrap(self.verticalBrowserScroll(in: window))
+            func visible(_ title: String, in view: UIView) -> Bool {
+                if view.accessibilityLabel == title, view.canBecomeFocused,
+                   view.convert(view.bounds, to: scroll).intersects(scroll.bounds) { return true }
+                return view.subviews.contains { visible(title, in: $0) }
+            }
+            try await PerformanceProbe.measure(self, scenario: "see-all-grid-scroll") {
+                for step in [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0] {
+                    let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+                    let top = -scroll.adjustedContentInset.top
+                    XCTAssertGreaterThan(bottom - top, scroll.bounds.height * 3)
+                    let y = top + (bottom - top) * CGFloat(step) / 6
+                    scroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                    scroll.layoutIfNeeded()
+                    try await Task.sleep(for: .milliseconds(50))
+                    XCTAssertEqual(scroll.contentOffset.y, y, accuracy: 1)
+                    if step == 0 || step == 6 {
+                        XCTAssertTrue(visible(items[step == 0 ? 0 : items.count - 1].title, in: scroll))
+                    }
+                }
+                return ["scrolls": 12, "titles": model.items.count]
+            }
+        }
+    }
+
+    func testSeeAllRequestsNextPageBeforeRunningOutOfFocusableRows() async throws {
+        let columns = PlozzMetrics.standard.posterColumns
+        let navigation = TopNavigationScroll()
+        navigation.register(source: UUID(), offset: 80, scrollToTop: {})
+        let firstPage = (0..<(columns.count * 10)).map {
+            MediaItem(id: "\($0)", title: "Movie \($0)", kind: .movie, allowsTitleBasedMetadataMatching: false)
+        }
+        let gate = HomeBrowsePageGate()
+        defer { gate.finish(.failure(CancellationError())) }
+        let model = HomeRowBrowseModel(title: "Movies", loaders: [{ offset, _ in
+            if offset == 0 { return .init(items: firstPage, nextOffset: firstPage.count) }
+            return try await gate.page()
+        }])
+        try await withWindow {
+            HomeRowBrowseView(model: model, columns: columns) { item in
+                PosterCardView(item: item) {}
+            }
+            .tvListBrowsing(spoilers: .default, select: { _ in })
+            .environment(\.plozzCardFocusStyle, .system)
+            .environment(\.plozzTopNavigationScroll, navigation)
+        } inspect: { window in
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                model.items.count == firstPage.count && self.verticalBrowserScroll(in: window) != nil
+            }, object: nil)
+            await fulfillment(of: [ready], timeout: 5)
+            let scroll = try XCTUnwrap(self.verticalBrowserScroll(in: window))
+            XCTAssertFalse(model.isLoading)
+            let bottom = scroll.contentSize.height - scroll.bounds.height
+            scroll.setContentOffset(CGPoint(x: 0, y: bottom - scroll.bounds.height), animated: false)
+            scroll.layoutIfNeeded()
+            let requested = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in gate.isWaiting }, object: nil)
+            await fulfillment(of: [requested], timeout: 3)
+            XCTAssertGreaterThan(bottom - scroll.contentOffset.y, scroll.bounds.height * 0.9)
+            gate.finish(.success(.init(items: [MediaItem(id: "end", title: "Last", kind: .movie)], nextOffset: nil)))
+            let appended = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in model.items.last?.id == "end" }, object: nil)
+            await fulfillment(of: [appended], timeout: 3)
+            XCTAssertGreaterThan(scroll.contentOffset.y, 0)
+            XCTAssertEqual(navigation.offset, 80, "A pushed browser must not take over Home's scroll position.")
+        }
+    }
+
     func testHomeBrowseWaitsForFirstCardBeforeEnablingHeaderFocus() async throws {
         for style in CardStyle.allCases {
             let gate = HomeBrowsePageGate()
@@ -1000,6 +1257,95 @@ extension HomeRowArrangementHostedTests {
         }
     }
 
+    func testHomeRailsMatchTheVisiblePosterPeekWithinTheTVHeightBudget() throws {
+        for density in UIDensity.allCases {
+            for style in CardStyle.allCases {
+                for text in [DynamicTypeSize.large, .accessibility5] {
+                    let metrics = PlozzMetrics(density: density, dynamicTypeSize: text)
+                        .fittingRailHeight(622, focusStyle: .system)
+                        .matchingHomePosters(cardStyle: style, showsCaption: true)
+                    let margin = style == .framed ? metrics.cardInset : metrics.borderlessCardSideMargin
+                    for width: CGFloat in [1536, 1776, 1840] {
+                        let poster = metrics.portraitRowSlotWidth(viewportWidth: width, leadingInset: 0, cardStyle: style)
+                        let peek = (poster - 2 * margin) / 4
+                        func check(_ pitch: CGFloat, leading: CGFloat = 0) {
+                            let available = width - leading
+                            XCTAssertEqual(available - floor(available / pitch) * pitch, peek, accuracy: 0.001)
+                        }
+                        for series in [true, false] {
+                            let fitted = metrics.fittingLandscapeRow(
+                                viewportWidth: width, leadingInset: 0, cardStyle: style, showsSeriesArtwork: series,
+                                showsCaption: !series
+                            )
+                            let slot = fitted.cardSlotWidth(for: .landscape, cardStyle: style, showsSeriesArtwork: series)
+                            check(slot + metrics.cardSpacing, leading: style == .framed ? margin : 0)
+                        }
+                        let releases = FeaturedCardLayout.releaseRail(
+                            viewportWidth: width, leadingInset: 0, metrics: metrics, cardStyle: style, isPhone: false
+                        )
+                        check(releases.size.width + releases.spacing)
+                        let featured = FeaturedCardLayout.rail(
+                            viewportWidth: width, television: true, textWidthScale: metrics.railTextWidthScale,
+                            maximumArtworkWidth: metrics.maximumFeaturedArtworkWidth,
+                            leadingInset: 0, peekWidth: metrics.homePosterPeek(in: width, leadingInset: 0)
+                        )
+                        check(featured.size.width + featured.spacing)
+                        XCTAssertEqual(featured.size.height, featured.size.height.rounded())
+                        XCTAssertLessThanOrEqual(featured.size.height, try XCTUnwrap(metrics.maximumRailArtworkWidth(
+                            aspect: 1, cardStyle: .borderless, showsCaption: false
+                        )))
+                    }
+                }
+            }
+        }
+    }
+
+    func testHomePosterPeekDoesNotAddAFeaturedColumnAtTheTVHeightLimit() throws {
+        let metrics = PlozzMetrics.standard.fittingRailHeight(622, focusStyle: .system, featuredHeight: 784)
+            .matchingHomePosters(cardStyle: .borderless, showsCaption: true)
+        let maximum = try XCTUnwrap(metrics.maximumFeaturedArtworkWidth)
+        for width: CGFloat in [1776, 1840] {
+            let original = FeaturedCardLayout.rail(viewportWidth: width, television: true, maximumArtworkWidth: maximum)
+            let peek = try XCTUnwrap(metrics.homePosterPeek(in: width, leadingInset: 0))
+            let home = FeaturedCardLayout.rail(
+                viewportWidth: width, television: true, maximumArtworkWidth: maximum, peekWidth: peek
+            )
+            XCTAssertGreaterThanOrEqual(home.size.width, original.size.width)
+            XCTAssertLessThanOrEqual(home.size.width, maximum)
+            XCTAssertEqual(home.size.height, home.size.width * 1.25)
+            XCTAssertEqual(width - 3 * (home.size.width + home.spacing), peek, accuracy: 0.001)
+        }
+    }
+
+    func testFeaturedLoadingRailReservesTheLoadedHeight() async throws {
+        for pinned in [false, true] {
+            var heights: [Bool: CGFloat] = [:]
+            try await withWindow {
+                ScrollView {
+                    VStack {
+                        ForEach([true, false], id: \.self) { loading in
+                            FeaturedMediaRowPresentation(title: Text("Featured"), isLoading: loading) { size in
+                                ForEach(0..<5) { _ in
+                                    Color.red.frame(width: size.width, height: size.height)
+                                }
+                            }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[loading] = $0 }
+                        }
+                    }
+                }
+                .environment(\.plozzPinnedSidebarActive, pinned)
+                .environment(\.plozzNavigationContentInset, pinned ? 64 : 0)
+                .environment(\.plozzMetrics, PlozzMetrics.standard.matchingHomePosters(cardStyle: .borderless, showsCaption: true))
+                .ignoresSafeArea(.container, edges: .trailing)
+            } inspect: { window in
+                _ = try await self.snapshot(window, name: "Featured loading pinned \(pinned)")
+                let loaded = try XCTUnwrap(heights[false])
+                XCTAssertGreaterThan(loaded, 600)
+                XCTAssertEqual(try XCTUnwrap(heights[true]), loaded, accuracy: 1)
+            }
+        }
+    }
+
     func testFeaturedRailRevealsQuarterOfNextCardWithoutFractionalNativeClipBounds() {
         for width: CGFloat in [390, 1024, 1696, 1760.25, 1776, 1920] {
             for television in [true, false] {
@@ -1034,8 +1380,6 @@ extension HomeRowArrangementHostedTests {
         let people = (1...30).map {
             MediaPerson(id: "\($0)", name: "Person \($0)", kind: "Actor", imageURL: $0 == 30 ? green : red)
         }
-        // Project only the painted portrait pixels onto the horizontal axis.
-        // Names, initials, and focus padding must not contribute to the diameter.
         func portraitRanges(_ shot: UIImage, channel: Int) throws -> [Range<Int>] {
             let bitmap = try XCTUnwrap(shot.cgImage)
             let pixels = try rgba(bitmap)
@@ -1083,8 +1427,14 @@ extension HomeRowArrangementHostedTests {
                 XCTAssertEqual(CGFloat(afterMiddle.upperBound), edge, accuracy: 1)
                 XCTAssertEqual(CGFloat(afterMiddle.count), diameter / 4, accuracy: 1.5)
 
-                rail.setContentOffset(CGPoint(x: rail.contentSize.width - rail.bounds.width + rail.adjustedContentInset.right,
-                                              y: rail.contentOffset.y), animated: false)
+                // Lazy cards refine the rail's width as they load, so follow its end until it stops moving.
+                for _ in 0..<10 {
+                    let endX = rail.contentSize.width - rail.bounds.width + rail.adjustedContentInset.right
+                    if abs(rail.contentOffset.x - endX) < 1 { break }
+                    rail.setContentOffset(CGPoint(x: endX, y: rail.contentOffset.y), animated: false)
+                    try await Task.sleep(for: .milliseconds(100))
+                    window.layoutIfNeeded()
+                }
                 let end = try await self.snapshot(window, name: "Cast end at \(width)")
                 let finalPortraits = try portraitRanges(end, channel: 1)
                 XCTAssertEqual(finalPortraits.count, 1)
@@ -1158,7 +1508,6 @@ extension HomeRowArrangementHostedTests {
             let pixels = try self.rgba(bitmap)
             let frame = try XCTUnwrap(self.focusTarget(at: point, in: window)).frame
             let x = Int(frame.midX)
-            // Focus-item bounds exclude the system's visual lift.
             let paintedBottom = try XCTUnwrap(
                 (Int(frame.maxY)..<min(Int(frame.maxY) + 60, bitmap.height)).first { y in
                     pixels[(y * bitmap.width + x) * 4] > 100
@@ -1230,6 +1579,7 @@ private final class SettingsInputFixtureState {
 @MainActor
 private final class HomeBrowsePageGate {
     private var continuation: CheckedContinuation<HomeRowPage, Error>?
+    var isWaiting: Bool { continuation != nil }
 
     func page() async throws -> HomeRowPage {
         try await withCheckedThrowingContinuation { continuation = $0 }
@@ -1242,6 +1592,14 @@ private final class HomeBrowsePageGate {
 }
 
 #if os(tvOS)
+@MainActor
+private final class WatchlistGridActions: MediaItemActionHandling {
+    var removing: String?
+    func actions(for item: MediaItem, context: MediaItemActionContext) -> [MediaItemAction] { [] }
+    func perform(_ action: MediaItemAction, on item: MediaItem, context: MediaItemActionContext) {}
+    func isActivelyRemovingFromWatchlist(_ item: MediaItem) -> Bool { item.id == removing }
+}
+
 @MainActor
 @Observable
 private final class HomeBrowseNavigationProbe {
@@ -1298,6 +1656,59 @@ final class HomeRowsFocusHost: UIHostingController<AnyView> {
 @MainActor
 final class HomeRowArrangementHostedTests: XCTestCase {
     #if os(tvOS)
+    func testMountedHomeLoadsServerRowsRecoveredByTheEditor() async throws {
+        let suite = "HomeLayoutRecovery.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
+        visibility.useRowDefaults(.combined)
+        let provider = HomeSettingsLibraryProvider(
+            name: "Home server", homeError: .serverUnreachable,
+            homeLayout: .init(sections: [
+                .init(id: "latest", kind: .recentlyAdded, title: "New movies", libraryID: "movies"),
+                .init(id: "libraries", kind: .libraries)
+            ], source: .webPreferences),
+            latest: .success([MediaItem(id: "movie", title: "Moon Harbor", kind: .movie,
+                                        allowsTitleBasedMetadataMatching: false)])
+        )
+        let accounts = [ResolvedAccount(account: Account(from: provider.session), provider: provider)]
+        let model = HomeViewModel(
+            accounts: accounts, layoutStore: InMemoryHomeLayoutStore(), contentStore: InMemoryHomeContentStore(),
+            currentVisibility: { visibility.visibility },
+            prepareHomeVisibility: { await visibility.prepareServerDefaults(accounts: accounts, homeLoad: $0) }
+        )
+        defer { model.invalidate() }
+        await model.load()
+        try await withWindow {
+            HomeView(
+                viewModel: model, visibility: visibility,
+                heroBackground: HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore()),
+                heroTrailerController: HeroTrailerController(), heroIsFrontmost: true,
+                heroRuntime: HomeHeroRuntimeState(), onSelectItem: { _ in }, onPlayItem: { _ in },
+                onSelectLibrary: { _ in }, onBrowse: { _ in }
+            )
+            .environment(\.scenePhase, .active)
+        } inspect: { window in
+            visibility.useRowDefaults(.matchServer)
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !visibility.serverMatchFailures.isEmpty && !model.isRefreshing
+            }, object: nil)
+            await self.fulfillment(of: [settled], timeout: 5)
+            XCTAssertTrue(try XCTUnwrap(model.state.value).serverRows.isEmpty)
+            await provider.setHomeError(nil)
+            let editor = HomeSectionCatalogModel()
+            await editor.load(libraries: model.state.value?.libraries ?? [], accounts: accounts, visibility: visibility)
+            let id = HomeRowID.server(accountID: accounts[0].account.id, section: "latest")
+            XCTAssertTrue(editor.catalog.sections(in: visibility.visibility).enabled.contains(id))
+            let populated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !model.isRefreshing && model.state.value?.serverRows.first { $0.definition.id == id }?.items.first?.id == "movie"
+            }, object: nil)
+            await self.fulfillment(of: [populated], timeout: 5)
+            let text = try await self.capture(window, name: "Recovered server rows").map(\.0).joined(separator: " ")
+            XCTAssertTrue(text.localizedCaseInsensitiveContains("New movies"), text)
+        }
+    }
+
     func testHomeFiltersWeeklyEpisodesAndPremieresInClassicAndShowcase() async throws {
         let fixture = UpcomingCaptureState()
         await fixture.load()
@@ -1348,6 +1759,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             for (row, expected, excluded) in [(rows[0], "New season today", "New episode today"),
                                                (rows[1], "New episode today", "New season today")] {
                 model.activate(row, in: rows)
+                model.showSettledItem(item, in: row.id)
                 let text = try await self.capture(window, name: "Showcase row badge \(row.id)").map(\.0).joined(separator: " ")
                 XCTAssertTrue(text.contains(expected), text)
                 XCTAssertFalse(text.contains(excluded), text)
@@ -1669,7 +2081,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     let frame = try XCTUnwrap(frames[item.id])
                     XCTAssertTrue(window.bounds.contains(frame))
                     guard window.bounds.contains(frame) else { continue }
-                    // Sample the outer edge beyond the framed card's resting shadow.
                     let gutter = rgb(pixels, 0, frame.midY)
                     XCTAssertEqual(gutter, rgb(readyPixels, 0, frame.midY), "Loading must not switch backdrops.")
                     if gradient {
@@ -1950,11 +2361,21 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     let renderer = ImageRenderer(content: content)
                     renderer.scale = 2
                     let image = try XCTUnwrap(renderer.uiImage)
+                    let sheet = try XCTUnwrap(image.cgImage)
                     let request = VNRecognizeTextRequest()
                     request.recognitionLevel = .accurate
                     request.recognitionLanguages = ["en-US"]
-                    try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-                    let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                    request.minimumTextHeight = 0.001
+                    let titles = CardCaptionSettingsPage.allCases.map { String(localized: $0.title) }
+                    request.customWords = titles + ["Recently Added"]
+                    // Overlapping crops keep small headings legible without splitting them at a seam.
+                    let text = try (0..<3).flatMap { index -> [String] in
+                        let band = try XCTUnwrap(sheet.cropping(to: CGRect(
+                            x: 0, y: sheet.height * index / 4, width: sheet.width, height: sheet.height / 2
+                        )))
+                        try VNImageRequestHandler(cgImage: band).perform([request])
+                        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                    }.joined(separator: " ")
                     for page in CardCaptionSettingsPage.allCases {
                         XCTAssertTrue(text.contains(String(localized: page.title)), "\(page): \(text)")
                     }
@@ -2089,7 +2510,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     XCTAssertEqual(posters.count, 3, "All three posters must remain visible: \(context)")
                     for poster in posters {
                         let x = (poster.lowerBound + poster.upperBound) / 2
-                        // Measure the connected tile, not the separate gray window border.
                         var top = bitmap.height / 2
                         var bottom = top
                         while top > 0, isPoster(x: x, y: top - 1) { top -= 1 }
@@ -2312,7 +2732,9 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 .environment(\.plozzMetrics, .touch(density: .standard))
                 #endif
         } inspect: { window in
-            let lines = try await self.capture(window, name: "Home section load warning")
+            let lines = try await self.capture(
+                window, name: "Home section load warning", scale: window.traitCollection.displayScale
+            )
             let text = lines.map(\.0).joined(separator: " ")
             XCTAssertTrue(text.contains("Top picks"), text)
             XCTAssertTrue(text.contains("Living room server"), text)
@@ -2414,7 +2836,20 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         let controller = HeroTrailerController()
         let coordinator = FeaturedTrailerCoordinator()
         defer { coordinator.stop() }
-        let items = (0..<6).map { MediaItem(id: "aligned-\($0)", title: "Title \($0)", kind: .movie) }
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let url = try XCTUnwrap(URL(string: "https://featured-keyline.invalid/\(UUID()).png"))
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        try seedArtwork(UIGraphicsImageRenderer(size: CGSize(width: 240, height: 300)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 240, height: 300))
+        }, at: url, in: cache)
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let items = (0..<6).map {
+            MediaItem(id: "aligned-\($0)", title: "Title \($0)", kind: .movie,
+                      backdropURL: url, allowsTitleBasedMetadataMatching: false)
+        }
+        let metrics = PlozzMetrics.standard.matchingHomePosters(cardStyle: .borderless, showsCaption: true)
         for pinned in [false, true] {
             try await withWindow {
                 ScrollView {
@@ -2431,6 +2866,10 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 .environment(\.plozzPinnedSidebarActive, pinned)
                 .environment(\.plozzNavigationContentInset, pinned ? 64 : 0)
                 .environment(\.plozzCardFocusStyle, .system)
+                .environment(\.plozzCardStyle, .borderless)
+                .environment(\.plozzMetrics, metrics)
+                .environment(\.plozzArtworkSettings, .init(preference: .library))
+                .ignoresSafeArea(.container, edges: .trailing)
             } inspect: { window in
                 let image = try await self.snapshot(window, name: "Featured keyline pinned \(pinned)")
                 let bitmap = try XCTUnwrap(image.cgImage)
@@ -2458,11 +2897,16 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     XCTAssertEqual(actions[0].height, actions[1].height, accuracy: 3)
                 }
                 let y = Int(featured.maxY) + 150
-                let edge = try XCTUnwrap((0..<bitmap.width / 2).first { x in
-                    pixels[(y * bitmap.width + x) * 4] > 3
-                })
-                XCTAssertEqual(CGFloat(edge), reference.minX, accuracy: 4,
+                let runs = IndexSet((0..<bitmap.width).filter { x in pixels[(y * bitmap.width + x) * 4] > 100 })
+                let first = try XCTUnwrap(runs.rangeView.first)
+                let last = try XCTUnwrap(runs.rangeView.last)
+                XCTAssertEqual(CGFloat(first.lowerBound), reference.minX, accuracy: 4,
                                "The resting artwork and both headings must share the same keyline.")
+                let poster = metrics.portraitRowSlotWidth(
+                    viewportWidth: CGFloat(bitmap.width - first.lowerBound), leadingInset: 0, cardStyle: .borderless
+                ) - 2 * metrics.borderlessCardSideMargin
+                XCTAssertEqual(last.upperBound, bitmap.width)
+                XCTAssertEqual(CGFloat(last.count), poster / 4, accuracy: 1)
             }
         }
     }
@@ -2630,7 +3074,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             #endif
         } inspect: { window in
             func previewScroll(_ view: UIView) -> UIScrollView? {
-                if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height + 1 {
+                if let scroll = view as? UIScrollView,
+                   scroll.contentSize.height > scroll.bounds.inset(by: scroll.adjustedContentInset).height {
                     return scroll
                 }
                 return view.subviews.lazy.compactMap(previewScroll).first
@@ -2779,8 +3224,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 var text = lines.map(\.0).joined(separator: " ")
                 for _ in 0..<6 where style == .landscape
                     && !text.localizedCaseInsensitiveContains("Off") {
-                    // The value can arrive a frame after the menu row; re-read the
-                    // settled window rather than failing the layout test on OCR.
                     try await Task.sleep(for: .milliseconds(150))
                     lines = try await self.capture(window, name: "Collection preview retry \(style.rawValue)")
                     text = lines.map(\.0).joined(separator: " ")
@@ -2791,9 +3234,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 XCTAssertGreaterThan(try self.y("Sources", in: lines), try self.y("Name", in: lines))
                 XCTAssertGreaterThan(try self.y("Name", in: lines), layoutY)
                 if style == .landscape {
-                    // The Logo row's compact value is routinely dropped by Vision
-                    // OCR on CI (the row itself and its position are checked
-                    // below). Do not fail a layout test on that text.
                     XCTAssertFalse(text.localizedCaseInsensitiveContains("Automatic"), text)
                     let logoY = try self.y("Logo", in: lines)
                     XCTAssertGreaterThan(layoutY, logoY)
@@ -2837,9 +3277,24 @@ final class HomeRowArrangementHostedTests: XCTestCase {
 
     #if os(tvOS)
     func testCustomRowPreviewKeepsScrolledCardsVisibleOutsideEditorColumn() async throws {
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let poster = try XCTUnwrap(URL(string: "https://preview.invalid/\(UUID())/poster.png"))
+        let backdrop = try XCTUnwrap(URL(string: "https://preview.invalid/\(UUID())/backdrop.png"))
+        defer {
+            for url in [poster, backdrop] { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        }
+        for (url, size) in [(poster, CGSize(width: 200, height: 300)), (backdrop, CGSize(width: 320, height: 180))] {
+            let artwork = UIGraphicsImageRenderer(size: size).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            try seedArtwork(artwork, at: url, in: cache)
+            let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+            XCTAssertNotNil(decoded)
+        }
         let items: [MediaItem] = (1...12).map {
             .init(id: "orbit-\($0)", title: "Orbit \($0)", kind: .movie,
-                  productionYear: 2020, allowsTitleBasedMetadataMatching: false)
+                  productionYear: 2020, posterURL: poster, backdropURL: backdrop, allowsTitleBasedMetadataMatching: false)
         }
         for style in CollectionSection.CardStyle.allCases {
             let navigation = SettingsPageNavigation<String>()
@@ -2853,6 +3308,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 } destination: { _ in EmptyView() }
                 .environment(\.plozzCardStyle, .borderless)
                 .environment(\.plozzMetrics, .standard)
+                .environment(\.plozzArtworkSettings, .init(preference: .library))
             } inspect: { window in
                 _ = try await self.capture(window, name: "Full-width preview initial \(style)")
                 func scrollViews(_ view: UIView) -> [UIScrollView] {
@@ -2874,7 +3330,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                         for y in Int(centerY - 40)..<Int(centerY + 40) {
                             for x in range {
                                 let index = (y * bitmap.width + x) * 4
-                                if pixels[index] > 15 || pixels[index + 1] > 15 || pixels[index + 2] > 15 {
+                                if pixels[index] > 100 && pixels[index + 1] < 60 && pixels[index + 2] < 60 {
                                     visible += 1
                                 }
                                 sampled += 1
@@ -2983,7 +3439,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                             .environment(\.plozzMetrics, .touch(density: density))
                             .environment(\.plozzCardCaptionSettings, app.settings.cardStyle.captions)
                             #else
-                            .environment(\.plozzMetrics, PlozzMetrics(density: density))
+                            .environment(\.plozzMetrics, preview ? PlozzMetrics(density: density)
+                                : PlozzMetrics(density: density).matchingHomePosters(cardStyle: cardStyle, showsCaption: true))
                             #endif
                             .environment(\.plozzCardStyle, cardStyle)
                             .environment(\.plozzCardCaptionView, .home)
@@ -3005,7 +3462,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             #if os(tvOS)
-                            // Match HomeView's rail-only trailing-safe-area expansion.
                             .ignoresSafeArea(.container, edges: !preview && navigationInset > 0 ? .trailing : [])
                             #endif
                         } inspect: { window in
@@ -3065,10 +3521,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                                 keyline.name = "Custom preview keyline parity"
                                 keyline.lifetime = .keepAlways
                                 add(keyline)
-                                // A few points of native focus/inset drift is not a
-                                // navigation gutter (which is tens of points); keep
-                                // the upper bound tight so a real Home gutter still
-                                // fails, but allow the OS text/inset difference.
                                 XCTAssertGreaterThanOrEqual(leading, -12)
                                 XCTAssertLessThanOrEqual(leading, 5, "A Settings preview must not inherit Home's navigation gutter.")
                                 XCTAssertGreaterThanOrEqual(cardLeading, -24, "Native focus may extend its resting edge.")
@@ -3258,7 +3710,9 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 .frame(width: SettingsFormMetrics.pageWidth)
                 #endif
         } inspect: { window in
-            let lines = try await self.capture(window, name: "Home Add row empty state")
+            let lines = try await self.capture(
+                window, name: "Home Add row empty state", scale: window.traitCollection.displayScale
+            )
             let text = lines.map(\.0).joined(separator: " ")
             XCTAssertTrue(text.contains("Custom row"), text)
             XCTAssertFalse(text.contains("Upcoming row"), text)
@@ -3388,8 +3842,10 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         let account = ResolvedAccount(account: Account(from: provider.session), provider: provider)
         let inventory = HomeSectionCatalogModel()
         try await withWindow {
-            HomeAddSectionView(inventory: inventory, visibility: visibility, libraries: [], accounts: [account])
-                .frame(width: SettingsFormMetrics.pageWidth)
+            HomeExistingRowsView(
+                inventory: inventory, visibility: visibility, libraries: [], accounts: [account], onAdded: { _ in }
+            )
+            .frame(width: SettingsFormMetrics.pageWidth)
         } inspect: { window in
             await self.fulfillment(of: [requested], timeout: 5)
             XCTAssertTrue(inventory.isLoading)
@@ -3398,8 +3854,10 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             let point = CGPoint(x: label.midX * window.bounds.width, y: (1 - label.midY) * window.bounds.height)
             let item = try XCTUnwrap(self.focusableItem(at: point, in: window),
                                     "Known sections must remain enabled while optional discovery runs.")
+            let host = try XCTUnwrap(window.rootViewController as? HomeRowsFocusHost)
+            host.target = item
             let system = try XCTUnwrap(UIFocusSystem(for: window))
-            system.requestFocusUpdate(to: item)
+            system.requestFocusUpdate(to: host)
             system.updateFocusIfNeeded()
             let focused = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in system.focusedItem === item }, object: nil
@@ -3817,7 +4275,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 }
             }
         } inspect: { window in
-            let lines = try await self.capture(window, name: "Shared settings input placeholders")
+            let lines = try await self.capture(window, name: "Shared settings input placeholders", scale: 2)
             XCTAssertFalse(lines.contains { $0.0.contains("Row name") || $0.0.contains("Server address") })
             XCTAssertTrue(lines.contains { $0.0.contains("API key") })
             #if os(iOS)
@@ -3861,7 +4319,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             let lines = try await self.capture(window, name: "Settings input accessible text")
             let text = lines.map(\.0).joined(separator: " ")
             XCTAssertTrue(text.contains("TMDB"), text)
-            // A single-line placeholder may truncate visually without losing its full text.
             func secureField(in view: UIView) -> UITextField? {
                 if let field = view as? UITextField, field.isSecureTextEntry { return field }
                 return view.subviews.lazy.compactMap { secureField(in: $0) }.first
@@ -4037,6 +4494,58 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         }
     }
 
+    func testMonthPlacesHomeRowPosterBelowPortraitCalendarAndBesideLandscapeCalendar() async throws {
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let url = try XCTUnwrap(URL(string: "https://release-preview.invalid/\(UUID())/poster.png"))
+        let poster = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 180)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 120, height: 180))
+        }
+        try seedArtwork(poster, at: url, in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let item = MediaItem(id: UUID().uuidString, title: "Orbit", kind: .movie,
+                             posterURL: url, allowsTitleBasedMetadataMatching: false)
+        let today = Calendar.current.startOfDay(for: .now)
+        let release = UpcomingRelease(id: item.id, titleKey: item.id, item: item, date: today,
+                                      datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+        let suite = "UpcomingMonth.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = UpcomingFeedModel(defaults: defaults)
+        await model.refresh(scope: item.id, namespace: nil, isCurrent: { true }) {
+            UpcomingFeedSnapshot(releases: [release])
+        }
+        model.layout = .month
+        let settings = ArtworkSettings(overrides: [.homeRows: .library])
+        #if os(iOS)
+        let sizes = [CGSize(width: 834, height: 1194), CGSize(width: 1194, height: 834)]
+        #else
+        let sizes = [CGSize(width: 1920, height: 1080)]
+        #endif
+        for size in sizes {
+            try await withWindow(size: size) {
+                UpcomingView(model: model, interval: UpcomingFeedLoader.window())
+                    #if os(iOS)
+                    .environment(\.horizontalSizeClass, .regular)
+                    #endif
+                    .environment(\.plozzArtworkSettings, settings)
+                    .environment(\.plozzArtworkArea, .browse)
+            } inspect: { window in
+                let image = try await self.snapshot(window, name: "Upcoming Month \(size.width)")
+                let bounds = try self.coloredArtworkBounds(in: XCTUnwrap(image.cgImage))
+                XCTAssertEqual(bounds.width / bounds.height, 2.0 / 3, accuracy: 0.05)
+                if size.width < size.height {
+                    XCTAssertLessThan(bounds.midX, size.width / 4)
+                    XCTAssertGreaterThan(bounds.minY, size.height / 3)
+                } else {
+                    XCTAssertGreaterThan(bounds.minX, size.width / 2)
+                }
+            }
+        }
+    }
+
     func testDefaultReleaseRailShowsWordmarkAndCalendarDayOnTheArtwork() async throws {
         let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
         var urls: [URL] = []
@@ -4089,7 +4598,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                                   kind: .digital, interests: [.watchlist]))
         }
         #if os(iOS)
-        // Keep phone-sized cards but expose both complete dates for the rollover comparison.
         let size: CGSize? = CGSize(width: 550, height: 600)
         #else
         let size: CGSize? = nil
@@ -4115,8 +4623,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             let labels = words.map(\.0).joined(separator: " | ")
             let day = try XCTUnwrap(words.first { $0.0 == "12" }?.1, labels)
             let weekday = try XCTUnwrap(words.first { $0.0 == "SAT" }?.1, labels)
-            // Vision can group the wordmark and weekday into one observation on TV.
-            // Read only the pixels strictly before the date column to verify separation.
             let bitmap = try XCTUnwrap(shot.cgImage)
             let beforeDate = CGRect(x: 0, y: 0, width: min(weekday.minX, day.minX) * CGFloat(bitmap.width) - 4,
                                     height: CGFloat(bitmap.height))
@@ -4141,7 +4647,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             for (bottomLabel, topLabel) in [(day, weekday), (nextDay, monthBox)] {
                 let cue = try XCTUnwrap(words.filter { $0.0 == "Digital" && $0.1.midX < bottomLabel.minX }
                     .max { $0.1.midX < $1.1.midX }?.1, labels)
-                // The upright D sits on the baseline; the g legitimately descends below it.
                 let firstLetter = CGRect(x: cue.minX, y: cue.minY, width: cue.width * 0.15, height: cue.height)
                 let cueInk = try self.textInkBounds(firstLetter, bitmap: bitmap, pixels: pixels,
                                                     minimumBrightness: 185, isolatesLine: true, horizontalPadding: 0)
@@ -4162,8 +4667,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 footerInk.append((cueInk, topInk.union(dateInk), dateInk.maxY))
             }
             XCTAssertEqual(footerInk[0].baseline, footerInk[1].baseline, accuracy: shot.scale, "The day must not shift between cards.")
-            #if os(iOS)
-            // Measure the painted artwork, not the ink widths of the numerals.
             var columns = IndexSet()
             for y in stride(from: 0, to: bitmap.height, by: 4) {
                 for x in 0..<bitmap.width where !columns.contains(x) {
@@ -4184,10 +4687,12 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 let left = ink.cue.minX - CGFloat(card.lowerBound)
                 let right = CGFloat(card.upperBound) - ink.date.maxX
                 let below = CGFloat(bottom) - ink.baseline
+                #if os(tvOS)
+                XCTAssertEqual(below / shot.scale, 24, accuracy: 1, "Keep the date clear of the lifted card's bottom edge.")
+                #endif
                 XCTAssertEqual(left, below, accuracy: 2 * shot.scale, "Leading and bottom ink margins")
                 XCTAssertEqual(right, below, accuracy: 2 * shot.scale, "Trailing and bottom ink margins")
             }
-            #endif
         }
     }
 
@@ -4236,7 +4741,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                         }
                     }
                     if redPeaks.count == 2, let first = stripeRows.first, let last = stripeRows.last {
-                        // Pixel rows cover [first, last + 1); measure the midpoint between their centers.
                         let mirrorY = CGFloat(first + last + 1) / (2 * image.scale)
                         XCTAssertEqual(mirrorY, cardSize.height * ContinueWatchingCardShape.mirrorLine, accuracy: 2,
                                        "The midpoint between stripes must match the Continue Watching mirror line.")
@@ -4930,20 +5434,33 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         let visibility = HomeLibraryVisibilityModel(store: store)
         visibility.useRowDefaults(.combined)
         visibility.setMergeNextUpIntoContinueWatching(true)
-        try await withWindow {
+        func settings(_ page: SettingsSearchPage) -> some View {
             NavigationStack {
                 PlozziOSHomeSettingsView(
                     hero: HeroSettingsModel(store: InMemoryHeroSettingsStore()),
                     heroBackground: HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore()),
                     cards: CardStyleSettingsModel(),
-                    visibility: visibility, accounts: []
+                    visibility: visibility, accounts: [], searchPage: page
                 )
             }
+        }
+        try await withWindow {
+            settings(.home)
         } inspect: { window in
-            let lines = try await self.capture(window, name: "Mobile Home artwork without duplicate merge toggle")
+            let lines = try await self.capture(window, name: "Mobile Home customization destinations")
             let text = lines.map(\.0).joined(separator: " ")
-            XCTAssertTrue(text.contains("Reorder"), text)
             XCTAssertTrue(text.contains("Hero"), text)
+            XCTAssertTrue(text.contains("Rows"), text)
+            XCTAssertFalse(text.contains("Add row"), text)
+            XCTAssertFalse(text.contains("Artwork"), text)
+            XCTAssertFalse(text.contains("Include Next Up"), text)
+        }
+        try await withWindow {
+            settings(.homeRows)
+        } inspect: { window in
+            let lines = try await self.capture(window, name: "Mobile Home rows", scale: 2)
+            let text = lines.map(\.0).joined(separator: " ")
+            XCTAssertTrue(text.contains("Edit"), text)
             XCTAssertTrue(text.contains("Continue Watching"), text)
             XCTAssertTrue(text.contains("Add row"), text)
             XCTAssertFalse(text.contains("Artwork"), text)
@@ -4952,10 +5469,14 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             XCTAssertTrue(store.load().mergeNextUpIntoContinueWatching)
 
             visibility.setGlobalRowEnabled(false, for: .continueWatching)
-            let hidden = try await self.capture(window, name: "Mobile Home with Continue Watching hidden")
+            let hidden = try await self.capture(
+                window, name: "Mobile Home with Continue Watching hidden", scale: 2,
+                beforeCapture: { try self.scrollToBottom(window) }
+            )
             let hiddenText = hidden.map(\.0).joined(separator: " ")
             XCTAssertFalse(hiddenText.contains("Artwork"), hiddenText)
-            XCTAssertFalse(hiddenText.contains("CONTINUE WATCHING"), "Do not leave an empty section for a hidden row.")
+            XCTAssertTrue(hiddenText.contains("Continue Watching settings"), hiddenText)
+            XCTAssertFalse(hidden.contains { $0.0.localizedCaseInsensitiveCompare("Continue Watching") == .orderedSame }, hiddenText)
             XCTAssertFalse(hiddenText.contains("Include Next Up"), hiddenText)
             XCTAssertTrue(store.load().mergeNextUpIntoContinueWatching)
         }
@@ -4973,9 +5494,9 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 PlozziOSAllScreensSettingsView(contentRatings: ratings, spoilers: spoilers)
             }
         } inspect: { window in
-            let before = try await self.capture(window, name: "All screens settings")
+            let before = try await self.capture(window, name: "Ratings & spoilers settings")
             let text = before.map(\.0).joined(separator: " ")
-            XCTAssertTrue(text.contains("All screens"), text)
+            XCTAssertTrue(text.contains("Ratings & spoilers"), text)
             XCTAssertTrue(text.contains("Show content ratings"), text)
             XCTAssertTrue(text.localizedCaseInsensitiveContains("Spoiler Protection"), text)
             XCTAssertTrue(text.contains("Protect unwatched episodes"), text)
@@ -4991,16 +5512,16 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             XCTAssertTrue(control.isOn)
             control.setOn(false, animated: false)
             control.sendActions(for: .valueChanged)
-            let after = try await self.capture(window, name: "All screens ratings off")
+            let after = try await self.capture(window, name: "Ratings & spoilers ratings off")
             XCTAssertFalse(store.load())
             XCTAssertTrue(ContentRatingSettingsStore(defaults: defaults, namespace: "other").load())
-            XCTAssertTrue(after.contains { $0.0.contains("All screens") })
+            XCTAssertTrue(after.contains { $0.0.contains("Ratings & spoilers") })
             XCTAssertTrue(after.contains { $0.0.contains("Hide ratings until watched") })
             XCTAssertEqual(spoilers.settings, .default)
             let protect = try XCTUnwrap(controls.dropFirst().first)
             protect.setOn(true, animated: false)
             protect.sendActions(for: .valueChanged)
-            _ = try await self.capture(window, name: "All screens spoiler protection enabled")
+            _ = try await self.capture(window, name: "Ratings & spoilers protection enabled")
             XCTAssertTrue(SpoilerSettingsStore(defaults: defaults, namespace: "viewer").load().isEnabled)
             XCTAssertFalse(SpoilerSettingsStore(defaults: defaults, namespace: "other").load().isEnabled)
             XCTAssertFalse(store.load(), "Spoiler controls must not change content-rating badges.")
@@ -5195,7 +5716,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             XCTAssertEqual(offlineRequests, 1)
             let lines = try await self.capture(window, name: "Home customization with an offline server")
             let text = lines.map(\.0).joined(separator: " ")
-            XCTAssertTrue(text.contains("Reorder"), text)
+            XCTAssertTrue(text.contains("Rows"), text)
             XCTAssertTrue(text.contains("Hero"), text)
             XCTAssertFalse(text.contains("Available server"), "Whole-library controls belong in Settings > Libraries.")
             XCTAssertFalse(text.contains("Movies"), text)
@@ -5237,11 +5758,14 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 }
                 let requests = await provider.libraryRequests
                 XCTAssertEqual(requests, 1, title)
-                let lines = try await self.capture(window, name: "Home settings \(title)")
+                let lines = try await self.capture(window, name: "Hero library selection \(title)", scale: 2)
                 let text = lines.map(\.0).joined(separator: " ")
-                XCTAssertTrue(text.contains("Reorder"), text)
-                XCTAssertTrue(text.contains("Hero"), text)
+                XCTAssertTrue(text.contains("Random libraries"), text)
+                XCTAssertTrue(text.contains("All libraries on Home"), text)
                 XCTAssertTrue(text.contains(title), "Expected the active viewer's \(title): \(text)")
+                for (_, _, other) in updates where other != title {
+                    XCTAssertFalse(text.contains(other), text)
+                }
             }
         }
     }
@@ -5278,14 +5802,16 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             }
             let currentRequests = await current.libraryRequests
             XCTAssertEqual(currentRequests, 1)
-            let before = try await self.capture(window, name: "Current account libraries")
-            XCTAssertTrue(before.map(\.0).joined(separator: " ").contains("Reorder"))
+            let before = try await self.capture(window, name: "Current account libraries", scale: 2)
+            XCTAssertTrue(before.contains { $0.0.contains("Current movies") }, "\(before.map(\.0))")
             await delayed.resumeLibraries()
-            let after = try await self.capture(window, name: "Current libraries after stale failure")
+            let after = try await self.capture(window, name: "Current libraries after stale failure", scale: 2)
             let text = after.map(\.0).joined(separator: " ")
-            XCTAssertTrue(text.contains("Hero"), text)
+            XCTAssertTrue(text.contains("Random libraries"), text)
             XCTAssertTrue(text.contains("Current movies"), text)
             XCTAssertFalse(text.contains("Original movies"), text)
+            XCTAssertFalse(text.contains("Some libraries are"), text)
+            XCTAssertFalse(text.contains("Retry"), text)
         }
     }
     #endif
@@ -5458,9 +5984,10 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                         .padding(24)
                         .environment(\.dynamicTypeSize, size)
                 } inspect: { window in
-                    let lines = try await self.capture(window, name: "Home preset \(title) text size \(size)")
+                    let lines = try await self.capture(
+                        window, name: "Home preset \(title) text size \(size)", scale: window.traitCollection.displayScale
+                    )
                     let text = lines.map(\.0).joined(separator: " ")
-                    // Wrapping hyphenates words; OCR can read the chevron as a stray single-letter word.
                     let readable = text.replacingOccurrences(of: "- ", with: "")
                         .filter { $0.isLetter || $0.isWhitespace }
                         .split(whereSeparator: \.isWhitespace).filter { $0.count > 1 }
@@ -5715,7 +6242,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         _ box: CGRect, bitmap: CGImage, pixels: [UInt8], minimumBrightness: UInt8 = 80,
         isolatesLine: Bool = false, horizontalPadding: CGFloat = 12
     ) throws -> CGRect {
-        // Vision locates words; its approximate boxes are not glyph geometry.
         let search = CGRect(
             x: box.minX * CGFloat(bitmap.width), y: (1 - box.maxY) * CGFloat(bitmap.height),
             width: box.width * CGFloat(bitmap.width), height: box.height * CGFloat(bitmap.height)
@@ -5743,7 +6269,6 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         }
         XCTAssertFalse(ink.isNull)
         if isolatesLine {
-            // Borderless focus makes metadata white too; measure only the title's ink band.
             let centerY = (1 - box.midY) * CGFloat(bitmap.height)
             return try XCTUnwrap(lines.min { abs($0.midY - centerY) < abs($1.midY - centerY) })
         }
@@ -5909,12 +6434,18 @@ private struct HomeSettingsViewerHost: View {
     private let heroBackground = HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore())
     private let cards = CardStyleSettingsModel()
 
+    init(source: HomeSettingsAccountsFixture, visibility: HomeLibraryVisibilityModel) {
+        self.source = source
+        self.visibility = visibility
+        hero.settings.randomLibraryKeys = Set(source.accounts.map { "\($0.account.id):movies" })
+    }
+
     var body: some View {
         NavigationStack {
             PlozziOSHomeSettingsView(
                 hero: hero, heroBackground: heroBackground,
                 cards: cards,
-                visibility: visibility, accounts: source.accounts
+                visibility: visibility, accounts: source.accounts, searchPage: .heroLibraries
             )
         }
     }
@@ -5971,6 +6502,12 @@ private actor HomeSettingsLibraryProvider: MediaProvider, CapabilityReporting {
     }
 
     func setHomeError(_ error: AppError?) { homeError = error }
+    func serverHomeItems(
+        section: ServerHomeSection, limit: Int, excludingLibraryIDs: Set<String>
+    ) async throws -> [MediaItem] {
+        guard section.kind == .recentlyAdded else { throw AppError.notFound }
+        return try await latest(limit: limit)
+    }
     func resumeLibraries() {
         holdsLibraries = false
         libraryContinuation?.resume()

@@ -38,6 +38,33 @@ private struct DetailRecommendations: RelatedTitlesProviding {
 
 @MainActor
 final class ItemDetailViewModelTests: XCTestCase {
+    func testNumberedTrackerWatchRespectsSeriesOrderingWhenEpisodeOmitsIt() async throws {
+        let history = TrackerWatchHistory(enabled: true)
+        history.replace(snapshots: [try .init(trackerID: "trakt", connectionID: "viewer", observations: [
+            .init(recordID: "watch", kind: .episode,
+                  identities: [.external(source: "series-tmdb:s1e2", value: "100"),
+                               .external(source: "tmdb:s1e2", value: "200")],
+                  season: 1, episode: 2, requiresExactEpisodeIdentity: true, fact: .watched(at: nil))
+        ], expectedCount: 1)])
+        for ordering in [EpisodeOrdering.dvd, .absolute, .aired] {
+            var show = series("show")
+            show.providerIDs = ["Tmdb": "100"]
+            show.episodeOrdering = ordering
+            let provider = FakeMediaProvider(allItems: [show])
+            provider.trackerWatchHistory = history
+            provider.childrenByParent = [
+                "show": [season("s1", "Season 1")],
+                "s1": [MediaItem(id: "e", title: "Episode", kind: .episode, seasonNumber: 1, episodeNumber: 2)]
+            ]
+            let vm = ItemDetailViewModel(provider: provider, itemID: show.id)
+            defer { vm.suspendEnrichment() }
+            await vm.load()
+            await vm.loadEpisodes(for: "s1")
+            let episode = try XCTUnwrap(vm.seasonEpisodes["s1"]?.first)
+            XCTAssertEqual(episode.isPlayed, ordering == .aired, "\(ordering)")
+        }
+    }
+
     func testTrackerHistoryReprojectsSeedAndEveryPlaybackSourceWithoutLosingFavorites() async throws {
         let history = TrackerWatchHistory(enabled: true)
         let provider = FakeMediaProvider(allItems: [])
@@ -316,6 +343,51 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.value?.item.usesProviderRatings, false)
     }
 
+    func testMoviePointerRequiresLiveInventoryBeforeOfferingPlay() async throws {
+        let seed = MediaItem(id: "film", title: "Film", kind: .movie)
+        var pointer = seed
+        pointer.filePresentationEvidence = .streamPointer("r1")
+        let provider = FakeMediaProvider(allItems: [pointer])
+        provider.playbackInventoryRequiresEnrichment = true
+        let event = TitleReleaseEvent(kind: .theatrical, date: Date().addingTimeInterval(86400), regionCode: "US")
+        let vm = ItemDetailViewModel(provider: provider, itemID: seed.id, initialItem: seed,
+                                     movieAvailabilityResolver: { _, region in
+                                         ExternalTitleAvailability(regionCode: region, releaseEvents: [event])
+                                     }, availabilityRegionCode: "US",
+                                     sourceAccountID: "server", onlineTrailerResolver: { _ in [] })
+        defer { vm.suspendEnrichment() }
+        XCTAssertEqual(vm.movieStreamCheck(for: seed), .checking)
+        await vm.load()
+        let item = try XCTUnwrap(vm.state.value?.item)
+        XCTAssertEqual(vm.movieStreamCheck(for: item), .checking)
+        XCTAssertNil(vm.movieStreamCheck(for: item.taggingSource("other")))
+        XCTAssertNil(vm.movieStreamCheck(for: seed), "Ordinary files do not need a second lookup.")
+        provider.playbackItemHandler = { _ in throw URLError(.timedOut) }
+        await vm.checkMovieStreams(for: item)
+        XCTAssertEqual(vm.movieStreamCheck(for: item), .failed)
+        await vm.loadUnavailableMovieRelease(for: item)
+        XCTAssertNil(vm.unavailableMovieRelease)
+        XCTAssertFalse(vm.hasNoPlaybackStreams(for: item))
+        provider.playbackItemHandler = { _ in throw StreamingQualityError.noStreams }
+        await vm.checkMovieStreams(for: item)
+        XCTAssertTrue(vm.hasNoPlaybackStreams(for: item))
+        XCTAssertEqual(vm.movieStreamCheck(for: item), .unavailable)
+        await vm.loadUnavailableMovieRelease(for: item)
+        XCTAssertEqual(vm.unavailableMovieRelease?.releaseEvents, [event])
+        provider.playbackItemHandler = { _ in
+            var available = seed
+            available.filePresentationEvidence = .resolved("r1")
+            available.versions = [.init(id: "real")]
+            return available
+        }
+        await vm.retryPlaybackInventory(for: item)
+        let available = try XCTUnwrap(vm.state.value?.item)
+        XCTAssertFalse(vm.hasNoPlaybackStreams(for: available))
+        XCTAssertNil(vm.movieStreamCheck(for: available))
+        XCTAssertNil(vm.unavailableMovieRelease)
+        XCTAssertEqual(available.versions.map(\.id), ["real"])
+    }
+
     func testConfirmedNoStreamsReplacesStaleInventoryAndExplicitRetryCanRecover() async throws {
         for isEpisode in [false, true] {
             let root = MediaItem(id: "root", title: "Title", kind: isEpisode ? .series : .movie)
@@ -570,6 +642,25 @@ final class ItemDetailViewModelTests: XCTestCase {
         await waitUntil { vm.sources.first { $0.itemID == "alternate" }?.resumePosition == 91 }
         XCTAssertEqual(vm.sources.first { $0.itemID == "alternate" }?.versions.map(\.id),
                        ["alternate-hd", "alternate-4k"])
+        vm.suspendEnrichment()
+    }
+
+    func testOnlyUnreachableServersAreMarkedOffline() async throws {
+        let item = MediaItem(id: "movie", title: "Movie", kind: .movie, sourceAccountID: "account")
+        let alternates = FakeMediaProvider(allItems: [])
+        alternates.itemErrors = [
+            "down": .serverUnreachable, "gone": .notFound, "signed-out": .unauthorized, "stopped": .cancelled
+        ]
+        let ids = ["gone", "signed-out", "stopped", "down"]
+        let vm = ItemDetailViewModel(
+            provider: FakeMediaProvider(allItems: [item]), itemID: item.id, sourceAccountID: "account",
+            initialSources: [.init(accountID: "account", itemID: item.id, kind: .movie)]
+                + ids.map { .init(accountID: $0, itemID: $0, kind: .movie) },
+            alternateProviderResolver: { _ in alternates }
+        )
+        await vm.load()
+        await waitUntil { !vm.unreachableSourceAccountIDs.isEmpty }
+        XCTAssertEqual(vm.unreachableSourceAccountIDs, ["down"], "Offline servers cannot be selected")
         vm.suspendEnrichment()
     }
 
@@ -919,6 +1010,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         release.open()
         await loading.value
         XCTAssertEqual(model.state.value?.item.overview, native.overview)
+        XCTAssertFalse(model.isTrailerLookupPending)
 
         let forbidden = ItemDetailViewModel(
             provider: provider, itemID: native.id, initialItem: native,
@@ -1945,6 +2037,36 @@ final class ItemDetailViewModelTests: XCTestCase {
         vm.suspendEnrichment()
     }
 
+    func testCompletedRequestRechecksTheLibraryAndAdoptsTheRealResumeTarget() async {
+        let seed = MediaItem(id: "seer:movie:42", title: "Movie", kind: .movie, providerIDs: ["Tmdb": "42"],
+                             availability: .processing, locallyValidatedPlayableSource: false)
+        let copy = MediaItem(id: "local", title: seed.title, kind: .movie, resumePosition: 123,
+                             providerIDs: seed.providerIDs, sourceAccountID: "account")
+        let provider = FakeMediaProvider(allItems: [copy], accountID: "account")
+        let checks = LockedCounter()
+        let model = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            discoveryStatusRefresh: { _ in .init(status: .available) },
+            onlineTrailerResolver: { _ in [] },
+            alternateProviderResolver: { $0 == "account" ? provider : nil },
+            crossServerSourceResolver: { item in
+                guard item.availability == .available, checks.increment() == 2 else { return .init() }
+                return .init(sources: [.init(accountID: "account", itemID: copy.id, kind: .movie)])
+            }
+        )
+        defer { model.suspendEnrichment() }
+        await model.refreshDiscoveryStatusNow()
+        XCTAssertTrue(model.isDiscoveryItem)
+        XCTAssertEqual(model.state.value?.item.heroCTA(seerConnected: true), .unavailable)
+        await model.refreshDiscoveryStatusNow()
+        XCTAssertFalse(model.isDiscoveryItem)
+        XCTAssertEqual(model.state.value?.item.id, copy.id)
+        XCTAssertEqual(model.state.value?.item.sourceAccountID, "account")
+        XCTAssertEqual(model.state.value?.item.resumePosition, 123)
+        XCTAssertEqual(model.state.value?.item.heroCTA(seerConnected: true), .play)
+        XCTAssertEqual(provider.itemCallCount(for: seed.id), 0)
+    }
+
     func testDiscoveryRechecksLibraryAfterExternalMetadataSuppliesMissingIDs() async {
         let nativeStarted = expectation(description: "Resolved library item started")
         let nativeGate = AsyncGate()
@@ -2096,10 +2218,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testDiscoveryPagePersistsItsSnapshotForTheNextOpen() async throws {
-        // Anime and other discovery titles have no library item, so they take
-        // `loadDiscoveryDetail` rather than `load()`. That path never wrote a
-        // snapshot, so reopening one always repainted placeholders while TV and
-        // film pages restored instantly. Pin the write down.
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("plozz-discovery-snapshot-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2124,8 +2242,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.state.value?.item.overview, "Cached by the discovery path")
 
-        // `persistSnapshot` coalesces behind a short debounce, so poll the cache
-        // rather than assuming the first write already landed.
         let key = "_|\(seed.id)"
         var stored: DetailSnapshotCache.Snapshot?
         for _ in 0..<50 {
@@ -3445,9 +3561,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testSeedSourcesPrunesInactiveAccountFromPicker() async {
-        // A merged card built while three servers were enabled, but "gone" has
-        // since signed out / been excluded from the active profile (its resolver
-        // returns nil). The picker must seed only the two reachable servers.
         let primary = MediaItem(id: "p1", title: "Dune", kind: .movie, productionYear: 2021, sourceAccountID: "plex")
         let provider = FakeMediaProvider(allItems: [primary])
         let vm = ItemDetailViewModel(
@@ -3473,8 +3586,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testSeedSourcesDropsPickerWhenPruningLeavesOneServer() async {
-        // Same card, but now only the primary survives pruning — the second server
-        // is dead. That collapses to a single-server title: no picker.
         let primary = MediaItem(id: "p1", title: "Dune", kind: .movie, productionYear: 2021, sourceAccountID: "plex")
         let provider = FakeMediaProvider(allItems: [primary])
         let vm = ItemDetailViewModel(
@@ -3503,8 +3614,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testOriginSourceAccountIDIsThreadedForLibraryOpenedItems() {
-        // Items opened from a library tile carry the library's owning account as
-        // the origin, so the cross-server picker defaults to that server.
         let provider = FakeMediaProvider(allItems: [])
         let vm = ItemDetailViewModel(provider: provider, itemID: "m1",
                                      sourceAccountID: "jelly", originSourceAccountID: "jelly")
@@ -3516,8 +3625,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     // MARK: - Source stability after construction
 
     func testViewModelNeverRetargetsMergedPrimaryAfterConstruction() async {
-        // DetailOpenEnvironment chooses the source before constructing this model.
-        // Once constructed, even a better alternate must never reload the page.
         let remoteShow = MediaItem(id: "r-show", title: "Avatar", kind: .series, sourceAccountID: "remote")
         let localShow = MediaItem(id: "l-show", title: "Avatar", kind: .series, sourceAccountID: "local")
         let remote = FakeMediaProvider(allItems: [remoteShow])
@@ -3543,9 +3650,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testLibraryOpenKeepsItsServerEvenWhenRemote() async {
-        // A deliberate library-tile browse (originSourceAccountID set) must stay on
-        // that library's server even if another copy is more local — the user
-        // chose that library.
         let remoteShow = MediaItem(id: "r-show", title: "Avatar", kind: .series, sourceAccountID: "remote")
         let localShow = MediaItem(id: "l-show", title: "Avatar", kind: .series, sourceAccountID: "local")
         let remote = FakeMediaProvider(allItems: [remoteShow])
@@ -3835,8 +3939,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testSwitchToSourceIsNotOverriddenByInitialLocalityPreference() async {
-        // After a user explicitly switches servers, a later load() must NOT re-apply
-        // the automatic local-first preference and drag them back.
         let remoteShow = MediaItem(id: "r-show", title: "Avatar", kind: .series, sourceAccountID: "remote")
         let localShow = MediaItem(id: "l-show", title: "Avatar", kind: .series, sourceAccountID: "local")
         let remote = FakeMediaProvider(allItems: [remoteShow])
@@ -4096,7 +4198,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.episodes(for: "s1")?.map(\.id), ["e1", "e2"])
         XCTAssertEqual(provider.childrenCallCount["s1"], 1)
 
-        // Re-requesting a cached season does not hit the provider again.
         await vm.loadEpisodes(for: "s1")
         XCTAssertEqual(provider.childrenCallCount["s1"], 1)
     }
@@ -4261,7 +4362,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     func testLoadEpisodesCachesEmptyOnFailure() async {
         let provider = FakeMediaProvider(allItems: [series("show")])
         provider.childrenByParent = ["show": [season("s1", "Book One: Water")]]
-        // "s1" intentionally absent from childrenByParent → resolves to [].
         let vm = ItemDetailViewModel(provider: provider, itemID: "show")
         await vm.load()
 
@@ -4292,6 +4392,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
         await vm.load()
         XCTAssertTrue(provider.trailerCallCount.isEmpty)
+        XCTAssertFalse(vm.isTrailerLookupPending)
         XCTAssertTrue(vm.trailers.isEmpty)
         XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["interview"])
         XCTAssertFalse(vm.canPlayTrailer(trailer))
@@ -4323,6 +4424,7 @@ final class ItemDetailViewModelTests: XCTestCase {
             )
             await vm.load()
             XCTAssertTrue(vm.trailers.isEmpty)
+            XCTAssertFalse(vm.isTrailerLookupPending)
             XCTAssertFalse(vm.canPlayTrailer(youtube))
             XCTAssertEqual(provider.trailerCallCount["m1"], 1)
             XCTAssertEqual(cache.outcome(for: "m1"), cached ? .working("cachedID") : nil)
@@ -4391,6 +4493,36 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.trailers.first?.youTubeTrailerVideoID, "youtubeID")
         XCTAssertTrue(settings.settings.themeMusicEnabled)
         XCTAssertFalse(settings.settings.homeTrailerPlaybackEnabled)
+    }
+
+    func testIdentifiedDiscoveryTrailerDoesNotWaitForArtworkAndAvailability() async {
+        let seed = MediaItem(
+            id: "external", title: "Movie", kind: .movie,
+            providerIDs: ["Tmdb": "42"], locallyValidatedPlayableSource: false
+        )
+        let metadata = AsyncGate()
+        let calls = LockedCounter()
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                await metadata.wait()
+                return .init(enrichment: .init(), availability: .init(regionCode: region))
+            },
+            onlineTrailerResolver: { item in
+                XCTAssertEqual(item.providerID(.tmdb), "42")
+                _ = calls.increment()
+                return [.youTubeTrailer(videoID: "n9xhJrPXop4", title: item.title)]
+            },
+            trailerCache: TrailerResolutionCache()
+        )
+        await vm.refreshTrailerPolicy()
+        XCTAssertEqual(calls.value, 0)
+        let load = Task { await vm.loadIfNeeded() }
+        await waitUntil { vm.trailers.first?.youTubeTrailerVideoID == "n9xhJrPXop4" }
+        XCTAssertFalse(vm.artworkSourceIsReady)
+        metadata.open()
+        await load.value
+        XCTAssertEqual(calls.value, 1)
     }
 
     func testDiscoveryUsesSeerrTrailerDespiteUnchangedStatusAndCachedMetadataMiss() async {
@@ -4482,14 +4614,17 @@ final class ItemDetailViewModelTests: XCTestCase {
         settings.settings.trailerSources = .serverOnly
         let refresh = Task { await vm.refreshTrailerPolicy() }
         await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(vm.isTrailerLookupPending)
         refresh.cancel()
         release.open()
         await refresh.value
         XCTAssertTrue(vm.trailers.isEmpty)
+        XCTAssertFalse(vm.isTrailerLookupPending)
         provider.trailersHandler = nil
         provider.trailersByItem = [item.id: [MediaItem(id: "local", title: "Trailer", kind: .video)]]
         await vm.refreshTrailerPolicy()
         XCTAssertEqual(vm.trailers.first?.id, "local")
+        XCTAssertFalse(vm.isTrailerLookupPending)
         XCTAssertEqual(provider.trailerCallCount[item.id], 2)
     }
 
@@ -4528,7 +4663,6 @@ final class ItemDetailViewModelTests: XCTestCase {
 
         await vm.load()
 
-        // Local trailer is preferred over the online fallback, and stays tagged.
         XCTAssertEqual(vm.trailers.map(\.id), ["t1"])
         XCTAssertEqual(vm.trailers.first?.sourceAccountID, "acct-9")
         XCTAssertFalse(vm.trailers.first?.isYouTubeTrailer ?? true)
@@ -4681,9 +4815,42 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.extrasState.value?.first?.item.playedPercentage, 0.25)
     }
 
+    func testSeriesTrailerLookupStartsOnOpenAndCancelsWhileSeasonsAndResumeArePending() async {
+        let show = series("show")
+        let provider = FakeMediaProvider(allItems: [show], kind: .plex)
+        let listing = AsyncGate()
+        provider.childrenGate = [show.id: { _ in await listing.wait() }]
+        provider.continueWatchingGate = { await listing.wait() }
+        let started = expectation(description: "Trailer lookup overlaps seasons and resume")
+        let release = AsyncGate()
+        let cache = TrailerResolutionCache()
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: show.id, initialItem: show,
+            onlineTrailerResolver: { item in
+                started.fulfill()
+                await release.wait()
+                return [.youTubeTrailer(videoID: "n9xhJrPXop4", title: item.title)]
+            },
+            trailerCache: cache
+        )
+
+        await vm.refreshTrailerPolicy()
+        XCTAssertTrue(provider.trailerCallCount.isEmpty)
+        let load = Task { await vm.loadIfNeeded() }
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(vm.state.value?.childrenLoaded, false)
+        XCTAssertTrue(vm.isResolvingServerResume)
+        load.cancel()
+        release.open()
+        listing.open()
+        await load.value
+        XCTAssertTrue(vm.trailers.isEmpty)
+        XCTAssertNil(cache.outcome(for: show.id))
+        XCTAssertEqual(provider.trailerCallCount[show.id], 1)
+    }
+
     func testFallsBackToOnlineTrailerWhenNoLocal() async {
         let provider = FakeMediaProvider(allItems: [MediaItem(id: "m1", title: "Dune", kind: .movie)])
-        // No local trailers configured → online fallback is used.
         let vm = ItemDetailViewModel(
             provider: provider,
             itemID: "m1",
@@ -4698,7 +4865,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
 
         XCTAssertEqual(vm.trailers.map(\.youTubeTrailerVideoID), ["yt1"])
-        // Online trailers are not tagged to an account — they route to YouTube.
         XCTAssertNil(vm.trailers.first?.sourceAccountID)
     }
 
@@ -4706,8 +4872,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         let provider = FakeMediaProvider(
             allItems: [MediaItem(id: "m1", title: "Mary Poppins Returns", kind: .movie, productionYear: 2018)]
         )
-        // A server RemoteTrailers entry: a YouTube trailer with a generic name and
-        // no parent title/year of its own — and which verifies as playable.
         provider.trailersByItem = ["m1": [
             MediaItem.youTubeTrailer(videoID: "serverID", title: "Trailer")
         ]]
@@ -4721,7 +4885,6 @@ final class ItemDetailViewModelTests: XCTestCase {
 
         await vm.load()
 
-        // Stamped so a later replacement search has a clean title and year.
         XCTAssertEqual(vm.trailers.first?.youTubeTrailerVideoID, "serverID")
         XCTAssertEqual(vm.trailers.first?.parentTitle, "Mary Poppins Returns")
         XCTAssertEqual(vm.trailers.first?.productionYear, 2018)
@@ -4734,7 +4897,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         let provider = FakeMediaProvider(
             allItems: [MediaItem(id: "m1", title: "Mary Poppins Returns", kind: .movie, productionYear: 2018)]
         )
-        // Server points at a now-private video that fails verification.
         provider.trailersByItem = ["m1": [
             MediaItem.youTubeTrailer(videoID: "deadID", title: "Trailer")
         ]]
@@ -4744,7 +4906,6 @@ final class ItemDetailViewModelTests: XCTestCase {
             onlineTrailerResolver: { _ in
                 [MediaItem.youTubeTrailer(videoID: "freshID", title: "Mary Poppins Returns — Trailer")]
             },
-            // Dead server id doesn't verify; the searched replacement does.
             playableVideoIDResolver: { ids in ids.contains("deadID") ? nil : ids.first },
             trailerCache: TrailerResolutionCache()
         )
@@ -4764,7 +4925,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         let vm = ItemDetailViewModel(
             provider: provider,
             itemID: "m1",
-            // A replacement is found but it also fails to verify → no button.
             onlineTrailerResolver: { _ in
                 [MediaItem.youTubeTrailer(videoID: "alsoDead", title: "Mary Poppins Returns — Trailer")]
             },
@@ -4798,17 +4958,30 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testLoadLeavesTrailersEmptyWhenNoLocalOrOnline() async {
-        let provider = FakeMediaProvider(allItems: [MediaItem(id: "m1", title: "Dune", kind: .movie)])
+        let item = MediaItem(id: "m1", title: "Dune", kind: .movie)
+        let provider = FakeMediaProvider(allItems: [item])
+        let started = expectation(description: "Online fallback started")
+        let release = AsyncGate()
         let vm = ItemDetailViewModel(
-            provider: provider,
-            itemID: "m1",
-            onlineTrailerResolver: { _ in [] },
+            provider: provider, itemID: item.id, initialItem: item,
+            onlineTrailerResolver: { _ in
+                started.fulfill()
+                await release.wait()
+                return []
+            },
             playableVideoIDResolver: { _ in nil },
             trailerCache: TrailerResolutionCache()
         )
 
-        await vm.load()
+        XCTAssertTrue(vm.isTrailerLookupPending)
+        let load = Task { await vm.load() }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(vm.isTrailerLookupPending)
+        XCTAssertTrue(vm.trailers.isEmpty)
+        release.open()
+        await load.value
 
+        XCTAssertFalse(vm.isTrailerLookupPending)
         XCTAssertTrue(vm.trailers.isEmpty)
     }
 
@@ -4821,22 +4994,17 @@ final class ItemDetailViewModelTests: XCTestCase {
         let vm = ItemDetailViewModel(
             provider: provider,
             itemID: "m1",
-            // Verification blocks until released — modelling a slow network so the
-            // button must appear before it finishes.
             onlineTrailerResolver: { _ in [] },
             playableVideoIDResolver: { ids in await gate.wait(); return ids.first },
             trailerCache: TrailerResolutionCache()
         )
 
         let loadTask = Task { await vm.load() }
-        // The button appears optimistically from the server id while the gated
-        // verification is still suspended.
         await waitUntil { !vm.trailers.isEmpty }
         XCTAssertEqual(vm.trailers.first?.youTubeTrailerVideoID, "serverID")
 
         gate.open()
         await loadTask.value
-        // The verified id (here the same) remains after the pass completes.
         XCTAssertEqual(vm.trailers.first?.youTubeTrailerVideoID, "serverID")
     }
 
@@ -4879,6 +5047,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
 
         XCTAssertTrue(vm.trailers.isEmpty)
+        XCTAssertFalse(vm.isTrailerLookupPending)
         XCTAssertFalse(verifyCalled.value, "A cached 'none' should not re-verify")
     }
 
@@ -4913,21 +5082,10 @@ final class ItemDetailViewModelTests: XCTestCase {
 
         await vm.load()
 
-        // NB: `.none` here must be the Outcome case, not Optional.none. Written as
-        // a bare `.none`, Swift binds it to `Optional<Outcome>.none` (nil) and the
-        // test silently checks the opposite of its intent. `.some(.none)` pins it to
-        // a cached `Outcome.none`, which is the documented behavior: a verified
-        // "no playable trailer" is memoized so a revisit hides the button instantly.
         XCTAssertEqual(cache.outcome(for: "m1"), .some(.none))
         XCTAssertTrue(vm.trailers.isEmpty)
     }
 
-    /// BUG B reproducer: on a return visit the snapshot restore briefly
-    /// populated the multi-source picker (primary + sibling), then the live
-    /// `seedSources` clobbered it back to a single entry because
-    /// `initialSources.count <= 1`. After the fix `seedSources` must NOT
-    /// downgrade a richer set already on the model; it should re-stamp the
-    /// primary entry and leave the sibling alone.
     func testSeedSourcesDoesNotClobberSnapshotRestoredSiblings() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("plozz-bugb-\(UUID().uuidString)", isDirectory: true)
@@ -4961,7 +5119,6 @@ final class ItemDetailViewModelTests: XCTestCase {
             snapshotCache: cache
         )
         await vm.load()
-        // Allow the snapshot restore task to land if it hasn't already.
         await waitUntil { vm.sources.count == 2 }
 
         XCTAssertEqual(vm.sources.count, 2,
@@ -5037,11 +5194,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.value?.item.sourceAccountID, "remote")
     }
 
-    /// Disabling a server (its account is excluded from the active profile, so
-    /// `alternateProviderResolver` returns nil for it) must drop that server from
-    /// the picker even when it lingers in an on-disk snapshot persisted while the
-    /// server was still enabled. The same-account sibling is always kept, so once
-    /// the restore lands the picker settles to exactly the live entries.
     func testSnapshotRestoreDropsDisabledServerSources() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("plozz-disabled-\(UUID().uuidString)", isDirectory: true)
@@ -5065,12 +5217,10 @@ final class ItemDetailViewModelTests: XCTestCase {
         let vm = ItemDetailViewModel(
             provider: provider, itemID: "p1", sourceAccountID: "jelly",
             initialSources: [primaryRef], // typical revisit: only the primary
-            // "plex" has been disabled in the active profile → no provider.
             alternateProviderResolver: { $0 == "plex" ? nil : provider },
             snapshotCache: cache
         )
         await vm.load()
-        // The same-account sibling survives, so the picker settles to exactly 2.
         await waitUntil { vm.sources.count == 2 }
 
         XCTAssertEqual(Set(vm.sources.map(\.itemID)), ["p1", "p2"],
@@ -5079,9 +5229,6 @@ final class ItemDetailViewModelTests: XCTestCase {
                        "No source from the disabled (plex) account should remain")
     }
 
-    /// Control for the above: while the server is still enabled (its account
-    /// resolves a provider) the cross-server sibling stays in the restored picker,
-    /// proving the prune targets only disabled accounts and never over-prunes.
     func testSnapshotRestoreKeepsEnabledCrossServerSources() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("plozz-enabled-\(UUID().uuidString)", isDirectory: true)
@@ -5155,10 +5302,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
         await vm.load()
         await waitUntil { vm.episodes(for: seasonItem.id) != nil }
-        // A revisit paints the cached rail immediately: withholding it until the
-        // live season fetch lands is exactly the placeholder pass the viewer
-        // reported on every reopen. The snapshot's played state may be a moment
-        // stale, and the live load below replaces it.
         XCTAssertEqual(
             vm.episodes(for: seasonItem.id)?.map(\.id), [staleEpisode.id],
             "A revisited series must paint its cached rail instead of a placeholder"
@@ -5176,11 +5319,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(provider.childrenCallCount[seasonItem.id, default: 0], 0)
     }
 
-    /// The Plex episode-badge bug: a season's `/children` listing can return a
-    /// trimmed, SDR-looking episode (no per-stream DoVi/HDR, no Media-level Atmos
-    /// hint), while the full per-item fetch carries the real 4K Dolby Vision /
-    /// HDR10 / Atmos facts. The focused-episode hero must enrich from the full
-    /// fetch without rewriting the visible rail.
+    /// Plex can omit Dolby Vision, HDR and Atmos metadata from a season’s `/children` response
+    /// even when the full episode response includes it.
     func testFocusedEpisodeBadgesEnrichFromFullItemFetch() async {
         let sparse = MediaItem(
             id: "e1", title: "The End", kind: .episode, episodeNumber: 1,
@@ -5205,7 +5345,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
         await vm.loadEpisodes(for: "s1")
 
-        // Pre-enrichment the rail entry badges from the sparse listing: SDR, no DoVi/Atmos.
         let before = vm.seasonEpisodes["s1"]?.first?.technicalBadges.map(\.label) ?? []
         XCTAssertFalse(before.contains("Dolby Vision"))
         XCTAssertFalse(before.contains("Dolby Atmos"))
@@ -5293,8 +5432,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         vm.suspendEnrichment()
     }
 
-    /// Enrichment is idempotent: a second focus of the same episode returns the
-    /// already-rich cached copy without a second provider fetch.
     func testEpisodeHeroKeepsEnrichedBadgesWhenSparseSeasonArrivesLater() async {
         let show = series("show")
         var sparse = episode("e1", number: 1)
@@ -5436,10 +5573,6 @@ final class ItemDetailViewModelTests: XCTestCase {
 
     // MARK: - In-place cross-server switch (Problem 4)
 
-    /// Switching a series to another server's copy in place re-points the page to
-    /// that server's item, reloads its seasons, keeps the cross-server picker
-    /// intact, and tags the hero with the new active account — all without any
-    /// navigation, so the back stack never grows.
     func testSwitchToSourceRepointsSeriesInPlace() async {
         let provider = FakeMediaProvider(allItems: [series("showA"), series("showB")])
         provider.childrenByParent = [
@@ -5496,6 +5629,26 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.waitForDeferredExtras()
         XCTAssertEqual(vm.episodes(for: "b-s1")?.map(\.id), ["b-e1"], "Episodes come from the new server")
         XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["b-extra"])
+    }
+
+    func testFailedSourceSwitchDoesNotLeaveTrailerLookupPending() async {
+        let primary = FakeMediaProvider(allItems: [series("showA")])
+        let alternate = FakeMediaProvider(allItems: [])
+        let vm = ItemDetailViewModel(
+            provider: primary, itemID: "showA", sourceAccountID: "jelly",
+            onlineTrailerResolver: { _ in [] }, trailerCache: TrailerResolutionCache(),
+            initialSources: [
+                MediaSourceRef(accountID: "jelly", itemID: "showA"),
+                MediaSourceRef(accountID: "plex", itemID: "missing")
+            ],
+            alternateProviderResolver: { $0 == "plex" ? alternate : primary }
+        )
+        await vm.load()
+        let previousFetches = alternate.itemCallCount(for: "missing")
+        await vm.switchToSource(accountID: "plex")
+        XCTAssertGreaterThan(alternate.itemCallCount(for: "missing"), previousFetches)
+        XCTAssertEqual(vm.state.value?.item.id, "showA")
+        XCTAssertFalse(vm.isTrailerLookupPending)
     }
 
     func testInitialLoadCannotOverwriteAnExplicitSourceSwitch() async {
@@ -5595,8 +5748,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
         await vm.load()
 
-        // Remove the initial load's optional speculative fan-out from the
-        // choreography so only the source switch can enter this gate.
         vm.suspendEnrichment()
         let alternateItemGate = AsyncGate()
         let sourceSwitchItemStarted = LockedFlag()
@@ -5618,9 +5769,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.value?.children.map(\.id), ["b-s1"])
     }
 
-    /// Switching to the already-active server, an unknown account, or one with no
-    /// alternate provider is a no-op (so re-picking the current server can't
-    /// reload or disturb the page).
     func testSwitchToSourceNoOps() async {
         let provider = FakeMediaProvider(allItems: [series("showA"), series("showB")])
         provider.childrenByParent = ["showA": [season("a-s1", "Season 1")], "showB": []]
@@ -5647,7 +5795,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
 
-    /// Waits for asynchronous publication with a wall-clock deadline.
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while ContinuousClock.now < deadline {
@@ -5660,8 +5807,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     // MARK: - Hero-first paint (TTFP: don't gate the hero on children/trailers)
 
     func testHeroPaintsImmediatelyForLeafKinds() async {
-        // For movies/episodes there are no children, so the loaded state should
-        // appear the moment `item` is fetched.
         let provider = FakeMediaProvider(allItems: [MediaItem(id: "m1", title: "Dune", kind: .movie)])
         let vm = ItemDetailViewModel(
             provider: provider,
@@ -5678,9 +5823,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testSeriesPublishesHeroThenFillsChildren() async {
-        // Current detail loading intentionally paints the full series hero before
-        // a potentially slow remote children request. SeriesDetailView observes the
-        // season-id list and re-latches selection/Play when children arrive.
         let provider = FakeMediaProvider(allItems: [series("show")])
         provider.childrenByParent = [
             "show": [season("s1", "Book One"), season("s2", "Book Two")]
@@ -5703,7 +5845,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertTrue(vm.state.value?.children.isEmpty ?? false)
         XCTAssertEqual(vm.state.value?.childrenLoaded, false)
 
-        // Release the gate; the same page fills its season list in place.
         gate.open()
         await loadTask.value
         XCTAssertEqual(vm.state.value?.children.map(\.id), ["s1", "s2"])
@@ -5713,8 +5854,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     // MARK: - initialItem seeding (instant first paint from the tapped list item)
 
     func testInitialItemSeedsLoadedStateBeforeLoad() async {
-        // Constructing the VM with the tapped list item must paint a hero
-        // *immediately* — before `load()` and before any network call returns.
         let listItem = MediaItem(id: "m1", title: "Dune", kind: .movie)
         let provider = FakeMediaProvider(allItems: [
             MediaItem(id: "m1", title: "Dune: Part Two", kind: .movie)
@@ -5728,21 +5867,16 @@ final class ItemDetailViewModelTests: XCTestCase {
             trailerCache: TrailerResolutionCache()
         )
 
-        // Seeded synchronously in init.
         XCTAssertEqual(vm.state.value?.item.id, "m1")
         XCTAssertEqual(vm.state.value?.item.title, "Dune")
 
         await vm.load()
 
-        // After load() the fully-detailed item replaces the seeded one in place.
         XCTAssertEqual(vm.state.value?.item.id, "m1")
         XCTAssertEqual(vm.state.value?.item.title, "Dune: Part Two")
     }
 
     func testSeededHeroIsNeverReplacedByLoadingState() async {
-        // A seeded hero must not flash back to a full-screen loading/skeleton
-        // state while the detail re-fetch is in flight: load() observes a gated
-        // children fetch but the seeded hero stays loaded throughout.
         let provider = FakeMediaProvider(allItems: [series("show")])
         provider.childrenByParent = ["show": [season("s1", "Book One")]]
         let gate = AsyncGate()
@@ -5758,8 +5892,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
 
         let loadTask = Task { await vm.load() }
-        // Throughout the gated load the state is continuously `.loaded` — never
-        // `.loading`/`.idle`/`.failed`.
         for _ in 0..<50 {
             XCTAssertNotNil(vm.state.value, "Seeded hero must stay loaded during re-fetch")
             await Task.yield()
@@ -5770,8 +5902,6 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testSeededHeroSurvivesDetailFetchFailure() async {
-        // If the detail re-fetch fails, a seeded hero must remain usable rather
-        // than being buried under a full-screen error.
         let provider = FakeMediaProvider(allItems: []) // item(id:) throws .notFound
         let vm = ItemDetailViewModel(
             provider: provider,
@@ -5785,6 +5915,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
 
         XCTAssertEqual(vm.state.value?.item.id, "m1")
+        XCTAssertFalse(vm.isTrailerLookupPending)
         if case .failed = vm.state {
             XCTFail("Seeded hero must not be replaced by a full-screen error")
         }
@@ -5821,9 +5952,6 @@ private final class CapturingDiscoveryRatingsProvider:
     }
 }
 
-/// A one-shot async gate: `wait()` suspends until `open()` is called (or returns
-/// immediately if already open). Lets a test hold an injected async closure at a
-/// known suspension point to observe intermediate view-model state.
 private final class AsyncGate: @unchecked Sendable {
     private let lock = NSLock()
     private var opened = false
@@ -5852,8 +5980,6 @@ private final class AsyncGate: @unchecked Sendable {
     }
 }
 
-/// A tiny thread-safe boolean flag for asserting whether an injected async
-/// closure was invoked.
 private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var flag = false
@@ -6024,7 +6150,6 @@ final class DetailReturnRefreshTests: XCTestCase {
         let childCalls = provider.childrenCallCount
         let trailerCalls = provider.trailerCallCount
 
-        // Popping a pushed page back restarts the appearance task.
         vm.suspendEnrichment()
         vm.resumeEnrichmentIfNeeded()
         await vm.loadIfNeeded()
@@ -6116,7 +6241,6 @@ final class DetailReturnRefreshTests: XCTestCase {
         XCTAssertEqual(vm.serverResumeEpisode?.id, first.id)
         let trailerCalls = provider.trailerCallCount
 
-        // E1 finished on its own pushed page; the server now resumes at E2.
         provider.resumeHandler = { _ in second }
         vm.applyWatchedState(MediaItemMutation(itemIDs: [first.id], played: true))
         await vm.loadIfNeeded()
@@ -6153,7 +6277,6 @@ final class DetailReturnRefreshTests: XCTestCase {
         defer { vm.suspendEnrichment() }
         await vm.loadIfNeeded()
 
-        // Remove from Continue Watching posts ids only.
         provider.resumeHandler = { _ in second }
         vm.applyWatchedState(MediaItemMutation(itemIDs: ["s3e4"], resumePosition: 0, playedPercentage: 0))
         await vm.loadIfNeeded()
@@ -6211,7 +6334,6 @@ final class DetailReturnRefreshTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        // A pushed page hides this one while the opening season is still loading.
         vm.suspendEnrichment()
         gate.open()
         vm.resumeEnrichmentIfNeeded()
@@ -6238,6 +6360,92 @@ final class DetailReturnRefreshTests: XCTestCase {
         await vm.loadIfNeeded()
 
         XCTAssertEqual(vm.serverResumeEpisode?.id, second.id)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testServerProgressRefreshReplacesAnEarlierLocalPositionOnAnOpenPage() async throws {
+        let movie = MediaItem(id: "movie", title: "Movie", kind: .movie, sourceAccountID: "account")
+        let provider = FakeMediaProvider(allItems: [movie], accountID: "account")
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: movie.id, initialItem: movie,
+            sourceAccountID: "account", onlineTrailerResolver: { _ in [] },
+            initialSources: [MediaSourceRef(accountID: "account", itemID: movie.id, kind: .movie)]
+        )
+        defer { vm.suspendEnrichment() }
+        await vm.loadIfNeeded()
+        let scoped: Set = ["account:movie"]
+        vm.applyWatchedState(MediaItemMutation(itemIDs: [movie.id], scopedItemIDs: scoped, favorite: true))
+        vm.applyWatchedState(MediaItemMutation(
+            itemIDs: [movie.id], scopedItemIDs: scoped, played: false, resumePosition: 600, playedPercentage: 0.5
+        ))
+        XCTAssertEqual(vm.state.value?.item.resumePosition, 600)
+
+        var finished = movie
+        finished.isPlayed = true
+        finished.hasBeenPlayed = true
+        finished.lastPlayedAt = Date()
+        provider.allItems = [finished]
+        vm.applyWatchedState(MediaItemMutation(
+            itemIDs: [movie.id], scopedItemIDs: scoped, kind: .movie, refreshContinueWatching: true
+        ))
+
+        try await waitUntil { vm.state.value?.item.isPlayed == true }
+        let item = try XCTUnwrap(vm.state.value?.item)
+        XCTAssertTrue(item.isPlayed)
+        XCTAssertNil(item.resumePosition)
+        XCTAssertTrue(item.isFavorite)
+        XCTAssertNil(vm.playbackSources.first?.resumePosition)
+    }
+
+    func testServerProgressRefreshAdvancesAnOpenSeriesPage() async throws {
+        let (series, first, second, provider) = resumeSeries()
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: series.id, initialItem: series,
+            onlineTrailerResolver: { _ in [] }
+        )
+        defer { vm.suspendEnrichment() }
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.serverResumeEpisode?.id, first.id)
+
+        provider.resumeHandler = { _ in second }
+        vm.applyWatchedState(MediaItemMutation(itemIDs: [first.id], kind: .episode, refreshContinueWatching: true))
+
+        try await waitUntil { vm.serverResumeEpisode?.id == second.id }
+        XCTAssertEqual(vm.serverResumeEpisode?.id, second.id)
+    }
+
+    func testServerProgressRefreshOnACoveredPageWaitsForItsReturn() async {
+        let (series, first, second, provider) = resumeSeries()
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: series.id, initialItem: series,
+            onlineTrailerResolver: { _ in [] }
+        )
+        defer { vm.suspendEnrichment() }
+        await vm.loadIfNeeded()
+        vm.suspendEnrichment()
+        provider.resumeHandler = { _ in second }
+        vm.applyWatchedState(MediaItemMutation(itemIDs: [first.id], kind: .episode, refreshContinueWatching: true))
+        XCTAssertEqual(vm.serverResumeEpisode?.id, first.id)
+
+        vm.resumeEnrichmentIfNeeded()
+        await vm.loadIfNeeded()
+
+        XCTAssertEqual(vm.serverResumeEpisode?.id, second.id)
+    }
+
+    func testLeavingAMovieKeepsSeriesEpisodeCounts() {
+        var series = MediaItem(id: "series", title: "Series", kind: .series, sourceAccountID: "account")
+        series.unwatchedEpisodeCount = 4
+        let refresh = MediaItemMutation(
+            itemIDs: ["movie"], scopedItemIDs: ["account:movie"], kind: .movie, refreshContinueWatching: true
+        )
+        XCTAssertEqual(refresh.applied(to: series).unwatchedEpisodeCount, 4)
     }
 
     func testReappearanceAfterAFavoriteChangeKeepsTheLoadedPage() async {
@@ -6314,8 +6522,6 @@ final class DetailReturnRefreshTests: XCTestCase {
         let firstLoad = Task { await vm.loadIfNeeded() }
         await entered.wait()
 
-        // The page is hidden while cast and metadata are still in flight, and the
-        // load itself runs to its end.
         vm.suspendEnrichment()
         release.open()
         await firstLoad.value

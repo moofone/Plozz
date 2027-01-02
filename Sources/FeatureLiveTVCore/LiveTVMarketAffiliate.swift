@@ -1,7 +1,5 @@
 import Foundation
 
-/// A state prefix can look like a country code. Only interpret it as a US market
-/// for artwork, and require the primary virtual channel and station to agree.
 struct LiveTVMarketAffiliate {
     let market: String
     let network: String

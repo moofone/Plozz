@@ -2,10 +2,10 @@
 import SwiftUI
 import CoreUI
 
-/// The native-style page affordance: a separate chevron beside a glass capsule.
+/// Where the page is, as a plain breadcrumb. Reaching it opens the menu.
 struct PinnedSidebarPageButton: View {
+    let parent: LocalizedStringResource
     let title: LocalizedStringResource
-    let symbol: String
     let isNavigationExpanded: Bool
     let isFocusEnabled: Bool
     let onOpenNavigation: () -> Void
@@ -13,31 +13,26 @@ struct PinnedSidebarPageButton: View {
     @FocusState private var hasFocus: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "chevron.backward")
-                .font(.system(size: 30, weight: .semibold))
-                .scaleEffect(x: 0.65, y: 1)
-                .frame(width: 11)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-
-            Button(action: onOpenNavigation) {
-                Label {
-                    Text(title)
-                } icon: {
-                    Image(systemName: symbol)
-                }
-                .labelStyle(.titleAndIcon)
-                .font(NavigationRailMetrics.labelFont)
+        Button(action: onOpenNavigation) {
+            HStack(spacing: 14) {
+                Text(parent)
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                Text(title)
+                    .foregroundStyle(.primary)
             }
-            .focused($hasFocus)
-            .disabled(isNavigationExpanded || !isFocusEnabled)
-            .buttonStyle(NavigationGlassPageButtonStyle())
-            .focusEffectDisabled()
-            .anchorPreference(key: NavigationGlassAnchors.self, value: .bounds) { [.button: $0] }
-            .accessibilityHint(Text(Self.openNavigationHint))
-            .accessibilityIdentifier("pinned-sidebar-page-button")
+            .font(NavigationRailMetrics.labelFont)
         }
+        .focused($hasFocus)
+        .disabled(isNavigationExpanded || !isFocusEnabled)
+        .buttonStyle(BreadcrumbButtonStyle())
+        .focusEffectDisabled()
+        .anchorPreference(key: NavigationGlassAnchors.self, value: .bounds) { [.button: $0] }
+        .accessibilityLabel(Text(title))
+        .accessibilityHint(Text(Self.openNavigationHint))
+        .accessibilityIdentifier("pinned-sidebar-page-button")
         // Preserve header geometry, and therefore the native search field, while
         // the expanded menu overlays the page.
         .opacity(isNavigationExpanded ? 0 : 1)
@@ -68,15 +63,13 @@ struct PinnedSidebarPageButton: View {
     )
 }
 
-/// Focus immediately opens the menu, so the capsule has no intermediate white
-/// focus platter. Its geometry stays stable for the shared glass transition.
-private struct NavigationGlassPageButtonStyle: ButtonStyle {
+/// Focus immediately opens the menu, so the breadcrumb has no focused look of its own.
+/// Its frame is where the menu's glass grows from.
+private struct BreadcrumbButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 22)
             .padding(.vertical, 12)
-            .foregroundStyle(.primary)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
     }
 }
 #endif

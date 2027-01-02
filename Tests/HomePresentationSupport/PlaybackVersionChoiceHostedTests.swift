@@ -48,8 +48,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
             : """
               {"Id":"42","Name":"Example movie","Type":"Movie","MediaSources":[\(sources)]}
               """
-        // Even unknown/single-file metadata has a working inventory endpoint;
-        // merely opening the menu must not call it to discover more choices.
         let inventory = """
         {"MediaSources":[\(mediaBrowserSources.joined(separator: ","))]}
         """
@@ -319,7 +317,7 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         try await exercise(width: 1920, typeSize: .accessibility1, versionCount: 12, reduceTransparency: true)
     }
     #else
-    func testLongVersionCardsStayReadableInLightAppearance() async throws {
+    func testLongVersionListStaysReadableInLightAppearance() async throws {
         try await exercise(width: 390, typeSize: .large, versionCount: 8, colorScheme: .light)
     }
 
@@ -386,14 +384,16 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                 ), locale: locale)
                 XCTAssertEqual(presentation.releaseName, filename)
                 let contentWidth = width - 32
+                let wrapped = MediaSourceDisplayName.wrappingFileName(filename)
+                let label = Text(verbatim: wrapped).font(.caption2)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 let reference = UIHostingController(rootView:
-                    Text(verbatim: MediaSourceDisplayName.wrappingFileName(filename)).font(.caption2)
-                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    label
                         .environment(\.dynamicTypeSize, typeSize)
                         .environment(\.locale, locale)
                         .environment(\.layoutDirection, direction)
                 )
-                let fullTextHeight = reference.sizeThatFits(in: CGSize(width: contentWidth, height: 10_000)).height
+                let fullText = reference.sizeThatFits(in: CGSize(width: contentWidth, height: 10_000))
                 let card = MediaVersionChoiceButton(presentation: presentation, isFocused: true) {}
                     .environment(\.dynamicTypeSize, typeSize)
                     .environment(\.locale, locale)
@@ -401,9 +401,16 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                     .environment(\.versionPickerAudioLanguage, "en")
                     .environment(\.themePalette, .dark)
                     .environment(\.colorScheme, .dark)
+                let probe = HostedTextProbe()
+                #if os(tvOS)
+                let sizingHost = UIHostingController(rootView: card.environment(\._accessibilityReduceMotion, true))
+                let displayedCard = card.environment(\._accessibilityReduceMotion, false).measuringHostedText(probe)
+                #else
                 let sizingHost = UIHostingController(rootView: card)
+                let displayedCard = card.measuringHostedText(probe)
+                #endif
                 let size = sizingHost.sizeThatFits(in: CGSize(width: contentWidth, height: 10_000))
-                XCTAssertGreaterThanOrEqual(size.height, fullTextHeight,
+                XCTAssertGreaterThanOrEqual(size.height, fullText.height,
                                             "The card must accommodate every filename line for \(localeID), not truncate it.")
                 XCTAssertLessThanOrEqual(size.width, contentWidth + 1)
 
@@ -412,7 +419,7 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                 window.frame = CGRect(x: 0, y: 0, width: width, height: width >= 720 ? 1080 : 844)
                 window.overrideUserInterfaceStyle = .dark
                 window.rootViewController = UIHostingController(rootView:
-                    ScrollView { card.padding(16) }.background(.black)
+                    ScrollView { displayedCard.padding(16) }.background(.black)
                 )
                 window.makeKeyAndVisible()
                 defer {
@@ -420,9 +427,23 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                     window.rootViewController = nil
                     previous?.makeKeyAndVisible()
                 }
-                window.layoutIfNeeded()
+                try await waitForHostedLayout(window)
                 let scroll = try XCTUnwrap(scrollViews(in: window).first)
                 XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1)
+                #if os(tvOS)
+                let line = try XCTUnwrap(probe.samples.first {
+                    $0.length == filename.utf16.count && !$0.truncated
+                }, "The focused marquee must contain the complete \(localeID) filename: \(probe.samples)")
+                XCTAssertGreaterThan(line.bounds.width, contentWidth)
+                XCTAssertLessThan(line.bounds.height, fullText.height)
+                #else
+                XCTAssertFalse(scrollViews(in: window).contains { $0.contentSize.width > $0.bounds.width + 1 })
+                let name = try XCTUnwrap(probe.samples.first {
+                    $0.length == wrapped.utf16.count && !$0.truncated
+                }, "The complete \(localeID) filename must wrap without a swipe: \(probe.samples)")
+                XCTAssertGreaterThanOrEqual(name.bounds.height + 1, fullText.height)
+                XCTAssertLessThanOrEqual(name.bounds.width, contentWidth + 1)
+                #endif
                 _ = try await visibleText(
                     in: window, name: "version-filename-\(localeID)-\(Int(width))", screenshotsOnly: true
                 )
@@ -500,7 +521,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         XCTAssertNil(probe.selected)
         XCTAssertNil(probe.error)
         let introduction = try await visibleText(in: window, name: "version-introduction-\(Int(width))-\(typeSize)")
-        // OCR can read the adjacent Info glyph between lines of the wrapped title.
         for label in ["How should", "versions be", "selected", "Ask every time", "Choose automatically", "Use first from server", "Settings"] {
             XCTAssertTrue(introduction.localizedCaseInsensitiveContains(label), "Missing \(label): \(introduction)")
         }
@@ -543,8 +563,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         for fact in ["Choose a version", "4K", "42 GB", "English", "TrueHD"] {
             XCTAssertTrue(choices.localizedCaseInsensitiveContains(fact), "Missing \(fact): \(choices)")
         }
-        // Vision routinely drops the three-letter HEVC badge on CI while every
-        // other fact renders; the typography test covers it when it is visible.
         if choices.localizedCaseInsensitiveContains("HEVC") {
             XCTAssertTrue(choices.contains("HEVC"))
         }
@@ -609,6 +627,11 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
             let linear = rgb.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
             return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
         }
+        #if os(tvOS)
+        let minimumContrast = 3.0 // WCAG large text; these buttons use 38 pt system glass.
+        #else
+        let minimumContrast = 4.5
+        #endif
         for label in ["Ask every time", "Choose automatically", "Use first from server"] {
             let observation = try XCTUnwrap(request.results?.first {
                 $0.topCandidates(1).first?.string == label
@@ -625,7 +648,7 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                     let color = rgb(x, y)
                     let ink = luminance(color)
                     let contrast = (max(ink, background) + 0.05) / (min(ink, background) + 0.05)
-                    if contrast >= 4.5, (color.max() ?? 0) - (color.min() ?? 0) < 0.1 {
+                    if contrast >= minimumContrast, (color.max() ?? 0) - (color.min() ?? 0) < 0.1 {
                         readableNeutralPixels += 1
                     }
                 }
@@ -678,9 +701,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
             previousImage = bytes
         }
         _ = try XCTUnwrap(settledImage, "Native focus must settle before measuring badge typography.")
-        // Two identical frames can still precede asynchronous badge content on a
-        // slow CI runner. Measure the picker after it has actually had time to
-        // paint, not merely after focus stopped moving.
         try await Task.sleep(for: .seconds(1))
         window.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
@@ -700,7 +720,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.001
         request.customWords = ["4K", "1080P", "HEVC", "SDR", "HDR10"]
-        // HDR10 shares the range typography without the short DV label's OCR ambiguity.
         let minimumHeights: [String: CGFloat] = [
             "Choose a version": 20, "4K": 12, "1080P": 12,
             "HEVC": 12, "English": 12, "SDR": 12, "HDR10": 12
@@ -722,8 +741,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         }
         for recognitionImage in [cgImage, invertedImage] {
             let observations = try measure(recognitionImage, pointHeight: image.size.height)
-            // Whole-screen OCR downsamples compact labels. Preserve point units in cropped passes.
-            // A merged badge row's box can be taller than the compact glyphs it contains.
             for observation in observations {
                 let box = observation.boundingBox
                 let region = CGRect(
@@ -788,8 +805,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
     private func visibleText(in window: UIWindow, name: String, screenshotsOnly: Bool = false) async throws -> String {
         var result = ""
         let scrolls = scrollViews(in: window).filter { !$0.isHidden && $0.window != nil }
-        // Capture the initial layout and the bottom of each native scroll area,
-        // including accessible text that does not fit a compact sheet at once.
         for index in 0...scrolls.count {
             if index > 0 {
                 let scroll = scrolls[index - 1]
@@ -807,8 +822,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
             attachment.name = "\(name)-\(index)"
             attachment.lifetime = .keepAlways
             add(attachment)
-            // Geometry checks need these screenshots, not OCR of pathological
-            // filenames whose rectification can exceed simulator texture limits.
             if screenshotsOnly { continue }
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -819,12 +832,10 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
             let cgImage = try XCTUnwrap(image.cgImage)
             let inverted = CIImage(cgImage: cgImage).applyingFilter("CIColorInvert")
             let invertedImage = try XCTUnwrap(CIContext().createCGImage(inverted, from: inverted.extent))
-            // Vision can omit small white-on-black resolution chips in a whole-screen pass.
             for recognitionImage in [cgImage, invertedImage] {
                 try VNImageRequestHandler(cgImage: recognitionImage).perform([request])
                 let observations = request.results ?? []
                 result += " " + observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                // Tiny badge lettering needs a cropped pass on both platforms, not a downsampled whole screen.
                 for observation in observations where observation.boundingBox.height * image.size.height < 24 {
                     let box = observation.boundingBox
                     let rect = CGRect(
@@ -837,7 +848,6 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
                     )
                     var regions = [rect]
                     #if os(iOS)
-                    // The isolated resolution pill may be omitted entirely. Include its actual badge row.
                     if observation.topCandidates(1).first?.string.contains("HEVC") == true {
                         for x in stride(from: CGFloat(0), to: CGFloat(cgImage.width), by: 160 * image.scale) {
                             regions.append(CGRect(

@@ -23,7 +23,6 @@ extension EnvironmentValues {
 
 extension Color {
     static var musicPlayerAccent: Color { Color("MusicPlayerAccent", bundle: .module) }
-    static var mozzBackground: Color { Color(uiColor: .systemBackground) }
     static var mozzChrome: Color { Color(uiColor: .secondarySystemBackground) }
     static var mozzArtworkPlaceholder: Color { Color(uiColor: .tertiarySystemFill) }
     static var mozzHairline: Color { Color(uiColor: .separator) }
@@ -49,7 +48,6 @@ private struct PlayerGlassBackground<S: Shape>: ViewModifier {
     }
 }
 
-// Mozz's dock geometry is retained; the host supplies the navigation arrangement.
 enum BottomBar {
     static let edgeMargin: CGFloat = 22
     static let hMargin: CGFloat = 22

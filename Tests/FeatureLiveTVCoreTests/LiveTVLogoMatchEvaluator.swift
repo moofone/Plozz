@@ -4,7 +4,7 @@ import MetadataKit
 @testable import FeatureLiveTVCore
 #endif
 
-/// Offline evaluation of the logo layers against the provider's real lineup export. Pure code with no XCTest dependency, so
+/// Offline evaluation of the logo layers against a saved lineup export. Pure code with no XCTest dependency, so
 /// the same file is compiled by the evaluation test and by a standalone command-line driver.
 ///
 /// Layers, in the order the app applies them: curated table, TMDB network, Wikidata, XMLTV guide icon,

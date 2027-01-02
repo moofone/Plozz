@@ -455,6 +455,29 @@ final class ShareLocalArtworkTests: XCTestCase {
         XCTAssertTrue(backdrop.filter { $0.placement == .landscapeCard }.isEmpty)
     }
 
+    func testHeroesUseCleanBackdropBeforeTitledLandscape() async throws {
+        let fixture = ShareCatalogSQLiteFixture()
+        defer { fixture.cleanup() }
+        let store = fixture.makeStore()
+        await store.configureArtworkReferenceContext(accountID: "art-account", credentialRevision: CredentialRevision())
+        let asset = movie()
+        await store.upsert([asset], scanID: 1)
+        await store.upsertArtwork([candidate("Movies/Film/landscape.jpg"), candidate("Movies/Film/backdrop.jpg")], scanID: 1)
+        for file in await store.pendingArtworkProbes(limit: 10) {
+            await store.setArtworkProbeResult(file, result: .validated(width: 1920, height: 1080, contentType: "image/jpeg"))
+        }
+        let loaded = await store.item(id: ShareCatalogID.file(asset.relPath))
+        let item = try XCTUnwrap(loaded)
+        let landscape = try XCTUnwrap(item.artworkReferences(for: .landscapeCard).first)
+        for placement in [ArtworkPlacement.homeHero, .detailBackdrop] {
+            for prefersLibrary in [false, true] {
+                let references = item.artworkReferences(for: placement, preferringLibrarySelection: prefersLibrary)
+                XCTAssertEqual(references.count, 2)
+                XCTAssertEqual(references.last, landscape)
+            }
+        }
+    }
+
     func testExistingLandscapeAssociationsUpgradeWithoutARescan() async throws {
         let fixture = ShareCatalogSQLiteFixture()
         defer { fixture.cleanup() }
@@ -695,8 +718,6 @@ final class ShareLocalArtworkTests: XCTestCase {
         XCTAssertEqual(refreshedItem?.artworkReferences(for: .poster).count, 1)
         XCTAssertEqual(refreshedItem?.posterURL, URL(string: "https://example.invalid/refreshed.jpg"))
 
-        // A clean scan where the media remains but the sidecar is absent deletes
-        // only the local artwork lane; external enrichment stays intact.
         await store.upsert([asset], scanID: 2)
         let finalized = await store.finalizeCleanScan(inScan: 2)
         XCTAssertTrue(finalized)
@@ -891,6 +912,25 @@ final class ShareLocalArtworkTests: XCTestCase {
             1,
             "credential rotation must rematerialize catalog state without rereading artwork"
         )
+    }
+
+    func testReferenceShownBeforeARescanStillLoadsTheCurrentFile() async throws {
+        let fixture = ShareCatalogSQLiteFixture()
+        defer { fixture.cleanup() }
+        let store = fixture.makeStore()
+        await store.configureArtworkReferenceContext(accountID: "art-account", credentialRevision: CredentialRevision())
+        await store.upsert([movie()], scanID: 1)
+        await store.upsertArtwork([candidate("Movies/Film/poster.jpg")], scanID: 1)
+        let loaded = await store.item(id: ShareCatalogID.file(movie().relPath))
+        guard case .networkFile(let shown) = loaded?.artworkReferences(for: .poster).first else {
+            return XCTFail("Expected a network-file artwork reference")
+        }
+
+        await store.upsertArtwork([candidate("Movies/Film/poster.jpg", etag: "\"art-2\"")], scanID: 2)
+
+        let locator = await store.artworkLocator(for: shown)
+        XCTAssertEqual(locator?.relativePath, "Movies/Film/poster.jpg")
+        XCTAssertEqual(locator?.representation.identity, try RemoteFileIdentity(kind: .strongETag, value: "\"art-2\""))
     }
 
     func testUnknownOpaqueArtworkReferenceFailsClosed() async throws {
@@ -1162,8 +1202,6 @@ final class ShareLocalArtworkTests: XCTestCase {
         let initialPreparations = await firstStore.artworkReferenceContextPreparationCountForTesting()
         XCTAssertEqual(initialPreparations, 1, "Repeated reads must not enumerate the artwork catalog again.")
 
-        // A new store models a process relaunch. The persisted marker must avoid a
-        // synchronous catalog-wide rematerialization when account + revision match.
         let relaunchedStore = fixture.makeStore()
         await relaunchedStore.configureArtworkReferenceContext(
             accountID: "art-account",
@@ -1364,12 +1402,8 @@ final class ShareLocalArtworkTests: XCTestCase {
         return status
     }
 
-    /// A rescan must not throw away a probe the file has not invalidated. SMB and
-    /// NFS serve no ETag, so every file there is "weak" — and weak files used to be
-    /// forced back to `pending` on every single scan. With ~17,000 artwork files
-    /// and scans completing every few minutes, validation was discarded faster than
-    /// it could ever be redone, so `homeHero` and `detailBackdrop` (the only
-    /// placements that require a validated probe) could never render at all.
+    /// SMB and NFS provide no ETag, so even unchanged artwork has a weak fingerprint on every
+    /// scan.
     func testWeakFingerprintProbeSurvivesARescanOfAnUnchangedFile() {
         let (conn, url) = openArtworkConnection()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1384,14 +1418,11 @@ final class ShareLocalArtworkTests: XCTestCase {
             incrementAttempts: false, now: Date()
         ))
 
-        // A later scan sees the same file: same size, same mtime.
         XCTAssertTrue(repo.upsert([weak], scanID: 2, now: Date()))
 
         XCTAssertEqual(probeStatus(conn, "Movies/Film/fanart.jpg"), "validated")
     }
 
-    /// The durability above must not become blindness: a file whose size or mtime
-    /// moved is genuinely different and has to be probed again.
     func testAChangedWeakFileIsProbedAgain() {
         let (conn, url) = openArtworkConnection()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1413,11 +1444,6 @@ final class ShareLocalArtworkTests: XCTestCase {
         XCTAssertEqual(probeStatus(conn, "Movies/Film/fanart.jpg"), "pending")
     }
 
-    /// Probe the files the UI is actually blocked on first. Only hero/backdrop
-    /// placements refuse to render from an unprobed file; posters, logos and
-    /// episode thumbnails display straight from a pending row. On a real library
-    /// the 8,039 episode thumbnails otherwise compete with the 3,346 files that
-    /// unblock a hero.
     func testHeroCandidatesAreProbedBeforeThumbnails() {
         let (conn, url) = openArtworkConnection()
         defer { try? FileManager.default.removeItem(at: url) }

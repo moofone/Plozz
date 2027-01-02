@@ -1,9 +1,6 @@
 import Foundation
 import MetadataKit
 
-/// Matches the team names of an event title to the teams of one league on Wikidata. A name matches when it equals a team's label or
-/// English alias exactly (case, accents and punctuation ignored), or the league's alias table maps it to such a name. Two different teams
-/// that tie stay unmatched.
 struct LiveTVSportsCrestMatcher: Sendable {
     private let league: LiveTVSportsLeague
     private let byName: [String: Set<Int>]
@@ -33,9 +30,6 @@ struct LiveTVSportsCrestMatcher: Sendable {
 }
 
 extension LiveTVChannelLogoService {
-    /// The team crest of each team named by each event, in title order (`nil` where no crest may be drawn): the team's Wikidata logo (P154)
-    /// when its Commons file has an allowed licence. Leagues are looked up one at a time, and `publish` receives each league's crests as
-    /// soon as they are known. Nothing is stored when Wikidata cannot answer, so the next run asks again.
     public func resolveCrests(
         _ events: [(key: LiveTVChannelLogoKey, event: LiveTVSportsEvent)],
         publish: @Sendable ([LiveTVChannelLogoKey: [URL?]]) async -> Void

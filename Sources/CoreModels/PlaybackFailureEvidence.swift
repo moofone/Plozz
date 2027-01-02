@@ -1,6 +1,5 @@
 import Foundation
 
-/// Bounded facts, not redacted free text. No field can hold an address or a header value.
 public struct PlaybackFailureEvidence: Codable, Equatable, Sendable {
     public enum Route: String, Codable, Sendable { case none, nativeFile, nativeHLS, localHLS, software, audio }
     public enum NativeCapture: String, Codable, Sendable { case pending, captured, noItem, timedOut, busy }
@@ -148,7 +147,6 @@ public struct PlaybackDeliveryEvidence: Codable, Equatable, Sendable {
         public var method: Method
         public var startedMilliseconds: Int
         public var elapsedMilliseconds: Int = 0
-        /// Milliseconds from this request's start to the first upstream body byte, if one arrived.
         public var firstByteMilliseconds: Int?
         public var outcome: Outcome = .pending
         public var status: Int?

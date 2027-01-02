@@ -1,21 +1,14 @@
 import Foundation
+import HomeBrowseKit
 
-/// Coordinates non-critical post-launch background work so it does not compete
-/// with Home's initial live load on startup.
-///
-/// Background jobs (`IdentityIndexModel.warmIdentityIndex`, `musicAvailability.probe`,
-/// `seerService.refreshStatus`, `refreshServerNames`, `TopShelfPublisher`) suspend on
-/// ``waitUntilReleased()`` until Home's initial live rows settle — or until a
-/// bounded fallback timer fires if Home is empty, offline, or gated behind
-/// onboarding/profile selection.
 @MainActor
 public final class StartupBackgroundWorkGate {
     public private(set) var isReleased: Bool
+    package weak var homeNavigation: HomeNavigationActivity?
     private let fallbackDelay: Duration
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private nonisolated(unsafe) var fallbackTask: Task<Void, Never>?
 
-    /// A released gate for previews, tests, and contexts that must not defer work.
     public nonisolated static var immediatelyReleased: StartupBackgroundWorkGate {
         StartupBackgroundWorkGate(initiallyReleased: true)
     }
@@ -32,8 +25,6 @@ public final class StartupBackgroundWorkGate {
         fallbackTask?.cancel()
     }
 
-    /// Arms the bounded fallback timer once, so deferred work still runs when
-    /// Home never settles.
     public func armFallbackTimerIfNeeded() {
         guard !isReleased, fallbackTask == nil else { return }
         let delay = fallbackDelay
@@ -44,7 +35,6 @@ public final class StartupBackgroundWorkGate {
         }
     }
 
-    /// Releases all current and future waiters immediately (idempotent).
     public func release() {
         guard !isReleased else { return }
         isReleased = true
@@ -55,8 +45,6 @@ public final class StartupBackgroundWorkGate {
         pending.forEach { $0.resume() }
     }
 
-    /// Suspends until ``release()`` is called, the fallback timer expires, or
-    /// the calling task is cancelled.
     public func waitUntilReleased() async {
         if isReleased || Task.isCancelled { return }
         armFallbackTimerIfNeeded()
@@ -74,5 +62,11 @@ public final class StartupBackgroundWorkGate {
                 self?.waiters.removeValue(forKey: id)?.resume()
             }
         }
+    }
+
+    package func waitForLaunchWindow() async throws {
+        await waitUntilReleased()
+        try Task.checkCancellation()
+        try await homeNavigation?.waitUntilSettled(deadline: .now + fallbackDelay)
     }
 }

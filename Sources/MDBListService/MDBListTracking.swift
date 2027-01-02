@@ -31,22 +31,27 @@ struct MDBListTrackingIDs: Codable, Hashable, Sendable {
             Set(providers.compactMap { [$0.key: $0.value].providerID(key)?.lowercased() }).count <= 1
         }) else { return nil }
         let values = keys.map { providers.providerID($0)?.lowercased() }
-        let ids = Self(tmdb: values[0].flatMap(Int.init), imdb: values[1], tvdb: values[2].flatMap(Int.init))
+        let ids = Self(
+            tmdb: values[0].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil },
+            imdb: values[1],
+            tvdb: values[2].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+        )
         guard !ids.externalIDs.isEmpty, ids.externalIDs.count == values.compactMap({ $0 }).count else { return nil }
         return ids
     }
 }
 
-/// A show-scoped scrobble uses TMDb numbering. Completed watches can instead
-/// address a specific episode by ID, even when the server uses a different order.
+/// Show-scoped scrobbles use TMDb numbering. Completed watches can use an episode ID when server
+/// ordering differs.
 public struct MDBListHistoryExportTarget: Codable, Hashable, Sendable {
     let ids: MDBListTrackingIDs
+    package var hasTMDbSeries: Bool { season != nil && ids.tmdb != nil }
     let season: Int?
     let number: Int?
     let episodeIDs: MDBListTrackingIDs?
     let usesTMDbOrder: Bool
 
-    init?(item: MediaItem) {
+    package init?(item: MediaItem) {
         guard !item.isExtra, !item.isTrailer, !item.isYouTubeTrailer, !item.isPersonalVideo else { return nil }
         self.init(kind: item.kind, providers: item.providerIDs, season: item.seasonNumber,
                   number: item.episodeNumber, end: item.episodeNumberEnd, ordering: item.episodeOrdering)
@@ -99,6 +104,34 @@ public struct MDBListHistoryExportTarget: Codable, Hashable, Sendable {
 }
 
 extension MDBListService {
+    package func canRemoveWatches(_ records: [TrackerHistoryObservation], for item: MediaItem) -> Bool {
+        guard records.count == 1, let watch = records.first, case .watched(.some) = watch.fact,
+              let target = MDBListHistoryExportTarget(item: item) else { return false }
+        return watch.matches(item) && target.matches(watch)
+    }
+
+    package func removeWatches(_ records: [TrackerHistoryObservation], for item: MediaItem,
+                               validate: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        try validate()
+        guard canRemoveWatches(records, for: item), let grant = historyActivationID, let client,
+              let target = MDBListHistoryExportTarget(item: item) else { throw TrackerHistoryError.invalidSelection }
+        let check = validation(for: grant)
+        let baseline = historyBaseline
+        do {
+            try await MDBListClient.$validateScope.withValue({
+                try await check()
+                try await validate()
+            }) {
+                try await client.setWatched(false, target: target, at: nil, requireDeletion: true)
+            }
+        } catch {
+            await historyReader.invalidate(baseline)
+            throw error
+        }
+        await historyReader.invalidate(baseline)
+        try validate()
+    }
+
     public func historyEdit(item: MediaItem, watched: Bool, at date: Date) -> TrackerHistoryEdit? {
         guard let admission = TrackerActivationStore.$eventDate.withValue(date, operation: { historyActivationID }),
               MDBListHistoryExportTarget(item: item) != nil else { return nil }
@@ -121,8 +154,8 @@ extension MDBListService {
                 number: edit.item.episodeNumber, end: edit.item.episodeNumberEnd, ordering: edit.item.episodeOrdering
               ) else { throw TrackerPlaybackDeliveryError.connectionChanged }
         try await MDBListClient.$validateScope.withValue(validation(for: edit.admission)) {
-            // Do not issue a destructive unwatch against a more recent remote
-            // play. Missing or unreadable history is not permission to erase.
+            // Never erase a newer remote play. Missing or unreadable history does not
+            // authorize an unwatch.
             if !edit.watched {
                 let snapshot = try await historySnapshot(expectedConnectionID: edit.admission)
                 let matches = snapshot.observations.filter(target.matches)
@@ -167,12 +200,13 @@ struct MDBListWatchBody: Encodable, Sendable {
 }
 
 extension MDBListClient {
-    func setWatched(_ watched: Bool, target: MDBListHistoryExportTarget, at date: Date?) async throws {
+    func setWatched(_ watched: Bool, target: MDBListHistoryExportTarget, at date: Date?, requireDeletion: Bool = false) async throws {
         struct Result: Decodable, Sendable {
             struct Play: Decodable, Sendable { let type: String; let added: Bool }
             struct Failure: Decodable, Sendable {}
             let plays: [Play]?
             let deleted: [String: Int]?
+            let removed: [String: Int]?
             let skipped_no_date: [String: Int]?
             let errors: [Failure]?
             let not_found: [String: [Failure]]?
@@ -186,11 +220,14 @@ extension MDBListClient {
               result.not_found?.values.allSatisfy(\.isEmpty) != false else { throw AppError.invalidResponse }
         let bucket = target.mediaType + "s"
         if watched {
-            // added=false is positive confirmation of an already recorded play.
             guard (result.plays?.count == 1 && result.plays?.first?.type == target.mediaType)
                     || (date == nil && result.skipped_no_date?[bucket] == 1) else { throw AppError.invalidResponse }
         } else {
-            guard let count = result.deleted?[bucket], (0...1).contains(count) else { throw AppError.invalidResponse }
+            guard let deleted = result.removed ?? result.deleted,
+                  result.deleted == nil || result.deleted == deleted,
+                  let count = deleted[bucket], (0...1).contains(count),
+                  !requireDeletion || (count == 1 && deleted.allSatisfy({ $0.key == bucket || $0.value == 0 }))
+            else { throw AppError.invalidResponse }
         }
     }
 }

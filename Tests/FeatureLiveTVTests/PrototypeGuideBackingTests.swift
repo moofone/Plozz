@@ -31,14 +31,14 @@ final class PrototypeGuideBackingTests: XCTestCase {
 
     @MainActor
     func testTheListShowsAtMostNineWholeRows() {
-        XCTAssertEqual(PrototypeLayout.guideVisibleRows, 9)
+        XCTAssertEqual(LiveTVLayout.guideVisibleRows, 9)
         // Room for eleven rows of pitch 92 (gap 10): nine are kept.
-        let lead = min(PrototypeLayout.smallGap, 10)
-        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(
-            available: lead + 11 * 92 - 10, pitch: 92, gap: 10, maxRows: PrototypeLayout.guideVisibleRows)
+        let lead = min(LiveTVLayout.smallGap, 10)
+        let height = LiveTVGuideCollectionLayout.wholeRowsHeight(
+            available: lead + 11 * 92 - 10, pitch: 92, gap: 10, maxRows: LiveTVLayout.guideVisibleRows)
         XCTAssertEqual(height, lead + 9 * 92 - 10)
         // Fewer fit: fewer kept.
-        XCTAssertEqual(PrototypeGuideCollectionLayout.wholeRowsHeight(available: lead + 5 * 92 - 10, pitch: 92, gap: 10, maxRows: 9),
+        XCTAssertEqual(LiveTVGuideCollectionLayout.wholeRowsHeight(available: lead + 5 * 92 - 10, pitch: 92, gap: 10, maxRows: 9),
                        lead + 5 * 92 - 10)
     }
 }

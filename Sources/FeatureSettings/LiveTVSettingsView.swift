@@ -5,12 +5,13 @@ import Observation
 import SchedulesDirectService
 import SwiftUI
 
-/// Profile-scoped channel browsing preferences for Live TV.
 public struct LiveTVSettingsView: View {
     private let store: any LiveTVViewSettingsStoring
     private let sourceManagement: ((AnyView) -> AnyView)?
     private let searchPage: SettingsSearchPage
     private let schedulesDirectNamespace: String?
+    private let xtreamSources: () -> [LiveTVXtreamSource]
+    private let profileID: String?
     @State private var settings: LiveTVViewSettings
     @State private var hiddenChannelsModel: LiveTVHiddenChannelsSettingsModel
 
@@ -18,8 +19,11 @@ public struct LiveTVSettingsView: View {
         store: any LiveTVViewSettingsStoring = LiveTVViewSettingsStore(),
         preferencesStore: any LiveTVPreferencesStoring = LiveTVPreferencesStore(),
         sourceManagement: ((AnyView) -> AnyView)? = nil, searchPage: SettingsSearchPage = .liveTV,
-        schedulesDirectNamespace: String? = nil
+        schedulesDirectNamespace: String? = nil,
+        profileID: String? = nil, xtreamSources: @escaping () -> [LiveTVXtreamSource] = { [] }
     ) {
+        self.profileID = profileID
+        self.xtreamSources = xtreamSources
         self.schedulesDirectNamespace = schedulesDirectNamespace
         self.store = store
         self.sourceManagement = sourceManagement
@@ -53,7 +57,8 @@ public struct LiveTVSettingsView: View {
         GroupedSettingsPage(title: "Live TV") {
             let preferences = AnyView(LiveTVBrowsingSettingsSections(
                 settings: $settings, hiddenChannels: hiddenChannelsModel,
-                schedulesDirectNamespace: schedulesDirectNamespace
+                schedulesDirectNamespace: schedulesDirectNamespace,
+                profileID: profileID, xtreamSources: xtreamSources
             ))
             if let sourceManagement {
                 sourceManagement(preferences)
@@ -61,7 +66,6 @@ public struct LiveTVSettingsView: View {
                 preferences
             }
         }
-        // Set Up My Channels (in the sources pane) lists hidden channels too.
         .environment(\.liveTVHiddenChannelsRow, AnyView(LiveTVHiddenChannelsLink(hiddenChannels: hiddenChannelsModel)))
         }
     }
@@ -71,6 +75,8 @@ private struct LiveTVBrowsingSettingsSections: View {
     @Binding var settings: LiveTVViewSettings
     let hiddenChannels: LiveTVHiddenChannelsSettingsModel
     let schedulesDirectNamespace: String?
+    let profileID: String?
+    let xtreamSources: () -> [LiveTVXtreamSource]
 
     @Environment(\.liveTVGuideSourcesRow) private var guideSourcesRow
 
@@ -79,7 +85,6 @@ private struct LiveTVBrowsingSettingsSections: View {
         return AnyView(SchedulesDirectSettingsView(service: .standard(namespace: schedulesDirectNamespace)))
     }
 
-    /// Apple TV lists Schedules Direct under Guide sources > Add a guide whenever that row exists.
     private var showsSchedulesDirectInGuideSources: Bool {
         #if os(tvOS)
         guideSourcesRow != nil
@@ -90,8 +95,6 @@ private struct LiveTVBrowsingSettingsSections: View {
 
     var body: some View {
         #if os(tvOS)
-        // Apple TV: My Channels (from the sources pane) comes first; then what the guide offers and how it is made. What
-        // the glass guide never uses (its opening view, previews, Recently watched) is not shown.
         SettingsSectionGroup("Smart Guides") {
             channelFilterStyle
         }
@@ -103,10 +106,19 @@ private struct LiveTVBrowsingSettingsSections: View {
             guideDensity
             LiveTVGuideRefreshRows(settings: $settings)
             if let guideSourcesRow {
-                // Schedules Direct is a guide type there, beside XMLTV, not a section of its own.
                 guideSourcesRow.environment(\.liveTVSchedulesDirectPage, schedulesDirectPage)
             }
         }
+        .sectionDescription(Text("Duplicate channels are only combined when you have more than one TV provider."))
+        SettingsSectionGroup("Guide wallpaper") {
+            guideWallpaper
+        }
+        .sectionDescription(Text("Shown behind the guide only when nothing is playing. Rotate shows a new one each time you open the guide."))
+        streamFormats
+        SettingsDetailGroup(title: "Live previews", illustrated: true) {
+            LiveTVPreviewStylePicker(selection: settings.previewStyle) { settings.choosePreviewStyle($0) }
+        }
+        .settingsSearchAnchor("live-auto-preview")
         #else
         SettingsSectionGroup("Guide & browsing") {
             SettingsMenuRow(
@@ -169,6 +181,26 @@ private struct LiveTVBrowsingSettingsSections: View {
 }
 
 private extension LiveTVBrowsingSettingsSections {
+    #if os(tvOS)
+    @ViewBuilder var streamFormats: some View {
+        let sources = xtreamSources()
+        if let profileID, !sources.isEmpty {
+            SettingsSectionGroup("Playback") {
+                ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                    if sources.count > 1 { Text(verbatim: source.name).settingsRowSecondary() }
+                    XtreamLiveFormatRow(
+                        sourceID: source.id,
+                        preference: .init(accountID: source.id, profileID: profileID),
+                        isAvailable: { xtreamSources().contains { $0.id == source.id } },
+                        isSearchAnchor: index == 0
+                    )
+                    .id(source.id)
+                }
+            }
+        }
+    }
+    #endif
+
     var channelOrder: some View {
         SettingsMenuRow(
             title: "Channel order",
@@ -191,6 +223,30 @@ private extension LiveTVBrowsingSettingsSections {
     }
     #endif
 
+    #if os(tvOS)
+    var guideWallpaper: some View {
+        SettingsMenuRow(title: "Wallpaper when nothing is playing", value: Text(Self.label(settings.guideWallpaper))) {
+            Picker("Wallpaper when nothing is playing", selection: $settings.guideWallpaper) {
+                ForEach(LiveTVGuideWallpaperChoice.allCases, id: \.self) { Text(Self.label($0)).tag($0) }
+            }
+        }
+        .accessibilityIdentifier("live-tv-guide-wallpaper")
+        .settingsSearchAnchor("guide-wallpaper")
+    }
+
+    static func label(_ choice: LiveTVGuideWallpaperChoice) -> LocalizedStringResource {
+        switch choice {
+        case .rotate: "Rotate"
+        case .always(.aurora): "Aurora"
+        case .always(.tide): "Tide"
+        case .always(.lagoon): "Lagoon"
+        case .always(.twilight): "Twilight"
+        case .always(.horizon): "Horizon"
+        case .always(.mist): "Mist"
+        }
+    }
+    #endif
+
     var channelFilterStyle: some View {
         SettingsMenuRow(
             title: "Filter channels by",
@@ -206,7 +262,6 @@ private extension LiveTVBrowsingSettingsSections {
         .settingsSearchAnchor("channel-filter-style")
     }
 
-    /// The programme guide or the channel list. A lineup with no guide data shows the channel list either way.
     var guideDisplay: some View {
         SettingsMenuRow(
             title: "Show channels as",
@@ -221,7 +276,6 @@ private extension LiveTVBrowsingSettingsSections {
         .settingsSearchAnchor("guide-display")
     }
 
-    /// The glass guide's programme cells: Dense titles are smaller and take up to two lines.
     var guideDensity: some View {
         SettingsMenuRow(
             title: "Guide density",
@@ -237,7 +291,6 @@ private extension LiveTVBrowsingSettingsSections {
     }
 }
 
-/// Refresh while open. Refreshing the guides now is Tools > Refresh sources, which also refreshes every saved guide.
 private struct LiveTVGuideRefreshRows: View {
     @Binding var settings: LiveTVViewSettings
 
@@ -331,7 +384,6 @@ struct LiveTVChannelNameSettings: View {
 }
 #endif
 
-/// Hidden Channels: opens the channels hidden one by one, to show them again.
 private struct LiveTVHiddenChannelsLink: View {
     let hiddenChannels: LiveTVHiddenChannelsSettingsModel
 

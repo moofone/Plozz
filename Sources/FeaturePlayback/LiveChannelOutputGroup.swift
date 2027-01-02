@@ -1,7 +1,11 @@
 #if canImport(AVFoundation)
+import CoreModels
 import Foundation
 
-/// Coordinates process-wide output policy without transferring or rebuilding players.
+public enum LiveChannelOutputUnregister {
+    @TaskLocal public static var isUnregistering = false
+}
+
 @MainActor
 public final class LiveChannelOutputGroup {
     private var engines: [UUID: any LiveChannelEngine] = [:]
@@ -9,8 +13,8 @@ public final class LiveChannelOutputGroup {
     private var displayOwnerID: UUID?
     private var displayRequests: Set<UUID> = []
     private var fastJoinDisallowed: Set<UUID> = []
+    private var bufferAdaptations: [UUID: LiveBufferAdaptationScope] = [:]
     private var displayModeResetTask: Task<Void, Never>?
-    /// Live TV's one display-mode request (tvOS). Engines here never match the display themselves.
     let displayMode: LiveTVDisplayModeController
 
     public init() { displayMode = LiveTVDisplayModeController() }
@@ -66,10 +70,22 @@ public final class LiveChannelOutputGroup {
         }
     }
 
-    /// Call before the departing engine stops. Only the last stop may reset shared output, and only the display owner
-    /// may lift its display-matching suppression: an engine that never matched the display (every Live TV engine on tvOS)
-    /// would otherwise switch the TV to the channel's format just before the stop switches it back to the menu format,
-    /// two HDMI re-syncs that black the screen on the way out of Live TV.
+    func setFastJoinAllowed(_ allowed: Bool, id: UUID, engine: any LiveChannelEngine) {
+        guard engines[id] === engine else { return }
+        if allowed { fastJoinDisallowed.remove(id) }
+        else { fastJoinDisallowed.insert(id) }
+        applyPolicies()
+    }
+
+    public func setBufferAdaptation(_ scope: LiveBufferAdaptationScope?, id: UUID) {
+        if let scope { bufferAdaptations[id] = scope }
+        else { bufferAdaptations.removeValue(forKey: id) }
+    }
+
+    public func adaptiveCushionSeconds(for id: UUID) -> TimeInterval? {
+        bufferAdaptations[id]?.targetSeconds()
+    }
+
     public func unregister(_ id: UUID, engine expectedEngine: (any LiveChannelEngine)? = nil) {
         guard let engine = engines[id],
               expectedEngine == nil || expectedEngine === engine else { return }
@@ -77,26 +93,27 @@ public final class LiveChannelOutputGroup {
         engines.removeValue(forKey: id)
         displayRequests.remove(id)
         fastJoinDisallowed.remove(id)
+        bufferAdaptations.removeValue(forKey: id)
         if audibleID == id { audibleID = nil }
         reconcileDisplayOwner()
-        engine.configureLiveOutput(.init(
-            isAudible: false,
-            sharesAudioSession: !engines.isEmpty,
-            suppressesDisplayMatching: !engines.isEmpty || !ownedDisplay,
-            allowsFastJoin: false
-        ))
+        LiveChannelOutputUnregister.$isUnregistering.withValue(true) {
+            engine.configureLiveOutput(.init(
+                isAudible: false,
+                sharesAudioSession: !engines.isEmpty,
+                suppressesDisplayMatching: !engines.isEmpty || !ownedDisplay,
+                allowsFastJoin: false
+            ))
+        }
         applyPolicies()
         if engines.isEmpty { scheduleDisplayModeReset() }
     }
 
-    /// The last Live TV player stopped: Live TV was left, so the TV goes back to the menu format. A player replaced within the
-    /// moment (a channel change re-registering) keeps the mode instead of blanking the TV twice.
     private func scheduleDisplayModeReset() {
         displayModeResetTask?.cancel()
-        displayModeResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let self, !Task.isCancelled, self.engines.isEmpty else { return }
-            self.displayMode.reset()
+        displayModeResetTask = Task { @MainActor [weak self, displayMode] in
+            try? await LiveTVTimer.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, self?.engines.isEmpty ?? true else { return }
+            displayMode.reset()
         }
     }
 
@@ -110,7 +127,6 @@ public final class LiveChannelOutputGroup {
     }
 
     private func selectAudio(_ id: UUID) {
-        // Mute the former owner synchronously before making another stream audible.
         audibleID = nil
         applyPolicies()
         audibleID = id

@@ -43,7 +43,6 @@ public enum HeroSettingsPage: String, CaseIterable {
     }
 }
 
-/// Shared controls keep TV and mobile terminology, grouping and Kids policy aligned.
 public struct HeroSettingsControls: View {
     private let libraries: [AggregatedLibrary]
     private let accounts: [ResolvedAccount]
@@ -165,7 +164,7 @@ struct HeroRatingControls: View {
                 Toggle("Show Common Sense age", isOn: $hero.settings.ratingPreferences.showsHeaderFamilyGuidance)
                     .accessibilityIdentifier("hero-common-sense-age")
                     .settingsSearchAnchor(isShowcase ? "showcase-age" : "hero-age")
-                RatingSourcesLink(settings: $hero.settings.ratingPreferences)
+                RatingSourcesLink(settings: $hero.ratingSources)
                     .settingsSearchAnchor(isShowcase ? "showcase-rating-count" : "hero-rating-count")
             }
         }
@@ -221,9 +220,13 @@ public struct TrailersAndMusicSettingsView: View {
                     .modifier(ViewCustomizationRowFocus(id: "trailer-sources"))
                     .settingsSearchAnchor(
                         "trailer-sources",
-                        fallbackFor: background.settings.trailerSources.allowsServerTrailers
-                            ? [] : ["hero-trailers", "hero-trailers-muted"]
+                        fallbackFor: (background.settings.trailerSources.allowsServerTrailers
+                            ? [] : ["hero-trailers", "hero-trailers-muted"])
+                            + (background.settings.showsTrailerVolume ? [] : ["trailer-volume"])
                     )
+                if background.settings.showsTrailerVolume {
+                    AmbientVolumeControl(trailers: background)
+                }
             } home: {
                 Toggle("Autoplay in Home hero", isOn: Binding(
                     get: { background.settings.homeTrailerPlaybackEnabled },
@@ -260,7 +263,7 @@ public struct TrailersAndMusicSettingsView: View {
                         .settingsSearchAnchor("detail-trailer-muted")
                 }
                 if background.settings.themeMusicEnabled {
-                    ThemeMusicVolumeControl(model: themeMusic)
+                    AmbientVolumeControl(themeMusic: themeMusic)
                 }
             }
         }
@@ -307,7 +310,7 @@ private struct TrailerAutoplayGroups<Sources: View, Home: View, Details: View>: 
             Text(title).settingsSectionHeader()
                 .padding(.horizontal, SettingsFormMetrics.headingInset)
             SettingsConnectedControlGroups {
-                sources()
+                SettingsControlRows(content: sources)
                 SettingsControlRows(content: home)
                 SettingsControlRows(content: details)
             }
@@ -322,7 +325,7 @@ private struct TrailerAutoplayGroups<Sources: View, Home: View, Details: View>: 
             SettingsSectionGroup(content: details)
                 .connectedCard(first: false, last: true)
         }
-        .settingsSearchGroup(["trailer-sources", "hero-trailers", "hero-trailers-muted",
+        .settingsSearchGroup(["trailer-sources", "trailer-volume", "hero-trailers", "hero-trailers-muted",
                               "detail-background", "detail-trailer-muted", "theme-music-volume"])
         #endif
     }

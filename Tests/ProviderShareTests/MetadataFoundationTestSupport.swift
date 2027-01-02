@@ -82,10 +82,6 @@ actor MetadataResolverSpy: ShareMetadataResolving {
     }
 }
 
-/// Records how many pipelines the coordinator builds (and the resolver identity used
-/// each time), while still returning a real ``ShareMetadataPipeline`` so lifecycle is
-/// exercised end-to-end. Replaces the old resolver-factory spy now that construction
-/// is bundled behind ``ShareMetadataPipelineFactory``.
 final class PipelineFactorySpy: ShareMetadataPipelineFactory, @unchecked Sendable {
     private let lock = NSLock()
     private let resolver: any ShareMetadataResolving
@@ -127,9 +123,6 @@ final class PipelineFactorySpy: ShareMetadataPipelineFactory, @unchecked Sendabl
     }
 }
 
-/// A minimal factory that builds a fresh resolver (via the supplied closure) per
-/// pipeline. Convenience for coordinator lifecycle tests that don't need to count
-/// construction.
 struct TestPipelineFactory: ShareMetadataPipelineFactory {
     let makeResolver: @Sendable () -> any ShareMetadataResolving
 
@@ -158,77 +151,6 @@ struct TestPipelineFactory: ShareMetadataPipelineFactory {
                 credentialRevision: credentialRevision
             )
         )
-    }
-}
-
-// MARK: - Fake external capabilities
-
-/// Fixed id resolver: proves the share resolvers consume injected ids rather than
-/// reaching `KeylessIDResolver()` internally.
-struct FakeShareExternalIDs: ShareExternalIDResolving {
-    let ids: [String: SourcedValue<String>]
-
-    init(_ ids: [String: SourcedValue<String>] = [:]) {
-        self.ids = ids
-    }
-
-    func sourcedExternalIDs(
-        title: String,
-        year: Int?,
-        isAnime: Bool,
-        isTV: Bool
-    ) async -> [String: SourcedValue<String>] {
-        ids
-    }
-}
-
-/// Artwork resolver backed by a closure keyed on ``ArtworkKind`` — proves the share
-/// resolvers consume injected artwork rather than `ArtworkRouter.shared`.
-struct FakeShareArtwork: ShareSourcedArtworkResolving {
-    let provider: @Sendable (ArtworkKind) -> SourcedValue<URL>?
-
-    init(provider: @escaping @Sendable (ArtworkKind) -> SourcedValue<URL>? = { _ in nil }) {
-        self.provider = provider
-    }
-
-    func sourcedArtworkURL(_ kind: ArtworkKind, for item: MediaItem) async -> SourcedValue<URL>? {
-        provider(kind)
-    }
-}
-
-/// Fixed overview resolver — proves injected overview instead of `OverviewRouter.shared`.
-struct FakeShareOverview: ShareSourcedOverviewResolving {
-    let overview: SourcedValue<String>?
-
-    init(_ overview: SourcedValue<String>? = nil) {
-        self.overview = overview
-    }
-
-    func sourcedOverview(for item: MediaItem) async -> SourcedValue<String>? {
-        overview
-    }
-}
-
-/// Fixed TVDB metadata resolver — proves the TVDB tier consumes an injected client
-/// instead of constructing `TVDBClient` itself.
-struct FakeTVDBMetadata: ShareTVDBMetadataResolving {
-    let metadata: TVDBMetadata?
-
-    init(_ metadata: TVDBMetadata? = nil) {
-        self.metadata = metadata
-    }
-
-    func resolve(byTVDBID id: String, isMovie: Bool) async -> TVDBMetadata? {
-        metadata
-    }
-
-    func resolve(
-        titles: [String],
-        year: Int?,
-        isMovie: Bool,
-        episodeHints: [SeriesEpisodeHint]
-    ) async -> TVDBMetadata? {
-        metadata
     }
 }
 
@@ -326,9 +248,6 @@ final class MetadataTestSession: MediaTransportSession, @unchecked Sendable {
     func shutdown() async {
         lock.withLock { shutdownCountStorage += 1 }
     }
-    /// Always healthy: this fake models a stateless session, so the registry
-    /// reuses it while idle. Health-driven eviction is covered by
-    /// `ResolverStaleSessionTests`.
     func isHealthy() async -> Bool { true }
 }
 

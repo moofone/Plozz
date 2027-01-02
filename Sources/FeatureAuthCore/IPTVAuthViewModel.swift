@@ -59,8 +59,7 @@ public final class IPTVAuthViewModel {
     private let onAuthenticated: (UserSession) throws -> Void
     private let signIn: SignIn
     private let reconnecting: UserSession?
-    /// Extra guides are managed in Settings; reconnecting keeps them as they were.
-    private var extraGuideURLs: [URL] = []
+    @ObservationIgnored private var extraGuideURLs: [URL] = []
     private let setupDiagnostics: IPTVSetupDiagnostics
     @ObservationIgnored private var diagnosticAttempt: IPTVSetupAttempt?
     @ObservationIgnored private var flow: Task<Void, Never>?
@@ -184,7 +183,6 @@ public final class IPTVAuthViewModel {
                         }
                         self.isConnecting = false
                         attempt?.advance(to: .persistence)
-                        // Account activation can spawn long-lived refresh/sync tasks.
                         try IPTVSetupDiagnostics.$current.withValue(nil) {
                             try self.onAuthenticated(session)
                         }

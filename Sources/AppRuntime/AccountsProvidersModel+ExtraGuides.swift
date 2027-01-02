@@ -4,7 +4,6 @@ import Foundation
 import ProviderIPTV
 
 extension AccountsProvidersModel {
-    /// The Settings model for extra guides: IPTV accounts only; saving rebuilds that account's provider.
     public func makeExtraGuidesModel(
         guideSaved: @escaping @MainActor (_ accountID: String) -> Void = { _ in }
     ) -> LiveTVExtraGuidesModel {
@@ -41,8 +40,6 @@ extension AccountsProvidersModel {
         reloadAccounts()
     }
 
-    /// DEBUG only: `-PlozzLiveTVExtraGuideURL <url>` adds that address as an extra guide of the IPTV account (the active
-    /// profile's when it has one) through the Settings model, then starts the normal guide refresh. The address is never logged.
     public func applyLaunchExtraGuide(
         model: LiveTVExtraGuidesModel, arguments: [String] = ProcessInfo.processInfo.arguments,
         guideSaved: @MainActor (_ accountID: String) -> Void

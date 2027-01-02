@@ -26,20 +26,24 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
                     id: "other", name: "Other server", accountID: "other", isEnabled: false
                 ))
                 try fixture.store.save(configuration)
+                fixture.state.serverChoices = [
+                    .init(id: "iptv", name: "IPTV", userName: "Viewer", kind: .iptv),
+                    .init(id: "other", name: "Other server", userName: "Viewer", kind: .plex)
+                ]
                 fixture.window.frame = CGRect(x: 0, y: 0, width: width, height: 1024)
                 fixture.provider.failure = .unauthorized
                 fixture.show(palette: palette)
                 try await waitUntil { fixture.runtime.catalog.imports.serverSources.first?.failure == .permissionDenied }
-                try await Task.sleep(for: .milliseconds(300))
+                try await waitForHostedLayout(fixture.window)
                 let capture = try recognizedLines(fixture.window, name: "sources-specific-error-\(Int(width))-\(name)")
                 let lines = capture.lines
                 let source = try XCTUnwrap(lines.first { $0.text == "IPTV" })
                 let error = try XCTUnwrap(lines.first { $0.text.lowercased().contains("permission") })
                 let firstErrorLine = try XCTUnwrap(lines.first { $0.text.contains("This server account") })
-                let status = try XCTUnwrap(lines.first { $0.text == "Refresh failed" })
+                let status = try XCTUnwrap(lines.first { $0.text.contains("Refresh failed") }, "\(lines.map(\.text))")
                 let retry = try XCTUnwrap(lines.first { $0.text == "Retry" })
                 let other = try XCTUnwrap(lines.first { $0.text == "Other server" })
-                let setup = try XCTUnwrap(lines.first { $0.text == "ADD A SOURCE" })
+                let setup = try XCTUnwrap(lines.first { $0.text == "ADD TV SOURCE" })
                 XCTAssertLessThan(error.frame.maxY, source.frame.minY)
                 XCTAssertGreaterThan(error.frame.minY, setup.frame.maxY)
                 XCTAssertFalse(try hasDivider(in: capture.image, between: status.frame, and: firstErrorLine.frame))
@@ -53,14 +57,16 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
     func testPageWideAccessErrorAppearsBeforeSources() async throws {
         let fixture = try Fixture(hasIPTV: true)
         defer { fixture.close() }
+        fixture.state.serverChoices = [.init(id: "iptv", name: "IPTV", userName: "Viewer", kind: .iptv)]
         fixture.state.authorized = false
         fixture.show()
         try await waitUntil { fixture.runtime.catalog.issue == .authorization }
         try await Task.sleep(for: .milliseconds(300))
         let lines = try recognizedLines(fixture.window, name: "sources-page-error").lines
         let error = try XCTUnwrap(lines.first { $0.text.lowercased().contains("profile access") })
-        let sources = try XCTUnwrap(lines.first { $0.text == "YOUR SOURCES" })
-        XCTAssertGreaterThan(error.frame.minY, sources.frame.maxY)
+        let locked = try XCTUnwrap(lines.first { $0.text == "Source unavailable" })
+        XCTAssertGreaterThan(error.frame.minY, locked.frame.maxY)
+        XCTAssertFalse(lines.contains { $0.text == "YOUR SOURCES" || $0.text == "IPTV" })
     }
 
     private func recognizedLines(
@@ -315,6 +321,7 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
         var authorized = true
         var phase: ScenePhase = .active
         var path: [Int] = []
+        var serverChoices: [LiveTVServerChoice] = []
         @ObservationIgnored var runtime: LiveTVSourcesRuntime?
     }
 
@@ -343,7 +350,7 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
 
         private func capture(_ runtime: LiveTVSourcesRuntime) -> some View {
             state.runtime = runtime
-            return LiveTVSourcesView(store: runtime.store, catalog: runtime.catalog)
+            return LiveTVSourcesView(store: runtime.store, catalog: runtime.catalog, serverChoices: state.serverChoices)
         }
     }
 
@@ -410,7 +417,7 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
                 cache: cache, loader: EmptyLoader(),
                 preferencesStore: LiveTVPreferencesStore(defaults: defaults, namespace: profileID),
                 scanCoordinator: LiveTVChannelScanCoordinator(
-                    store: LiveTVChannelHealthStore(defaults: defaults, namespace: profileID)
+                    store: LiveTVChannelHealthStore(directory: directory, defaults: defaults, namespace: profileID)
                 ),
                 context: {
                     state.authorized && !accounts.activeProfileAwaitsIdentity
@@ -521,7 +528,7 @@ final class LiveTVSourcesRuntimeHostedTests: XCTestCase {
         }
 
         func loadGuide(
-            from url: URL, channels: [LiveTVPrototypeChannel], now: Date
+            from url: URL, channels: [LiveTVChannel], now: Date
         ) async throws -> LiveTVGuideImport {
             XCTFail("Presentation recovery must not refetch guides.")
             throw LiveTVSourceImportError.downloadFailed

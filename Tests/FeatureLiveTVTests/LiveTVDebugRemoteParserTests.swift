@@ -9,7 +9,7 @@ final class LiveTVDebugRemoteParserTests: XCTestCase {
 
     func testParsesEveryArgumentFreeCommand() {
         let expected: [(String, LiveTVDebugRemoteCommand)] = [
-            ("open", .open), ("guide", .guide), ("quickmenu", .quickMenu), ("context", .context),
+            ("open", .open), ("guide", .guide), ("quickmenu", .quickMenu),
             ("panel", .panel), ("back", .back), ("wake", .wake), ("stop", .stop)
         ]
         for (path, command) in expected {

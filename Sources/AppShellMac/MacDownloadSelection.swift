@@ -18,8 +18,6 @@ extension MacDownloads {
         let versionID = version?.id ?? item.selectedVersionID
         let exact = candidates.filter { $0.versionID == versionID }
         if !exact.isEmpty { return exact.count == 1 ? exact.first : nil }
-        // A qualified version ID can differ from the provider ID saved with an older copy.
-        // Never choose between multiple saved files by registry iteration order.
         if let mediaID = version?.playbackMediaSourceID ?? versionID {
             let matches = candidates.filter { $0.managedHTTPSource?.mediaSourceID == mediaID }
             return matches.count == 1 ? matches.first : nil
@@ -112,7 +110,6 @@ extension MacDownloads {
         do {
             probe = try await library.provider.playbackInfo(for: item.id, mediaSourceID: item.selectedVersionID, forceTranscode: true)
         } catch StreamingQualityError.unavailable, StreamingQualityError.unsupported {
-            // A server can offer the original file without a converted rendition.
             probe = nil
         }
         if let probe { await MacPlaybackRequest.video(probe).release(on: library.provider) }
@@ -197,14 +194,10 @@ struct MacDownloadAction: View {
 
     var body: some View {
         let existing = downloads.detailRecord(for: item, version: version)
-        Group {
+        let action = Group {
             if item.kind == .series {
-                let button = Button("Downloads", systemImage: "arrow.down.circle") { showingSeries = true }
-                if seriesModel != nil {
-                    button.buttonStyle(MacSeasonActionStyle()).accessibilityIdentifier("detail-season-download")
-                } else {
-                    button.modifier(MacHeroButton(.icon))
-                }
+                Button("Downloads", systemImage: "arrow.down.circle") { showingSeries = true }
+                    .accessibilityIdentifier("detail-season-download")
             } else if let existing {
                 Menu {
                     switch existing.status {
@@ -227,12 +220,12 @@ struct MacDownloadAction: View {
                     }
                 } label: {
                     Label("Download Options", systemImage: existing.status == .completed ? "checkmark.circle.fill" : "arrow.down.circle")
-                }.menuIndicator(.hidden).modifier(MacHeroButton(.menu))
+                }.menuIndicator(.hidden)
             } else {
                 Button("Download", systemImage: "arrow.down.circle", action: prepare)
-                    .modifier(MacHeroButton(.icon))
             }
         }
+        action.modifier(MacHeroButton(existing == nil ? .icon : .menu))
         .labelStyle(.iconOnly)
         .help(item.kind == .series ? "Downloads" : "Download").disabled(request != nil)
         .macDownloadPresentation($request, showsProgress: true)
@@ -264,7 +257,6 @@ final class MacDownloadRequest: Identifiable {
 }
 
 extension View {
-    // The card, not the transient menu, owns preparation and the resulting sheet.
     func macDownloadPresentation(_ request: Binding<MacDownloadRequest?>, showsProgress: Bool = false) -> some View {
         overlay {
             if let current = request.wrappedValue {
@@ -383,18 +375,9 @@ struct MacSeriesDownloadsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                if selected != nil {
-                    Button("Back", systemImage: "chevron.backward") { selected = nil }
-                        .labelStyle(.iconOnly).help("Back")
-                }
-                (selected?.macTitle ?? Text("Downloads"))
-                    .font(.title2.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
-                Spacer()
+            MacSheetHeader(title: selected?.macTitle ?? Text("Downloads"), back: selected == nil ? nil : { selected = nil }) {
                 if request != nil { ProgressView().controlSize(.small) }
-                Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            .controlSize(.large).buttonBorderShape(.capsule)
             if authorized {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -617,7 +600,7 @@ struct MacDownloadPicker: View {
                     }
                 }
             }
-            .controlSize(.large).buttonBorderShape(.capsule)
+            .macPageControl()
             if let focusedEpisode {
                 versions(focusedEpisode)
             } else {
@@ -667,7 +650,7 @@ struct MacDownloadPicker: View {
                         .disabled(selection.selectedIDs.isEmpty || session.switchingProfile)
                 }
             }
-            .controlSize(.large)
+            .macPageControl()
         }
         .padding(20)
         .frame(width: 540, height: isBulk || (selection.episodes.first?.options.count ?? 0) > 2 ? 500 : 372)
@@ -833,7 +816,8 @@ struct MacDownloadSheetArtwork: View {
         let artwork = MacEpisodeArtwork(item, candidates: candidates, spoilers: session.spoilers, portrait: !landscape)
         MacPreferredArtwork(item: item, area: .downloads, placements: [placement], local: artwork.candidates) { candidates in
             MacPosterArtwork(candidates: candidates, maxPixels: 320, blurred: artwork.blurred,
-                             symbol: .init(for: item), cornerRadius: 6, glyphSize: 18)
+                             symbol: .init(for: item), cornerRadius: 6, glyphSize: 18,
+                             missingFromLibrary: season?.showsMissingArtwork == true)
         }
         .frame(width: landscape ? 88 : 44, height: landscape ? 50 : 66)
         .clipShape(.rect(cornerRadius: 6))

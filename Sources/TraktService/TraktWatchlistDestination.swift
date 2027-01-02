@@ -142,8 +142,6 @@ public actor TraktWatchlistDestination:
         } catch AppError.unauthorized {
             throw WatchlistDestinationError.authenticationRequired
         } catch AppError.rateLimited(let retryAfter) {
-            // Answering a throttle with more requests is the one response
-            // guaranteed to make it worse; this parks the whole destination.
             throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
         } catch {
             throw WatchlistDestinationError.transient
@@ -201,20 +199,19 @@ public actor TraktWatchlistDestination:
     ) -> TraktWatchlistIDs {
         switch externalID.namespace {
         case .imdb:
-            guard externalID.value.hasPrefix("tt"),
-                  !externalID.value.dropFirst(2).isEmpty,
-                  externalID.value.dropFirst(2).allSatisfy(\.isNumber)
+            let lower = externalID.value.lowercased()
+            guard lower.hasPrefix("tt"),
+                  !lower.dropFirst(2).isEmpty,
+                  lower.dropFirst(2).allSatisfy(\.isNumber)
             else { return TraktWatchlistIDs() }
-            return TraktWatchlistIDs(imdb: externalID.value)
+            return TraktWatchlistIDs(imdb: lower)
         case .tmdb:
-            return TraktWatchlistIDs(tmdb: Int(externalID.value))
+            return TraktWatchlistIDs(tmdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .tvdb:
-            return TraktWatchlistIDs(tvdb: Int(externalID.value))
+            return TraktWatchlistIDs(tvdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .trakt:
-            return TraktWatchlistIDs(trakt: Int(externalID.value))
+            return TraktWatchlistIDs(trakt: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .plex, .aniList, .myAnimeList, .aniDB, .wetrakr:
-            // Identities Trakt does not index. Never reached in practice, since
-            // `capabilities.globalIdentityNamespaces` excludes them.
             return TraktWatchlistIDs()
         }
     }
@@ -237,5 +234,35 @@ public actor TraktWatchlistDestination:
                 value: String(parts[2])
               ) else { return nil }
         return (kind, externalID)
+    }
+}
+
+extension TraktWatchlistDestination: DroppedShowDestination {
+    public func fetchDroppedShows() async throws -> [DroppedShowEntry] {
+        try await operationGate.run { [self] in
+            try await client.droppedShows(accessToken: validAccessToken()).map {
+                DroppedShowEntry(
+                    externalIDs: Self.externalIDs($0.title.ids), title: $0.title.title, year: $0.title.year,
+                    droppedAt: $0.droppedAt
+                )
+            }
+        }
+    }
+
+    public func applyDropped(
+        _ dropped: Bool, to binding: WatchlistDestinationBinding, expectedReconciliationScope: String
+    ) async throws {
+        try await operationGate.run { [self] in
+            guard binding.destinationID == id, let parsed = Self.parse(binding.opaqueValue),
+                  parsed.kind == .series else { throw WatchlistDestinationError.permanent }
+            guard reconciliationScope == expectedReconciliationScope else {
+                throw WatchlistDestinationError.authenticationRequired
+            }
+            let token = try await validAccessToken()
+            guard reconciliationScope == expectedReconciliationScope else {
+                throw WatchlistDestinationError.authenticationRequired
+            }
+            try await client.setDropped(dropped, ids: Self.ids(parsed.externalID), accessToken: token)
+        }
     }
 }

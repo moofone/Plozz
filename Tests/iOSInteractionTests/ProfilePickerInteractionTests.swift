@@ -54,6 +54,24 @@ final class ProfilePickerInteractionTests: XCTestCase {
         XCTAssertFalse(app.navigationBars.buttons["BackButton"].exists)
     }
 
+    func testReselectingCurrentSymbolDismissesBrowseAll() {
+        launch()
+        app.buttons["profile-picker-options"].tap()
+        app.buttons["profile-picker-edit"].tap()
+        app.buttons["Alex"].tap()
+        app.buttons["profile.appearance"].tap()
+        let browse = app.buttons["Browse all symbols"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 3))
+        browse.tap()
+        let sheet = app.navigationBars["Symbols"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        let current = app.buttons["Person"].firstMatch
+        XCTAssertTrue(current.isSelected)
+        current.tap()
+        XCTAssertTrue(sheet.wait(for: \.exists, toEqual: false, timeout: 3))
+        XCTAssertTrue(browse.wait(for: \.isHittable, toEqual: true, timeout: 3))
+    }
+
     func testAdultAndKidsCreationRemainSeparateEntryPoints() {
         for title in ["Add Profile", "Add Kids Profile"] {
             launch()
@@ -169,7 +187,6 @@ final class ProfilePickerInteractionTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         let image = try XCTUnwrap(screenshot.image.cgImage)
-        // The side gutter near the heading contains only the live page background.
         let crop = try XCTUnwrap(image.cropping(to: CGRect(
             x: CGFloat(image.width) * 0.02, y: CGFloat(image.height) * 0.2, width: 8, height: 8
         )))
@@ -268,8 +285,6 @@ final class ProfilePickerInteractionTests: XCTestCase {
         let alex = app.buttons["Alex"]
         XCTAssertTrue(alex.waitForExistence(timeout: 10))
         alex.tap()
-        // The outgoing viewer has no Plex Home mapping. Decline its watchlist
-        // before opening Settings; the target viewer still needs fresh PIN proof.
         let decline = app.buttons["Don't use this server's watchlist"]
         XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 12))
         decline.tap()

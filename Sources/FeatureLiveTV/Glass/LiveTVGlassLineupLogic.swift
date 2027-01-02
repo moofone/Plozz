@@ -3,8 +3,6 @@ import CoreGraphics
 import FeatureLiveTVCore
 import Foundation
 
-/// The My Channels set-up page's geometry (the mockup's `lineupLayout`, 1080p units): the tag picker's sheet with a subtitle line, so the
-/// search row sits 48 lower.
 enum LiveTVGlassLineupMetrics {
     typealias Base = LiveTVGlassTagSheetMetrics
     static let subtitleSize: CGFloat = 25
@@ -13,17 +11,13 @@ enum LiveTVGlassLineupMetrics {
     static let keepRowHeight: CGFloat = 60
     static let keepRowHeightWithNote: CGFloat = 76
     static let keepRowRadius: CGFloat = 22
-    /// Between two countries (mockup `tgx`): wider than the tag sheet's, so a count never reads as the next word's.
     static let wordGap: CGFloat = 22
-    /// Between lines of countries (`tgy`).
     static let lineGap: CGFloat = 2
 
-    /// The search row's top: padding, the title row, 14, the subtitle line (34) and 22.
     static var fixedRowTop: CGFloat { Base.padding + Base.titleHeight + 14 + 34 + 22 }
     static var fixedHeight: CGFloat { fixedRowTop + Base.chipHeight + 18 }
 }
 
-/// What the page says, in one place so the copy can be reviewed and tested.
 enum LiveTVGlassLineupText {
     static var title: LocalizedStringResource { "My Channels" }
     static var subtitle: LocalizedStringResource { "Only these channels are loaded, given guides and searched." }
@@ -31,6 +25,9 @@ enum LiveTVGlassLineupText {
     static var apply: LocalizedStringResource { "Apply" }
     static var withoutCountryNote: LocalizedStringResource { "Kept unless you remove them — the 4K groups are here." }
     static var adultNote: LocalizedStringResource { "Off unless turned on with the Parental PIN. Never on Kids profiles." }
+    static var adultNeedsPINNote: LocalizedStringResource {
+        "To turn this on, first set a Parental PIN in Settings, under Manage Plozz."
+    }
     static var alwaysKeep: LocalizedStringResource { "Always Keep" }
 
     static func countResource(kept: Int, total: Int, locale: Locale) -> LocalizedStringResource {

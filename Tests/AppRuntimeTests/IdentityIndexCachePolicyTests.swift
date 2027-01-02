@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import AppRuntime
 
-/// Owner policy: final identity data is fetched once and cached forever. These tests drive the
+/// Final identity data is fetched once and cached forever. These tests drive the
 /// index model against a provider that mimics the IPTV catalogue: listing fingerprint, details
 /// fetched once, no per-item request for an identified item.
 @MainActor
@@ -26,6 +26,53 @@ final class IdentityIndexCachePolicyTests: XCTestCase {
         XCTAssertEqual(warm.details, cold.details, "Zero detail requests on relaunch.")
         XCTAssertEqual(warm.pages, cold.pages, "Zero index rebuild: no catalogue page was read.")
         XCTAssertEqual(second.identitySnapshot.indexedAccountIDs.count, 1, "The persisted index serves at launch.")
+    }
+
+    func testAMediaServerIsScannedAgainOnceItsIndexIsTenMinutesOldAndIPTVIsNot() async throws {
+        for (kind, rescans) in [(ProviderKind.jellyfin, true), (.plex, true), (.iptv, false)] {
+            // Without a fingerprint, so only age can ask for the second scan.
+            let provider = CachingCatalogProvider(itemCount: 4, kind: kind, fingerprints: false)
+            let clock = TestClock()
+            let model = makeModel(provider, store: InMemoryIdentityIndexStore(), now: { clock.now })
+            model.warmIdentityIndex()
+            await model.waitForIdentityWarm()
+            let first = await provider.counts.pages
+            XCTAssertGreaterThan(first, 0)
+
+            clock.advance(by: 540)
+            model.warmIdentityIndex()
+            await model.waitForIdentityWarm()
+            let fresh = await provider.counts.pages
+            XCTAssertEqual(fresh, first, "\(kind): nine minutes old is still fresh")
+
+            clock.advance(by: 120)
+            model.warmIdentityIndex()
+            await model.waitForIdentityWarm()
+            let later = await provider.counts.pages
+            XCTAssertEqual(later > first, rescans, "\(kind)")
+        }
+    }
+
+    func testAMediaServerIsIndexedWhileAnIPTVListingIsStillImporting() async throws {
+        let iptv = CachingCatalogProvider(itemCount: 1)
+        let jellyfin = CachingCatalogProvider(itemCount: 4, kind: .jellyfin, fingerprints: false)
+        await iptv.holdFingerprint()
+        let accounts = [("iptv", iptv), ("jellyfin", jellyfin)].map { id, provider in
+            ResolvedAccount(account: Account(id: id, from: provider.session), provider: provider)
+        }
+        let model = IdentityIndexModel(
+            activeAccounts: { accounts }, namespace: { "cache-policy" }, onPublish: {},
+            persistenceStore: InMemoryIdentityIndexStore()
+        )
+        model.warmIdentityIndex()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !model.identitySnapshot.indexedAccountIDs.contains("jellyfin"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(model.identitySnapshot.indexedAccountIDs, ["jellyfin"])
+        await iptv.releaseFingerprint()
+        await model.waitForIdentityWarm()
+        XCTAssertEqual(model.identitySnapshot.indexedAccountIDs, ["iptv", "jellyfin"])
     }
 
     func testOneNewListingEntryCostsExactlyOneDetailRequest() async throws {
@@ -100,18 +147,28 @@ final class IdentityIndexCachePolicyTests: XCTestCase {
         XCTAssertEqual(rebuilt.details - cold.details, 40, "A manual rebuild fetches details again.")
     }
 
-    private func makeModel(_ provider: CachingCatalogProvider, store: InMemoryIdentityIndexStore) -> IdentityIndexModel {
+    private func makeModel(
+        _ provider: CachingCatalogProvider, store: InMemoryIdentityIndexStore, now: @escaping @Sendable () -> Date = { Date() }
+    ) -> IdentityIndexModel {
         let account = ResolvedAccount(account: Account(id: "iptv", from: provider.session), provider: provider)
         return IdentityIndexModel(
             activeAccounts: { [account] }, namespace: { "cache-policy" }, onPublish: {},
-            persistenceStore: store
+            persistenceStore: store, now: now
         )
     }
 }
 
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date { lock.withLock { date } }
+    func advance(by seconds: TimeInterval) { lock.withLock { date += seconds } }
+}
+
 private actor CachingCatalogProvider: MediaProvider {
     nonisolated let session: UserSession
-    nonisolated let kind: ProviderKind = .iptv
+    nonisolated let kind: ProviderKind
+    private let fingerprints: Bool
     nonisolated let connectionLocality: SourceLocality = .remote
     nonisolated var catalogIdentityRequiresEnrichment: Bool { true }
     private var listing: [Int]
@@ -123,12 +180,16 @@ private actor CachingCatalogProvider: MediaProvider {
     private var pages = 0
     private var details = 0
     private var resets = 0
+    private var fingerprintHeld = false
+    private var fingerprintWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(itemCount: Int, listingCarriesIdentity: Bool = false) {
+    init(itemCount: Int, listingCarriesIdentity: Bool = false, kind: ProviderKind = .iptv, fingerprints: Bool = true) {
+        self.kind = kind
+        self.fingerprints = fingerprints
         listing = Array(0..<itemCount)
         self.listingCarriesIdentity = listingCarriesIdentity
         session = UserSession(
-            server: .init(id: "iptv", name: "IPTV", baseURL: URL(string: "https://example.invalid")!, provider: .iptv),
+            server: .init(id: "iptv", name: "IPTV", baseURL: URL(string: "https://example.invalid")!, provider: kind),
             userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture"
         )
     }
@@ -138,7 +199,18 @@ private actor CachingCatalogProvider: MediaProvider {
     func setLiveStreamActive(_ value: Bool) { liveActive = value }
     func addListingEntry() { listing.append((listing.max() ?? -1) + 1); listingRevision += 1 }
 
-    func catalogListingFingerprint() async -> String? { "\(listing.count):\(listingRevision)" }
+    func holdFingerprint() { fingerprintHeld = true }
+    func releaseFingerprint() {
+        fingerprintHeld = false
+        let waiters = fingerprintWaiters
+        fingerprintWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func catalogListingFingerprint() async -> String? {
+        if fingerprintHeld { await withCheckedContinuation { fingerprintWaiters.append($0) } }
+        return fingerprints ? "\(listing.count):\(listingRevision)" : nil
+    }
     func resetCatalogIdentityDetails() async { fetched = []; resets += 1 }
     var hasActiveLiveStream: Bool { get async { liveActive } }
 

@@ -3,15 +3,10 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// "Edit Smart Guides": New Smart Guide, then the saved filters with their counts. Select opens the tag picker for
-/// that filter; hold Select opens Edit / Move Up / Move Down / Delete beside the row, and Delete asks first. Laid out in 1080p
-/// units; the host draws it scaled by the layout's `uiScale`.
 struct LiveTVGlassFavouriteFiltersPage: View {
-    let model: LiveTVPrototypeModel
-    /// The page's top and the canvas height, in units: the page may grow to 30 above the canvas bottom, and its hold menu stays on the canvas.
+    let model: LiveTVModel
     let top: CGFloat
     let canvasHeight: CGFloat
-    /// The filter just worked on; focus returns to it.
     var preferredFocusID: String?
     let onNew: () -> Void
     let onEdit: (String) -> Void
@@ -50,7 +45,6 @@ struct LiveTVGlassFavouriteFiltersPage: View {
                 },
                 onBack: onBack
             )
-            // The page keeps its place while the menu is up; only the menu takes focus.
             .disabled(hold != nil)
             if let hold, let index = rows.firstIndex(where: { $0.id == hold.filterID }) {
                 holdMenu(hold, index: index, rows: rows, items: items, metrics: metrics)
@@ -60,7 +54,6 @@ struct LiveTVGlassFavouriteFiltersPage: View {
             width: metrics.width + LiveTVGlassFavouriteFiltersPlan.holdMenuGap + LiveTVGlassFilterHoldMenu.metrics.width,
             alignment: .topLeading)
         .onChange(of: rows.map(\.id)) { _, ids in
-            // The held filter went away (deleted here or elsewhere).
             if let hold, !ids.contains(hold.filterID) { self.hold = nil }
         }
     }
@@ -86,7 +79,6 @@ struct LiveTVGlassFavouriteFiltersPage: View {
             y: LiveTVGlassFilterHoldMenu.top(rowTop: top + rowTop, content: content, canvasHeight: canvasHeight) - top)
     }
 
-    /// The held row's top inside the page, as the list draws it (padding, the rows above and the scroll that keeps the row visible).
     private func rowTop(of id: String, items: [LiveTVGlassListItem], metrics: LiveTVGlassListMetrics) -> CGFloat {
         var top = metrics.padding
         for item in items {

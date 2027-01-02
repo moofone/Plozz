@@ -33,23 +33,26 @@ enum PlozziOSMediaLayout {
             viewport: viewport, metrics: metrics, sizeClass: sizeClass, cardStyle: cardStyle,
             preferred: metrics.density.iOSHomeLibraryWidth(
                 horizontalSizeClass: sizeClass, isRunningOnMac: metrics.usesDesktopSizing
-            ), isPoster: isPoster
+            ), isPoster: isPoster, peekWidth: metrics.homeRailPeekWidth
         )
     }
 
     private static func framedTileArtworkWidth(
         viewport: CGFloat, metrics: PlozzMetrics, sizeClass: UserInterfaceSizeClass?, cardStyle: CardStyle,
-        preferred: CGFloat, isPoster: Bool = false
+        preferred: CGFloat, isPoster: Bool = false, peekWidth: CGFloat? = nil
     ) -> CGFloat {
         let frame = cardStyle == .framed ? metrics.cardInset : 0
         let inset = PlozziOSMediaRailLayout.pageInset(for: sizeClass, usesDesktopSizing: metrics.usesDesktopSizing)
             + (metrics.usesDesktopSizing ? 0 : frame)
         let target = isPoster ? metrics.posterWidth : max(preferred, 14 * metrics.cardTitleFontSize)
         let gap = PlozziOSMediaRailLayout.visibleGap(metrics: metrics) + 2 * frame
-        // Desktop tiles retain the same maximum as other landscape cards.
         return metrics.usesDesktopSizing
-            ? DesktopMediaRailLayout.width(in: viewport, maximum: target, leadingInset: inset, spacing: gap)
-            : PlozziOSMediaRailLayout.tileWidth(viewport: viewport, leadingInset: inset, preferred: target, spacing: gap)
+            ? DesktopMediaRailLayout.width(
+                in: viewport, maximum: target, leadingInset: inset, spacing: gap, peekWidth: peekWidth
+            )
+            : PlozziOSMediaRailLayout.tileWidth(
+                viewport: viewport, leadingInset: inset, preferred: target, spacing: gap, peekWidth: peekWidth
+            )
     }
 }
 
@@ -79,23 +82,12 @@ struct PlozziOSPosterCard: View {
     let item: MediaItem?
     var style: PosterCardView.Style = .poster
     var artworkPolicy: CardArtworkPolicy = .standard
-    /// Identify the card by its show — artwork plus logo — instead of by the
-    /// item's own thumbnail. Continue Watching opts in.
     var showsSeriesArtwork: Bool = false
-    /// Spoiler protection for the card's artwork and text. Defaulted so the many
-    /// callers that show already-watched or non-episode content stay unchanged;
-    /// surfaces that can show unwatched episodes pass the profile's real settings.
     var spoilerSettings: SpoilerSettings = .default
-    /// Keeps grid rows aligned when neighboring cards have no metadata subtitle.
     var reservesSubtitleSpace: Bool = false
-    /// Draws the resume chip (play glyph + progress + time remaining) over the
-    /// artwork, with an optional download badge — the same treatment tvOS uses.
     var showsResumeChip: Bool = false
     var downloadState: MediaDownloadBadgeState?
-    /// Visible "…" menu. Touch cards need it: press-and-hold is undiscoverable.
     var showsActionsMenu: Bool = false
-    /// Caller-owned context cue drawn on the artwork (e.g. "Continues" on a
-    /// Related entry that continues the story you're looking at).
     var statusCue: LocalizedStringResource?
     var isPendingRemoval: Bool = false
     var captionHorizontalInset: CGFloat?

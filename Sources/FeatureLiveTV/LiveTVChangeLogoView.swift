@@ -5,12 +5,9 @@ import FeatureLiveTVCore
 import MetadataKit
 import SwiftUI
 
-/// Lets the viewer pick a different logo for one channel: a TMDB network found by
-/// name, an image URL, or a return to the automatic choice. The current logo is drawn
-/// above through the same logo view the guide uses, so it is never stretched.
 struct LiveTVChangeLogoView: View {
-    @Bindable var model: LiveTVPrototypeModel
-    let channel: LiveTVPrototypeChannel
+    @Bindable var model: LiveTVModel
+    let channel: LiveTVChannel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [LiveTVLogoNetworkResult] = []
@@ -45,13 +42,11 @@ struct LiveTVChangeLogoView: View {
         .accessibilityIdentifier("live-tv-change-logo")
     }
 
-    // MARK: Sections
-
     private var previewSection: some View {
         SettingsSectionGroup {
-            PrototypeStationMark(
+            LiveTVStationMark(
                 channel: channel, plateSize: CGSize(width: 252, height: 82),
-                cornerRadius: PrototypeLayout.rowRadius, usesBareLogo: true
+                cornerRadius: LiveTVLayout.rowRadius, usesBareLogo: true
             )
             .environment(model)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -106,8 +101,6 @@ struct LiveTVChangeLogoView: View {
         }
     }
 
-    // MARK: Actions
-
     private func search() async {
         issue = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -117,8 +110,7 @@ struct LiveTVChangeLogoView: View {
             return
         }
         isSearching = true
-        // Typing pauses before a search runs, so every keystroke is not one.
-        try? await Task.sleep(for: .milliseconds(350))
+        try? await LiveTVTimer.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
         let found = await model.searchLogoNetworks(trimmed)
         guard !Task.isCancelled else { return }
@@ -145,9 +137,8 @@ struct LiveTVChangeLogoView: View {
     }
 }
 
-/// One search result: the network's logo, name and country.
 private struct LiveTVLogoNetworkRow: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let result: LiveTVLogoNetworkResult
     @State private var logo: TMDbNetworkLogo?
 

@@ -5,6 +5,9 @@ final class ArtworkSettingsTests: XCTestCase {
     func testExistingSharedOverridesMigrateOnceIntoIndependentScopes() throws {
         let legacy = Data(#"{"preference":"recommended","overrides":{"home":"online","browse":"library"}}"#.utf8)
         var settings = try JSONDecoder().decode(ArtworkSettings.self, from: legacy)
+        XCTAssertFalse(settings.usesPlainTextTitles)
+        XCTAssertTrue(settings.generatesVideoPreviews)
+        settings.generatesVideoPreviews = false
         for area in [ArtworkArea.home, .homeRows, .recommended, .recommendedHero] {
             XCTAssertEqual(settings.preference(in: area), .online)
         }
@@ -47,6 +50,7 @@ final class ArtworkSettingsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         let source = ArtworkSettingsStore(defaults: defaults)
         var settings = ArtworkSettings.default
+        settings.usesPlainTextTitles = true
         settings.toggleCustomization(in: .browse)
         settings.toggleCustomization(in: .browse)
         source.save(settings)
@@ -57,7 +61,8 @@ final class ArtworkSettingsTests: XCTestCase {
         XCTAssertEqual(other.load(), settings)
         settings.applyPreset(.recommended)
         other.save(settings)
-        XCTAssertEqual(other.load(), .default)
+        XCTAssertEqual(other.load(), ArtworkSettings(usesPlainTextTitles: true))
+        XCTAssertEqual(ArtworkSettingsStore(defaults: defaults, namespace: "guest").load(), .default)
         XCTAssertEqual(other.load().selectedPreset, .recommended)
         XCTAssertNil(source.load().selectedPreset)
     }
@@ -241,6 +246,22 @@ final class ArtworkSettingsTests: XCTestCase {
         let single = MediaItem(id: "single", title: "Single", kind: .movie, heroBackdropURL: selected)
         XCTAssertEqual(recommended.artworkReferences(for: single, placement: .detailBackdrop, in: .details),
                        [.remote(selected)], "A single available image stays usable on both screens.")
+    }
+
+    func testCachedCardDoesNotDisplaceTheOnlyHighResolutionBackdrop() throws {
+        let hero = try XCTUnwrap(URL(string: "https://library.example.test/backdrop?maxWidth=3840"))
+        let small = try XCTUnwrap(URL(string: "https://library.example.test/backdrop?maxWidth=1280"))
+        let card = ArtworkReference.remote(try XCTUnwrap(URL(string: "https://library.example.test/thumb")))
+        let item = MediaItem(id: "movie", title: "Movie", kind: .movie, backdropURL: small, heroBackdropURL: hero,
+                             artworkSelections: [
+                                .init(placement: .landscapeCard, references: [card]),
+                                .init(placement: .detailBackdrop, references: [card, .remote(hero)])
+                             ])
+        for preference in ArtworkPreference.allCases {
+            let settings = ArtworkSettings(preference: preference)
+            XCTAssertEqual(settings.artworkReferences(for: item, placement: .detailBackdrop, in: .details),
+                           [.remote(hero), .remote(small), card])
+        }
     }
 
     func testProfileTransferAndSyncedResetDoNotRepeatLegacyMigration() throws {

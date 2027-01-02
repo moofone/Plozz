@@ -29,7 +29,7 @@ final class LiveTVLineupAuditTests: XCTestCase {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let audit = LiveTVLineupAudit(source: "iptv", file: url)
-        _ = LiveTVLineupFilter.apply(.standard, to: rows(), audit: audit)
+        _ = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows(), audit: audit)
         let all = try lines(url)
         let header = try XCTUnwrap(all.first)
         XCTAssertEqual(header["read"] as? String, "iptv")
@@ -57,7 +57,7 @@ final class LiveTVLineupAuditTests: XCTestCase {
     func testNeverWritesAUrlTokenOrStreamId() throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        _ = LiveTVLineupFilter.apply(.standard, to: rows(), audit: LiveTVLineupAudit(source: "iptv", file: url))
+        _ = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows(), audit: LiveTVLineupAudit(source: "iptv", file: url))
         let text = try String(contentsOf: url, encoding: .utf8).lowercased()
         for forbidden in ["http", "://", "secret", "token", "abc123", "stream-900", "host.example", "www."] {
             XCTAssertFalse(text.contains(forbidden), "the audit file must not hold \(forbidden)")
@@ -69,7 +69,7 @@ final class LiveTVLineupAuditTests: XCTestCase {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let many = (0..<2000).map { ServerLiveTVChannel(id: "i\($0)", name: "US: Channel number \($0)", groups: ["US| NEWS"]) }
-        _ = LiveTVLineupFilter.apply(.standard, to: many, audit: LiveTVLineupAudit(source: "iptv", file: url, byteCap: 20_000))
+        _ = LiveTVLineupFilter.apply(.canadaUSAndUK, to: many, audit: LiveTVLineupAudit(source: "iptv", file: url, byteCap: 20_000))
         let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int ?? 0
         XCTAssertLessThanOrEqual(size, 20_000)
         XCTAssertGreaterThan(size, 5_000)

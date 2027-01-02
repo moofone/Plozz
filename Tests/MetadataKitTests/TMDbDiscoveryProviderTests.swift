@@ -44,6 +44,65 @@ final class TMDbDiscoveryProviderTests: XCTestCase {
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "Authorization"))
     }
 
+    func testExactLookupDetailsAMovieAndASeriesInOneRequest() async throws {
+        for (kind, path, json) in [
+            (MediaItemKind.movie, "/3/movie/107", #"""
+            {"id":107,"title":"Snatch","release_date":"2000-09-01","overview":"A diamond.","poster_path":"/p.jpg",
+            "runtime":104,"vote_count":900,"vote_average":7.8,"genres":[{"id":35,"name":"Comedy"},{"id":80,"name":"Crime"}]}
+            """#),
+            (.series, "/3/tv/107", #"""
+            {"id":107,"name":"Snatch","first_air_date":"2000-09-01","overview":"A diamond.","poster_path":"/p.jpg",
+            "episode_run_time":[45],"vote_count":900,"vote_average":7.8,"genres":[{"id":35,"name":"Comedy"},{"id":80,"name":"Crime"}]}
+            """#)
+        ] {
+            let fixture = TMDbTVDBDiscoveryFixture { _, _ in .init(json: json) }
+            let item = try await TMDbDiscoveryProvider(access: .directToken("fixture"), http: fixture.http)
+                .title(tmdbID: 107, kind: kind, language: "de_DE")
+            XCTAssertEqual(item.id, "tmdb:\(kind.rawValue):107")
+            XCTAssertEqual(item.kind, kind)
+            XCTAssertEqual(item.providerID(.tmdb), "107")
+            XCTAssertEqual(item.productionYear, 2000)
+            XCTAssertEqual(item.overview, "A diamond.")
+            XCTAssertEqual(item.posterURL?.absoluteString, "https://image.tmdb.org/t/p/w500/p.jpg")
+            XCTAssertEqual(item.runtime, kind == .movie ? 6240 : nil)
+            XCTAssertEqual(item.genres, ["Comedy", "Crime"])
+            XCTAssertEqual(item.ratings, [ExternalRating(source: .tmdb, value: 7.8, scale: .outOfTen, ratingCount: 900)])
+            XCTAssertFalse(item.locallyValidatedPlayableSource)
+            let requests = await fixture.recorded()
+            XCTAssertEqual(requests.map { $0.url!.path }, [path])
+            XCTAssertEqual(TMDbTVDBDiscoveryFixture.query(requests[0]), ["language": "de-DE"])
+        }
+    }
+
+    func testExactLookupLeavesMissingDetailsEmptyAndUnvotedTitlesUnrated() async throws {
+        let fixture = TMDbTVDBDiscoveryFixture { _, _ in
+            .init(json: #"{"id":42,"title":"Bare","overview":"","poster_path":null,"runtime":0,"vote_count":0,"vote_average":0}"#)
+        }
+        let item = try await TMDbDiscoveryProvider(access: .directToken("fixture"), http: fixture.http)
+            .title(tmdbID: 42, kind: .movie, language: "en")
+        XCTAssertNil(item.overview)
+        XCTAssertNil(item.posterURL)
+        XCTAssertNil(item.runtime)
+        XCTAssertEqual(item.genres, [])
+        XCTAssertEqual(item.ratings, [])
+    }
+
+    func testExactLookupFailsAfterOneRequestForAFailureOrTheOtherKind() async throws {
+        for reply in [
+            TMDbTVDBDiscoveryFixture.Reply(json: "{}", status: 500),
+            .init(json: #"{"id":42,"name":"A show, not a movie"}"#)
+        ] {
+            let fixture = TMDbTVDBDiscoveryFixture { _, _ in reply }
+            do {
+                _ = try await TMDbDiscoveryProvider(access: .directToken("fixture"), http: fixture.http)
+                    .title(tmdbID: 42, kind: .movie, language: "en")
+                XCTFail("Unavailable details returned a title")
+            } catch { XCTAssertTrue(error is MetadataDiscoveryHTTPError) }
+            let requests = await fixture.recorded()
+            XCTAssertEqual(requests.count, 1)
+        }
+    }
+
     func testExactLookupRejectsWrongIDsKindsAdultErrorsAndMissingTitles() async throws {
         for json in [
             #"{"id":41,"title":"Wrong ID"}"#,

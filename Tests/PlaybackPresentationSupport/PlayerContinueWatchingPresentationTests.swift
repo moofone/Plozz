@@ -62,7 +62,6 @@ final class PlayerContinueWatchingPresentationTests: XCTestCase {
                             return max(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 80
                         }
                     })
-                    // Isolate the trailing duration: the adjacent bar confuses OCR's leading "1".
                     let left = max(0, lastColumn - durationWidth - 6)
                     let durationImage = try XCTUnwrap(image.cropping(to: CGRect(
                         x: left, y: 0, width: lastColumn - left + 4, height: image.height
@@ -173,7 +172,7 @@ final class PlayerContinueWatchingPresentationTests: XCTestCase {
         source.plozzContinueWatchingPresentation.isShowcase = true
         source.plozzContinueWatchingPlaybackDetails = .progressOnly
         var hosted = EnvironmentValues()
-        hosted.copyHostedPresentation(from: source)
+        hosted.copyHostedPresentation(from: source, isEnabled: source.isEnabled)
         XCTAssertEqual(hosted.plozzContinueWatchingPresentation, source.plozzContinueWatchingPresentation)
         XCTAssertEqual(hosted.plozzContinueWatchingPlaybackDetails, .progressOnly)
     }
@@ -440,6 +439,16 @@ private struct ContinueWatchingPreview: View {
     let controls: PlayerControlsModel
     let metrics: PlayerCardMetrics
     @FocusState private var focus: PlayerControls.FocusSlot?
+    @Environment(\.displayScale) private var displayScale
+
+    private var pixelFrame: @Sendable (GeometryProxy) -> CGRect {
+        { [displayScale] geometry in
+            let frame = geometry.frame(in: .global)
+            func align(_ edge: CGFloat) -> CGFloat { (edge * displayScale).rounded() / displayScale }
+            return CGRect(x: align(frame.minX), y: align(frame.minY),
+                          width: align(frame.maxX) - align(frame.minX), height: align(frame.maxY) - align(frame.minY))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.isVertical ? 16 : 26) {
@@ -452,7 +461,7 @@ private struct ContinueWatchingPreview: View {
                 Text(verbatim: "18:42").monospacedDigit()
             }
             .foregroundStyle(.white)
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { model.transportFrame = $0 }
+            .onGeometryChange(for: CGRect.self, of: pixelFrame) { model.transportFrame = $0 }
             HStack(spacing: 24) {
                 Text(verbatim: "Info")
                 Text(verbatim: "Chapters")
@@ -470,7 +479,7 @@ private struct ContinueWatchingPreview: View {
                     PlayerContinueWatchingPanel(items: items, spoilerSettings: .default, focus: $focus) { _ in }
                 }
             }
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { model.stageFrame = $0 }
+            .onGeometryChange(for: CGRect.self, of: pixelFrame) { model.stageFrame = $0 }
         }
         .padding(.horizontal, metrics.isVertical ? 20 : 60)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

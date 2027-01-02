@@ -33,10 +33,10 @@ final class LiveTVPrivatePlaylistReportTests: XCTestCase {
     }
 
     private func report(
-        _ channels: [LiveTVPrototypeChannel], label: String, networks: [TMDbNetworkEntry], output: URL
+        _ channels: [LiveTVChannel], label: String, networks: [TMDbNetworkEntry], output: URL
     ) throws {
-        let kept = Set(LiveTVLineupFilter.apply(.standard, to: channels).kept.map(\.id))
-        let model = LiveTVPrototypeModel(channels: channels)
+        let kept = Set(LiveTVLineupFilter.apply(.canadaUSAndUK, to: channels).kept.map(\.id))
+        let model = LiveTVModel(channels: channels)
         let logos = networks.isEmpty ? [] : LiveTVLogoMatchEvaluator.evaluate(
             rows: channels.map { .init(name: $0.name, groups: $0.categories, logoKey: nil, hasLogo: false, guideID: $0.guideID, country: $0.country) },
             inputs: .init(networks: networks)).results

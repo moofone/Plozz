@@ -45,7 +45,6 @@ public struct PlaybackControlsDelayControl: View {
                 }
                 .frame(minHeight: 44)
                 .background(alignment: .bottom) {
-                    // Native ticks attract the thumb even between steps. These are guides only.
                     HStack(spacing: 0) {
                         ForEach(0...Int(PlaybackControlsDelay.range.upperBound), id: \.self) { second in
                             if second > 0 { Spacer(minLength: 0) }
@@ -168,7 +167,11 @@ public struct LocalLiveRewindControl: View {
         SettingsDescribedControl {
             Toggle("Local live rewind", isOn: $isOn)
         } description: {
+            #if os(tvOS)
+            Text("Keep up to 30 minutes of the channel you’re watching in temporary storage. HLS channels can only rewind as far as the provider allows.")
+            #else
             Text("Keep up to 30 minutes of the channel you’re watching in temporary storage.")
+            #endif
         }
     }
 }

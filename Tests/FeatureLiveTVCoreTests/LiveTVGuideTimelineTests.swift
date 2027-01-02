@@ -32,8 +32,8 @@ final class LiveTVGuideTimelineTests: XCTestCase {
 
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func program(_ id: String, _ from: TimeInterval, _ to: TimeInterval) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    private func program(_ id: String, _ from: TimeInterval, _ to: TimeInterval) -> LiveTVProgram {
+        LiveTVProgram(
             id: id, channelID: "channel", title: id, subtitle: "",
             start: start.addingTimeInterval(from), end: start.addingTimeInterval(to)
         )
@@ -181,8 +181,8 @@ final class LiveTVGuideTimelineTests: XCTestCase {
     /// and a longer airing keep their own cells.
     func testShortAiringsOfOneTitleAreDrawnAsOneCell() {
         let start = Date(timeIntervalSince1970: 0)
-        func airing(_ id: String, _ title: String, _ minute: Double, _ length: Double) -> LiveTVPrototypeProgram {
-            LiveTVPrototypeProgram(id: id, channelID: "c", title: title, subtitle: "", start: start.addingTimeInterval(minute * 60),
+        func airing(_ id: String, _ title: String, _ minute: Double, _ length: Double) -> LiveTVProgram {
+            LiveTVProgram(id: id, channelID: "c", title: title, subtitle: "", start: start.addingTimeInterval(minute * 60),
                                    end: start.addingTimeInterval((minute + length) * 60))
         }
         let programs = [airing("t1", "Tom and Jerry", 0, 10), airing("t2", "Tom and Jerry", 10, 10),

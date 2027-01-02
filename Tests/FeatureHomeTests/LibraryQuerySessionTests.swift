@@ -163,7 +163,6 @@ final class LibraryQuerySessionTests: XCTestCase {
             } else {
                 await lost.failInventoryAfter(1)
             }
-            // Two libraries on one account must remain independent.
             let provider = AggregatedLibraryProvider(sources: [
                 .init(accountID: "same", containerID: "lost", provider: lost, kind: .movie),
                 .init(accountID: "same", containerID: "healthy", provider: healthy, kind: .movie)
@@ -763,6 +762,8 @@ final class LibraryQuerySessionTests: XCTestCase {
     func testSeriesRollupDeduplicatesFilesAndStampsMaterializedCard() async throws {
         let parent = MediaItem(id: "s", title: "Series", kind: .series)
         let episodes = [
+            MediaItem(id: "bonus", title: "Bonus", kind: .episode, seasonNumber: 0, episodeNumber: 1,
+                      seriesID: "s"),
             MediaItem(id: "e1a", title: "E1", kind: .episode, seasonNumber: 1, episodeNumber: 1,
                       seriesID: "s", isPlayed: true, librarySortValues: .init(playCount: 2)),
             MediaItem(id: "e1b", title: "E1 alternative", kind: .episode, seasonNumber: 1, episodeNumber: 1,

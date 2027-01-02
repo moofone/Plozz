@@ -28,7 +28,7 @@ enum LiveTVConfiguredSources {
     static func scope(_ guide: LiveTVGuideImport, to sourceID: String) -> LiveTVGuideImport {
         LiveTVGuideImport(
             programs: guide.programs.map {
-                LiveTVPrototypeProgram(
+                LiveTVProgram(
                     id: "iptv-program-\(digest(sourceID + "\u{1F}" + $0.id))",
                     channelID: $0.channelID, title: $0.title, subtitle: $0.subtitle,
                     start: $0.start, end: $0.end, details: $0.details
@@ -37,11 +37,11 @@ enum LiveTVConfiguredSources {
             matchedChannelCount: guide.matchedChannelCount, guideChannelCount: guide.guideChannelCount,
             programCount: guide.programCount, coverageStart: guide.coverageStart, coverageEnd: guide.coverageEnd,
             matches: guide.matches, guideChannels: guide.guideChannels,
-            guideIcons: guide.guideIcons, discontinuedGuideChannelIDs: guide.discontinuedGuideChannelIDs
+            guideIcons: guide.guideIcons, discontinuedGuideChannelIDs: guide.discontinuedGuideChannelIDs,
+            airingGuideChannelIDs: guide.airingGuideChannelIDs
         )
     }
 
-    /// The identifier a playlist channel gets in a scoped source (`scope(_:to:preservesChannelIDs:)`).
     static func scopedChannelID(sourceID: String, channelID: String) -> String {
         "iptv-source-\(digest(sourceID + "\u{1F}" + channelID))"
     }

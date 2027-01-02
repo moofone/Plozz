@@ -4,8 +4,6 @@ import CoreUI
 import SchedulesDirectService
 import SwiftUI
 
-/// Live TV › Guide Data › Schedules Direct. Only reachable when
-/// `RuntimeFeatureFlag.schedulesDirect` is on.
 struct SchedulesDirectSettingsView: View {
     @State private var model: SchedulesDirectSettingsModel
     @State private var username = ""
@@ -25,8 +23,6 @@ struct SchedulesDirectSettingsView: View {
         }
         .task { await model.reload() }
     }
-
-    // MARK: Signed out
 
     @ViewBuilder private var signedOut: some View {
         SettingsSectionGroup("Schedules Direct") {
@@ -61,8 +57,6 @@ struct SchedulesDirectSettingsView: View {
         }
         failureView
     }
-
-    // MARK: Signed in
 
     @ViewBuilder private var signedIn: some View {
         if let attention = model.state.attention {

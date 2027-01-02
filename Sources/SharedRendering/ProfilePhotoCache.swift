@@ -5,8 +5,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// One small, atomic thumbnail per server identity. URLs contain no credentials,
-/// local paths or server addresses and change when the actual image bytes change.
 public struct ProfilePhotoCache: Sendable {
     public static let scheme = ProfilePhotoSource.cachedPhotoScheme
     public static let shared = Self(directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -15,7 +13,44 @@ public struct ProfilePhotoCache: Sendable {
 
     public struct Snapshot: Sendable {
         public let url: URL
-        fileprivate let thumbnail: Data
+        package let thumbnail: Data
+    }
+
+    package func latest(for source: ProfilePhotoSource) throws -> Snapshot? {
+        let owner = try Self.owner(source)
+        let data: Data
+        do { data = try Data(contentsOf: directory.appendingPathComponent(owner)) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        let revision = String(decoding: data.prefix(64), as: UTF8.self)
+        guard data.count > 64, let url = URL(string: "\(Self.scheme)://\(owner)/\(revision)"),
+              try location(url).1 == data.prefix(64) else { throw AppError.invalidResponse }
+        return Snapshot(url: url, thumbnail: Data(data.dropFirst(64)))
+    }
+
+    @MainActor
+    package func refresh(_ photo: ServerProfilePhoto?, source: ProfilePhotoSource,
+                         check: @MainActor () throws -> Void) async throws -> Snapshot? {
+        try check()
+        let snapshot: Snapshot?
+        if case .publicURL(let url) = photo, let probe = ServerProfilePhoto.gravatarPhotoProbe(url) {
+            do { snapshot = try await prepare(.publicURL(probe), source: source) }
+            catch AppError.notFound { snapshot = nil }
+        } else if case .publicURL(let url) = photo, ServerProfilePhoto.isDefaultAvatar(url) {
+            snapshot = nil
+        } else if let photo {
+            snapshot = try await prepare(photo, source: source)
+        } else {
+            snapshot = nil
+        }
+        try check()
+        if let snapshot {
+            try save(snapshot)
+        } else {
+            let file = directory.appendingPathComponent(try Self.owner(source))
+            do { try FileManager.default.removeItem(at: file) }
+            catch CocoaError.fileNoSuchFile { return nil }
+        }
+        return snapshot
     }
 
     public func prepare(_ photo: ServerProfilePhoto, source: ProfilePhotoSource) async throws -> Snapshot {
@@ -44,7 +79,10 @@ public struct ProfilePhotoCache: Sendable {
         let owner = try Self.owner(source)
         let revision = Self.digest(data)
         let url = URL(string: "\(Self.scheme)://\(owner)/\(revision)")!
-        if let thumbnail = try? read(url) { return Snapshot(url: url, thumbnail: thumbnail) }
+        if let thumbnail = try? read(url), let cached = CGImageSourceCreateWithData(thumbnail as CFData, nil),
+           CGImageSourceGetStatus(cached) == .statusComplete {
+            return Snapshot(url: url, thumbnail: thumbnail)
+        }
         guard let image = CGImageSourceCreateWithData(data as CFData, nil),
               let thumb = CGImageSourceCreateThumbnailAtIndex(image, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -59,10 +97,10 @@ public struct ProfilePhotoCache: Sendable {
         return Snapshot(url: url, thumbnail: buffer as Data)
     }
 
-    /// Call only after rechecking the account and credential that initiated the fetch.
+    /// Recheck the account and credential that started the fetch before saving the photo.
     public func save(_ snapshot: Snapshot) throws {
         let (file, revision) = try location(snapshot.url)
-        if let current = try? Data(contentsOf: file), current.starts(with: revision) { return }
+        if let current = try? Data(contentsOf: file), current == revision + snapshot.thumbnail { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try (revision + snapshot.thumbnail).write(to: file, options: .atomic)
     }

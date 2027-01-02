@@ -19,7 +19,6 @@ public struct OfflineSubtitleAsset: Sendable {
     }
 }
 
-/// Sidecars share the video's version/profile folder and replacement/deletion lifecycle.
 public enum OfflineSubtitleStore {
     public static let maximumFileBytes = 16 * 1_024 * 1_024
     public static let maximumTotalBytes = 64 * 1_024 * 1_024
@@ -57,7 +56,7 @@ public enum OfflineSubtitleStore {
                 total += asset.data.count
                 guard asset.data.count <= maximumFileBytes, total <= maximumTotalBytes,
                       let format = supportedFormat(asset.format),
-                      let text = SubtitleCueParser.decodeText(asset.data),
+                      let text = SubtitleCueParser.decodeText(asset.data, language: asset.track.language),
                       !SubtitleCueParser.parseCues(text).isEmpty else {
                     throw CocoaError(.fileReadCorruptFile)
                 }

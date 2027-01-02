@@ -4,19 +4,9 @@ import CoreNetworking
 import FeatureLiveTV
 import FeatureLiveTVCore
 
-// Siri, Shortcuts and the system's search reach Live TV through these App Intents. Each one only hands a `LiveTVLink` to
-// `LiveTVLinkRouter`, the same path a `plozz://livetv/…` link takes: the Live TV screen carries it out through the
-// remote's own paths, so the profile, parental and playback checks all still apply. Channel and Smart Guide names come
-// from the snapshot the Live TV screen keeps (`LiveTVSiriSnapshotStore`); the screen checks every choice against the
-// live lineup before acting on it.
-
-/// One line per Siri request, so a device log shows whether Siri reached Plozz at all. Counts only: never the words said
-/// or a channel name.
 private func siriLog(_ message: String) {  // l10n:content — developer-facing log, never localized
     PlozzLog.boot("Siri \(message)")
 }
-
-// MARK: - Entities
 
 struct LiveTVChannelEntity: AppEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Channel" }
@@ -36,20 +26,20 @@ struct LiveTVChannelEntity: AppEntity {
 struct LiveTVChannelQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [LiveTVChannelEntity] {
         let wanted = Set(identifiers)
-        let found = LiveTVSiriSnapshotStore.load().channels.filter { wanted.contains($0.id) }.map(LiveTVChannelEntity.init)
+        let found = await LiveTVSiriSnapshotStore.loadForActiveProfile().channels.filter { wanted.contains($0.id) }.map(LiveTVChannelEntity.init)
         siriLog("channel ids asked=\(identifiers.count) found=\(found.count)")
         return found
     }
 
     func entities(matching string: String) async throws -> [LiveTVChannelEntity] {
-        let found = LiveTVSiriSnapshot.matching(string, in: LiveTVSiriSnapshotStore.load().channels)
+        let found = LiveTVSiriSnapshot.matching(string, in: await LiveTVSiriSnapshotStore.loadForActiveProfile().channels)
             .prefix(25).map(LiveTVChannelEntity.init)
         siriLog("channel match chars=\(string.count) found=\(found.count)")
         return Array(found)
     }
 
     func suggestedEntities() async throws -> [LiveTVChannelEntity] {
-        let channels = LiveTVSiriSnapshotStore.load().channels
+        let channels = await LiveTVSiriSnapshotStore.loadForActiveProfile().channels
         siriLog("channel suggestions count=\(channels.count)")
         return channels.map(LiveTVChannelEntity.init)
     }
@@ -73,31 +63,32 @@ struct LiveTVSmartGuideEntity: AppEntity {
 struct LiveTVSmartGuideQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [LiveTVSmartGuideEntity] {
         let wanted = Set(identifiers)
-        return LiveTVSiriSnapshotStore.load().smartGuides.filter { wanted.contains($0.id) }.map(LiveTVSmartGuideEntity.init)
+        return await LiveTVSiriSnapshotStore.loadForActiveProfile().smartGuides.filter { wanted.contains($0.id) }.map(LiveTVSmartGuideEntity.init)
     }
 
     func entities(matching string: String) async throws -> [LiveTVSmartGuideEntity] {
-        LiveTVSiriSnapshot.matching(string, in: LiveTVSiriSnapshotStore.load().smartGuides).map(LiveTVSmartGuideEntity.init)
+        LiveTVSiriSnapshot.matching(string, in: await LiveTVSiriSnapshotStore.loadForActiveProfile().smartGuides).map(LiveTVSmartGuideEntity.init)
     }
 
     func suggestedEntities() async throws -> [LiveTVSmartGuideEntity] {
-        LiveTVSiriSnapshotStore.load().smartGuides.map(LiveTVSmartGuideEntity.init)
+        await LiveTVSiriSnapshotStore.loadForActiveProfile().smartGuides.map(LiveTVSmartGuideEntity.init)
     }
 }
 
 // MARK: - Intents
 
-/// "Search Plozz for the rookie": the guide's search with the words already in it, channels and programmes together.
-struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
+/// "Search Live TV in Plozz": the guide's search with the words already in it, channels and programmes together.
+/// Not a `ShowInAppSearchResultsIntent`: an app should have one, and "Search Plozz for the rookie" belongs to
+/// `SearchPlozzIntent`, which searches movies and shows.
+struct SearchLiveTVIntent: AppIntent {
     static var title: LocalizedStringResource { "Search Live TV" }
     static var description: IntentDescription {
         IntentDescription("Searches the Live TV guide for channels and programs.")
     }
-    static var searchScopes: [StringSearchScope] { [.tv, .general] }
     static let openAppWhenRun = true
 
     @Parameter(title: "Search", requestValueDialog: IntentDialog("What would you like to find?"))
-    var criteria: StringSearchCriteria
+    var query: String
 
     @Parameter(title: "When")
     var when: LiveTVSearchTimeAppEnum?
@@ -105,15 +96,14 @@ struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         // The search reads the time from its words ("smurfs now"), as it does for typed and dictated text.
-        let said = LiveTVSiriSnapshot.searchTerm(criteria.term)
+        let said = LiveTVSiriSnapshot.searchTerm(query)
         let term = [said, when?.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-        siriLog("search said=\(criteria.term.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
+        siriLog("search said=\(query.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
         LiveTVLinkRouter.shared.deliver(.search(term))
         return .result()
     }
 }
 
-/// When the programmes a search guide lists air (`LiveTVSearchWindow`).
 enum LiveTVSearchTimeAppEnum: String, AppEnum {
     case now, nextFewHours, tonight, anyTime
 
@@ -127,7 +117,6 @@ enum LiveTVSearchTimeAppEnum: String, AppEnum {
         ]
     }
 
-    /// The words appended to the search; `LiveTVSearchPhrase` reads them as the window.
     var words: String {
         switch self {
         case .now: "now"
@@ -138,7 +127,6 @@ enum LiveTVSearchTimeAppEnum: String, AppEnum {
     }
 }
 
-/// "Watch TSN in Plozz".
 struct WatchLiveTVChannelIntent: AppIntent {
     static var title: LocalizedStringResource { "Watch Channel" }
     static var description: IntentDescription { IntentDescription("Tunes a Live TV channel.") }
@@ -157,7 +145,6 @@ struct WatchLiveTVChannelIntent: AppIntent {
     }
 }
 
-/// "Show Sports in Plozz": opens a saved Smart Guide.
 struct OpenLiveTVSmartGuideIntent: OpenIntent {
     static var title: LocalizedStringResource { "Open Smart Guide" }
     static var description: IntentDescription { IntentDescription("Shows a saved Smart Guide in Live TV.") }
@@ -174,7 +161,6 @@ struct OpenLiveTVSmartGuideIntent: OpenIntent {
     }
 }
 
-/// "Show my channels in Plozz".
 struct ShowMyLiveTVChannelsIntent: AppIntent {
     static var title: LocalizedStringResource { "Show My Channels" }
     static var description: IntentDescription { IntentDescription("Shows the Live TV guide with all your channels.") }
@@ -188,12 +174,10 @@ struct ShowMyLiveTVChannelsIntent: AppIntent {
     }
 }
 
-// MARK: - Siri phrases
-
 enum LiveTVSiriPhrases {
-    /// Siri learns channel and Smart Guide names from the suggested entities; tell it when they change.
     @MainActor
-    static func install() {
+    static func install(profileID: @escaping @MainActor () -> String?) {
+        LiveTVSiriSnapshotStore.activeProfileID = profileID
         LiveTVSiriSnapshotStore.didSave = { PlozzVideoShortcuts.updateAppShortcutParameters() }
         PlozzVideoShortcuts.updateAppShortcutParameters()
     }

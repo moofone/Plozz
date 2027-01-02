@@ -16,9 +16,9 @@ ranks them with a shared policy.
   enabled libraries, not from discovery. Studio matches use the same per-account
   result limit as movie-name searches.
   Requestable discovery titles retain their own availability and detail route.
-  Search and Discover show “Not in your library” for unowned titles without
-  Seerr. With Seerr connected, only the request plus or pending clock appears
-  on the poster. “More Seasons” remains a separate cue for partially available shows.
+  Outside Apple TV Search, unowned titles without Seerr show “Not in your
+  library”, and “More Seasons” is a separate cue for partially available shows.
+  Apple TV Search marks posters as described under Apple TV results.
 - Search automatically includes enabled music libraries on Apple TV and in
   iPhone/iPad builds with [Music](../FeatureMusic/README.md) enabled.
   Music ranks exact names and titles first, including an album or song title
@@ -58,8 +58,12 @@ Internal hyphens, slashes and middle dots between letters can be omitted.
 A single compact word can also match complete leading words (*Iron Man*, not
 *Iron Mankind*). These comparisons do not change voice actions or merge identity.
 
-Dictated Search shows results rather than starting playback. Separate foreground
-App Intents play an exact library title or its trailer, or add/remove a title
+Dictated Search shows results rather than starting playback. On Apple TV,
+"Play [title] on/in Plozz" (both `PlayPlozzVideoIntent` and the 27.3
+`PlayPlozzSelection` action) opens Search at Top Results with focus on the top
+hit so the viewer always sees the Top Hits and confirms before playback starts.
+On iPhone/iPad, play actions ask for Siri confirmation before starting
+playback. Separate foreground App Intents play a trailer or add/remove a title
 from the active viewer's **Plozz** watchlist (not the Apple TV app's watchlist).
 Remakes and distinct source copies prompt for a choice; a partial title alone
 never starts playback or changes membership. These actions do not request
@@ -80,12 +84,73 @@ It never submits a Seerr request on its own.
 Natural-language custom tools are subject to Apple's Siri AI Developer
 Preview availability. tvOS does not expose that preview API.
 
-**27.3 beta 2 limitation:** Apple's [video playback use-case group](https://developer.apple.com/documentation/appintents/app-schema-domain-video)
-also requires an `IntentValueQuery` accepting `MediaIntents.VideoSearch`.
-In SDK build `27C5035i`, that input lacks the conformance required by
-`IntentValueQuery` on both iOS and tvOS. Entity name/ID queries and the
-older `PlayVideoIntent` are available; they do not substitute for that system
-catalog query. Recheck the public SDK before claiming full Siri AI support.
+**Video requests:** `PlozzVideoSearchQuery` takes the words of Siri's `VideoSearch` to
+`SiriVideoCatalog.find`. An exact title in the viewer's library wins; otherwise
+`MediaSearchPhrase` and `OwnedMediaSearch` answer as the search page would, with owned
+titles only. A partial title or an episode finds nothing so Siri does not guess the wrong
+title. On Apple TV this reads whole requests, and selecting `.play` routes through
+`SiriVideoCatalog.searchQueryForPlayConfirmation` to Search Top Results rather than
+auto-playing; iPhone and iPad pass no search catalog, so they find exact titles only and
+ask for confirmation before starting playback. "Search Plozz" always sends the words to
+the search page.
+It is the Apple TV app's only `ShowInAppSearchResultsIntent`; Live TV has its own phrase, "Search
+Live TV in Plozz". The app's name is dropped from the front of the words first.
+Apple has no setting for a default video app, and doesn't say how Siri picks one when none
+is named, so never promise it. Needs the final 27.3 SDK; beta 2 cannot compile it.
+
+## Apple TV results
+
+Both result grids draw one `SearchResultList`: sections and order from
+`SearchSection.resultGroups`, repeated results removed, and captions formatted as
+results arrive (kind and year or episode detail, “More Seasons”, “Watched”).
+While focus is in the results, `SearchFocusOrder` keeps known titles in place and
+appends new ones.
+
+- With the System focus style, `SearchResultsGrid` is a UIKit collection view of
+  `NativeTVLibraryCell`s that also owns the scrolling header (filter row, notes,
+  tags, states). Updates are diffable differences, never reloads. The header owns
+  its `FocusState`, because it lives in its own hosting view. While browsing, two whole
+  rows show under the filters at the default density. A dimmed slice of the next row at
+  the foot of the screen, and one of the row before (`SearchRowAbove`) under the
+  filters, say that there is more. Scrolling moves both and draws neither.
+- Highlight and Outline are drawn only by SwiftUI, so they keep `SearchCards`.
+
+A search poster wears at most one badge, `SearchPosterBadge`: a plus when the
+title is not in the library, a clock once requested, nothing when it is owned. Owned
+titles wear the Library's watch marks, following the same settings. The native grid
+bakes it into the poster bitmap off the main thread; the SwiftUI grid draws a flat disc.
+VoiceOver reads the caption, then what the badge means.
+
+The filter row is plain words with a faint chevron until a button has focus; Ask AI
+keeps its glass.
+
+### Titles like another
+
+While `filters.similarTo` is set ("movies like Snatch"), the compared title is not
+a filter button. `SearchComparedTitle` gives it the left of the screen: one focus
+stop holding the name and a year, length and score line, which opens the title
+picker (namesakes first). Its menu adds the title's page. The results take the
+right, five across with leading captions (`PosterCaptionStyle.leading`).
+
+`SearchScenePicture` is UIKit so it can follow the keyboard by observing the
+results' scroll view, without SwiftUI scroll state. `SearchComparedPicture` picks
+the picture once: a textless backdrop, then the title's own backdrop, then its
+poster art (top-aligned, with an earlier fade). The library artwork preference
+skips the lookups. Focus can enter the title from the results but not on the way
+down from the keyboard, and Right returns to where it came from.
+
+## Ask AI (Apple TV)
+
+With an AI service saved in Settings, **Ask AI** leads the filter row, and sits
+beside Add Filter on a title search. It is absent for an empty search box and on
+kids profiles. The search field takes the sentence, a button under the stage sends
+it (the tvOS keyboard has no key that does), and Back cancels without changes.
+`SearchViewModel.followUp` applies the reply, so the new search loads behind the
+stage while it shows the answer: applied or can't-do close by themselves or on any
+press, and failures wait for Back or Select. `MediaSearchFollowUpNote` decides that
+screen, the one line under the row, the Undo button and which filters light up.
+Its icon and animation are `CoreUI.PlozzHalo`, a port of the design's Halo. The
+keyboard's dictation isn't reported, so the halo stays ready until words are sent.
 
 ## Invariants
 
@@ -191,217 +256,50 @@ catalog query. Recheck the public SDK before claiming full Siri AI support.
 
 ## Candidate retrieval
 
-Plex uses typed search hubs when supported. Even a short page can contain
-episodes and incidental matches but omit the film. For terms of three or more
-characters with no whole movie/show title, or competing movie and series
-prefixes in the hubs, Search checks a bounded library title page. An exact
-title still wins; for equally strong leading titles on that page, films keep
-their Plex title order ahead of series. Crowded and legacy feeds retain
-separate movie/show lookup budgets. A restricted search excludes
-unattributed Plex hits. Jellyfin and Emby retain their ordinary single search
-for short pages; on a saturated page, type-scoped requests can recover films
-and series without dropping the selected library's `ParentId`. Silo keeps its
-library-fair merge order among equally strong candidates.
+An access denial from one parallel read can invalidate another successful
+read for the same account. Do not publish that account's hits early.
+Recheck library visibility and the current query after each lookup.
+Recent selections also depend on server users, credential revisions,
+hidden libraries, Kids restrictions, offline mode and discovery identity.
+The profile ID alone is not a sufficient history key.
 
-For a query such as `Time (2021)`, Search tries the literal input first. Each
-library and Seerr can make one additional lookup for `Time` if the literal title
-and requested edition are both missing. Only exact title or original-title
-matches with the requested year are added. Finding `Blade Runner 2049` on the
-first request therefore does not trigger a second search for `Blade Runner`.
+Try the literal query before treating a trailing number as a release year.
+The number may be part of the title. Keep library exclusions on retries.
 
-For a single compact word with no whole movie/show or person hit from any
-source, Search can recover an indexed spelling such as `iron man` even when
-the server returned weaker results. It checks up to three missing spaces and
-256 index records, skips ambiguous or disabled-library spellings, and retries
-only that account. The provider must return the whole title again; the index
-alone never produces a card. Search keeps the original hits and sends no
-library-derived term to discovery. Without an indexed spelling, a title absent
-from the provider's page can still be missed.
+Missing spaces and misspellings are different. A joined title can hide
+behind weaker hits. A typo retry requires no matching items or people.
+In either case the index supplies a spelling, not a result. Confirm the
+title through the same account's provider before showing it.
 
-Server-side search engines are optional candidate sources, not a requirement.
-The [Jellyfin Meilisearch plugin](https://github.com/arnesacnussem/jellyfin-plugin-meilisearch)
-runs on the server and requires a compatible Jellyfin version and Meilisearch
-instance. Plozz continues to use Jellyfin's authenticated item search, not a
-direct connection to that index. Plozz orders the combined library and discovery
-results regardless of which search engine an individual server uses.
-
-### Misspellings
-
-Only when **all literal results are empty** does the shared Apple TV/iPhone/iPad/Mac
-search try a spelling correction. Even a provider's alias or metadata hit keeps
-its place; typo results are never mixed into a successful search. The fallback
-accepts one inserted, missing, substituted or transposed letter in one word of
-at least six letters. Its first two letters and all other words must match.
-Years, numbers, short titles and sequel markers are not spelling guesses.
-
-On a miss, Search can consult the current profile's on-device movie/series
-membership index. Mac supplies already-loaded, visible Home titles to the
-same lookup instead of scanning the catalog. The spelling lookup is built lazily off the main actor per
-snapshot; it checks at most 256 records across three length buckets, restricted
-to one account and its enabled libraries. Ambiguous indexed spellings are not
-retried. If no indexed title is known, the device spelling dictionary may
-suggest a word in the current language. Seerr uses only the device dictionary:
-private library names are never sent to discovery or to another account.
-
-A suggestion is not a result. Each eligible source gets at most one corrected
-search through its usual scoped provider, and only an exact corrected display
-or original title is admitted. Show at most three movie/series results total;
-never add franchise neighbors just because they appeared on that second page.
-No spell service, catalog crawl, or persistent search history is involved. A
-cold index, an unknown proper name or a more distant typo can still return no
-results. The spelling of the user's query is never changed in the field.
-
-On December 4, 2026, [Apple TV's US Top Results for `beatlejuice`](https://tv.apple.com/us/collection/top-results/uts.col.search.TR?searchTerm=beatlejuice)
-listed the sequel, original film and animated series first, then broadened to
-other titles. [`Hallowen II`](https://tv.apple.com/us/collection/top-results/uts.col.search.TR?searchTerm=Hallowen+II)
-returned two *Halloween II* films first. These are storefront observations, not
-Apple's ranking rules. Plozz adopts the recovery, not the related-title expansion.
-In [TVmaze's show-only search](https://api.tvmaze.com/search/shows?q=severacne),
-`severacne` returned only *Severance* (2022), while `hallwoeen` returned ten
-shows led by *Halloween Wars*. That is a useful TV comparison, not a way to
-judge whether a movie should rank first in a mixed catalog.
-In the frozen US-English discovery replay, the 12-query challenge improved from
-8 to 11 top-three hits; the separate three typo controls landed first, and the
-three no-match controls returned nothing. The 24 title/year queries retained
-22 first-place and 24 top-three hits. This measures relevance, not network latency.
-
-### Local catalog retrieval
-
-Share searches use partial SQLite indexes over the existing catalog: exact
-and leading-title candidates get the budget before a literal substring scan.
-Typing doesn't schedule a share scan. IPTV VOD similarly uses its existing
-per-library title index. These native indexes use SQLite's NOCASE, not full
-multilingual tokenization; the shared Swift ranker orders candidates it
-actually receives. This is not a full-text index of every remote server.
-
-In a synthetic 100k-file Share catalog, warm host SQLite query p95 for `Time`
-dropped from 10.85 ms to 0.38 ms while retaining both exact titles. The two
-indexes cost 5.25 MiB and increased median initial insert time from 0.73 s to
-0.95 s. This isolates candidate SQL, not device, artwork, hydration or
-keystroke-to-visible latency.
-
-## Measuring title relevance
-
-Use the [public reference collector](../../tools/search-relevance.py) to freeze
-the first TMDB multi-search page for 24 fixed title/year queries, including an
-ordinary bare-title page for year-qualified queries. A separate 12-query
-challenge set covers incomplete, misspelled and original-language titles.
-Additional typo and no-match controls check recovery and unrelated suggestions.
-A separate 12-query compact-title set pins the intended movie or series ID.
-In the December 2026 replay, six of those titles were on the first public
-page. All six ranked in the top three after compact matching, up from three;
-the six absent titles remained absent without a private library index.
-This is TMDB data, not an authenticated Seerr library or an Apple TV storefront. Use only a developer
-credential intended for the official TMDB API; the collector takes no library
-or search-history input. Keep the generated JSON outside Git.
-
-1. With `TMDB_BEARER_TOKEN` set, run `python3 tools/search-relevance.py capture .build/search-corpus.json`.
-2. Set `TEST_RUNNER_PLOZZ_SEARCH_REFERENCE="$PWD/.build/search-corpus.json"` for
-   an Xcode run of `SeerServiceTests/SearchRelevanceReferenceTests`. The test
-   replays those pages through Seerr decoding and the production Search coordinator
-   without a network connection. Use a US-English simulator for the English spelling
-   controls; the device dictionary may vary by OS. Recapture older snapshots that
-   lack the pages for a proposed spelling. Without the opt-in variable it skips.
-3. Run `python3 tools/search-relevance.py report <xcodebuild.out> .build/search-corpus.json`.
-   Compare the same snapshot with native order, popularity alone, text alone,
-   year lookup alone, popularity ties alone, and the combination. Top-one and
-   top-three are per-query hits (any predeclared acceptable work); individual
-   target positions are emitted as well, so one remake cannot hide another.
-   Record candidate misses separately from ranking misses. A small judged
-   sample is not a general accuracy estimate.
-
-### Music search measurements
-
-For a controlled size comparison, use the same artist, song, album and
-title-plus-artist queries at both sizes. Check the active server inventory
-after the run, not just the number of records inserted. Include broad prefixes
-and a no-match control, and match songs and albums by artist as well as title.
-
-On a tvOS simulator against loopback Navidrome 0.65.0, 30 artists and 24 recent
-chart releases (each searched with and without the artist) ranked first in
-all three runs at both sizes. Including eight broad/control queries per run,
-median/p95 time from search start to ranked results was 6/10 ms at 250 tracks
-and 47/279 ms at one million. The large catalog used generated metadata for
-the extra rows and Navidrome's own search index. These are single-server
-measurements without typing debounce, UI rendering or artwork. Federated
-search on TV and mobile also waits for the slowest participating account.
+Never send a library-derived spelling to another account or to Seerr.
+Discovery may retry a device dictionary correction of the user's input.
 
 ## Diagnostic submissions
 
-The shared search model records each active account's library-search outcome in
-`CoreModels/SearchDiagnosticJournal` while Share Crash Reports is enabled.
-Results, empty responses, failures and cancellation remain distinct even when
-another account supplies results. Source ordinals and report-local search aliases
-correlate concurrent requests without exporting account IDs. Silo adds numeric
-library-filtering and cursor-page evidence; other providers retain their shared
-outcome and available HTTP/decode evidence, without invented library counts.
-This does not change search results or send automatic failure events.
+Enable Share Crash Reports before reproducing and submit before restarting.
+The in-memory journal clears on opt-out or restart. It holds up to 32 active
+source attempts and the last 32 completed attempts for at most 48 hours.
+An empty result, failure and cancellation stay distinct per source even
+when another source succeeds.
 
-Manual submissions include the latest 32 completed source attempts and up to 32
-active attempts, independently of the short general-performance ring. Each source
-retains its last eight requests/pages, total request/page counts, and up to four
-HTTP, transport and decoding failures each. The in-memory history is cleared on
-opt-out or app restart; completed entries expire after 48 hours. Enable reporting
-before reproducing and submit before restarting. No search text, media titles,
-server addresses, profile names, credentials or cursor values are collected.
+Use source ordinals and report-local aliases. Exclude queries, titles,
+names, account IDs, URLs, credentials and cursor values even with consent.
 
-Refreshing the same normalized query keeps its loaded cards visible until the
-response arrives, preserving native context menus and focus during background
-identity updates. A different query still shows loading; an empty or failed
-refresh replaces the previous results with the corresponding explicit state.
+## Measuring title relevance
 
-## Where to look first
+With `TMDB_BEARER_TOKEN` set, capture a public reference page set once:
 
-The mobile presentation lives in `AppShelliOS/PlozziOSSearchView.swift`. Its input
-uses a flat theme-aware capsule at rest, crossfading to native Liquid Glass
-as Discover scrolls, while focused, or with a nonempty query on iOS 26 and later. Both background
-layers stay mounted so editing never replaces the text field. Reduce Transparency
-and older systems retain the flat surface; Reduce Motion skips the crossfade.
-The results scroll view fills the page. Its content starts below the field, so
-filters and results can scroll behind the individual glass controls without
-being clipped at the field's lower edge. On iOS 26 and later, the navigation
-bar supplies the system's soft scroll edge. Compact Search places its controls
-in the empty bar's space, without adding a separate blur, mask, or gradient
-behind the status bar. Earlier systems keep the compact navigation bar hidden.
-The resting input reuses `settingsGroupSurface` with a capsule shape, including
-its gradient-aware wash, theme borders/shadows, and Reduce Transparency fallback.
-Compact widths use a single list of artwork-and-text rows. Regular iPad widths
-use larger thumbnails and text, with columns adapting to the space left by the
-sidebar. Search thumbnails size watch markers in proportion to the artwork, not
-the minimum for full poster cards. Title, kind/year or episode identity distinguish same-name
-matches. Selecting a result type dismisses the keyboard without clearing the
-query. Discover-only matches carry an availability cue even in mixed results.
-Search results use a standard navigation push rather than an artwork zoom, so
-interactive Back does not scale the Search page into an inset background.
-Discover's title, profile and filter scroll with its feeds. The text, icon and
-capsule move together until the field reaches the top, then stay pinned.
-On focus, the profile, title, filter and browse content fade in place. The same
-field rises and narrows while the circular Cancel appears at its trailing edge.
-Empty focused Search shows Recently Searched instead of Discover. The recents
-heading, Clear button, and rows travel with the field and fade in as Discover
-finishes fading out. If the field is already pinned, they appear without sliding.
-Reduce Motion shows the new layout immediately. Only opening a result records it:
-the last 20 title and person selections stay on this device, newest first, with
-namesakes kept distinct. When a requested movie or show appears in the library,
-opening it keeps one recent row with the playable destination. Previously saved
-duplicates also collapse on read when their catalog IDs agree.
-History is private to the profile and shown only for
-the matching server users and library/discovery permissions. Clear removes the
-profile's history and leaves the field focused. Cancel clears the query and dismisses the
-keyboard without resetting Discover's vertical position or its horizontal
-rails. More keeps its native Back control above the scrolling page heading.
-Theme text colors keep it legible in light, dark, and black appearances. The native
-Settings navigation entry displays the active profile avatar. Search keeps a
-local avatar only when that navigation entry is not visible, including compact
-layouts where Settings is under More.
+```sh
+python3 tools/search-relevance.py capture .build/search-corpus.json
+```
 
-Opening Search leaves the keyboard dismissed. Tapping the field or reselecting
-the Search tab opens the keyboard without clearing the query.
-Tapping the content below the header dismisses the keyboard without clearing the
-query or consuming result/retry actions; scrolling results dismisses it
-interactively. The full input capsule takes focus, and its clear button keeps
-editing available.
+Run `SeerServiceTests/SearchRelevanceReferenceTests` on a US-English
+simulator with `TEST_RUNNER_PLOZZ_SEARCH_REFERENCE="$PWD/.build/search-corpus.json"`.
+Save the build output as `.build/search.log`, then run:
 
-- `SearchViewModel.swift` — the debounced fan-out / merge loop.
-- `SearchDeduplicator.swift` + `SearchPolicy.swift` — the pure logic
-  pieces (test these without a simulator).
+```sh
+python3 tools/search-relevance.py report .build/search.log .build/search-corpus.json
+```
+
+Separate missing candidates from poorly ranked hits. Reuse the same
+snapshot for comparisons. It measures TMDB results, not a private library.

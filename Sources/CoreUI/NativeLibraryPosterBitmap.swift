@@ -31,6 +31,13 @@ enum NativePosterOverlayPlacement {
     case croppedCount, floating
 }
 
+/// The search result badge, drawn into the finished poster.
+struct NativePosterSearchBadge: Sendable {
+    let mark: MediaLibraryMark
+    let diameter: CGFloat
+    let isRightToLeft: Bool
+}
+
 struct NativePosterOverlay {
     let image: UIImage
     let placement: NativePosterOverlayPlacement
@@ -108,7 +115,6 @@ enum NativePosterArtworkBitmap {
             guard layer == .foreground, case .playback(let inputs) = inputs else {
                 return .complete(inputs)
             }
-            // Progress, downloads and bottom scrims are not drawn in this layer.
             return .foreground(status, inset: inputs.badgeInset, cornerRadius: inputs.artworkCornerRadius)
         }
 
@@ -155,6 +161,20 @@ enum NativePosterArtworkBitmap {
             )
         }
 
+        /// Whether anything of the watch state or progress belongs on the poster itself, rather
+        /// than in the layer that floats above it.
+        var drawsOnPoster: Bool {
+            guard case .playback(let inputs) = inputs else { return true }
+            if inputs.rendersBottom, inputs.progressBarEnabled, showsProgressBars,
+               MediaPlaybackIndicatorPresentation.showsProgress(for: inputs.playback) { return true }
+            switch status {
+            case .unwatched, .episodeCount: return true
+            // The mark floats, but the artwork is darkened beneath it.
+            case .library: return inputs.rendersScrim
+            case .watched, nil: return false
+            }
+        }
+
         var overlayPlacement: NativePosterOverlayPlacement? {
             switch status {
             case .episodeCount:
@@ -180,8 +200,6 @@ enum NativePosterArtworkBitmap {
 
     static func focusCrop(for size: CGSize) -> CGSize {
         guard size.width > 0, size.height > 0 else { return .zero }
-        // Native rectangular focus trims about 2 source points horizontally.
-        // Match the artwork aspect so top and trailing content keep equal clearance.
         return CGSize(width: 2, height: 2 * size.height / size.width)
     }
 
@@ -281,8 +299,6 @@ enum NativePosterArtworkBitmap {
         return rendered
     }
 
-    /// Renders poster indicators on the shared off-main composition queue and
-    /// populates the same bounded indicator cache used by ``indicatorImage(key:size:scale:environment:)``.
     static func indicatorImageOffMain(
         key: IndicatorKey,
         size: CGSize,
@@ -329,8 +345,6 @@ enum NativePosterArtworkBitmap {
         return true
     }
 
-    /// Pure CoreGraphics indicator renderer: safe off the main thread, no
-    /// SwiftUI `ImageRenderer` view graph.
     nonisolated static func renderIndicator(
         _ inputs: IndicatorKey.Inputs,
         size: CGSize,
@@ -389,7 +403,6 @@ enum NativePosterArtworkBitmap {
         let hasBottomChrome = bitmapInputs.rendersBottom
             && ((bitmapInputs.progressBarEnabled && showsProgressBar) || bitmapInputs.downloadState != nil)
 
-        // 1. Scrim
         if inputs.layer != .foreground, bitmapInputs.rendersScrim, hasTopChrome || hasBottomChrome {
             let stops = MediaArtworkChromeScrim.gradientStops(top: hasTopChrome, bottom: hasBottomChrome)
             if let gradient = CGGradient(
@@ -408,7 +421,6 @@ enum NativePosterArtworkBitmap {
             }
         }
 
-        // 2. Top-trailing status indicator
         if bitmapInputs.rendersStatus, let status {
             let badgeSize = inputs.metrics.watchedBadgeSize
             let inset = max(bitmapInputs.badgeInset, MediaWatchIndicatorStyle.floatingInset(for: badgeSize))
@@ -449,7 +461,6 @@ enum NativePosterArtworkBitmap {
 
         guard inputs.layer != .foreground, bitmapInputs.rendersBottom else { return }
 
-        // 3. Bottom progress bar
         if bitmapInputs.progressBarEnabled, showsProgressBar,
            let percentage = bitmapInputs.playback.playedPercentage {
             let progressHeight = bitmapInputs.progressHeight
@@ -485,7 +496,6 @@ enum NativePosterArtworkBitmap {
             }
         }
 
-        // 4. Bottom-trailing download badge
         if let downloadState = bitmapInputs.downloadState {
             let badgeSize = inputs.metrics.resumeChipAccessorySize
             let trailingInset = bitmapInputs.progressHorizontalInset
@@ -503,7 +513,6 @@ enum NativePosterArtworkBitmap {
         }
     }
 
-    /// Fills `path` in its own graphics state, optionally under a black drop shadow.
     nonisolated private static func fill(
         _ path: CGPath,
         _ color: UIColor,
@@ -644,7 +653,6 @@ enum NativePosterArtworkBitmap {
                 let platePath = CGMutablePath()
                 let edgePath = CGMutablePath()
                 if isRTL {
-                    // Rounded bottom-trailing (bottom-right) corner.
                     let center = CGPoint(x: rect.maxX - radius, y: rect.maxY - radius)
                     platePath.move(to: CGPoint(x: rect.minX, y: rect.minY))
                     platePath.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -656,7 +664,6 @@ enum NativePosterArtworkBitmap {
                     edgePath.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi / 2, clockwise: false)
                     edgePath.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
                 } else {
-                    // Rounded bottom-leading (bottom-left) corner.
                     let center = CGPoint(x: rect.minX + radius, y: rect.maxY - radius)
                     platePath.move(to: CGPoint(x: rect.minX, y: rect.minY))
                     platePath.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -696,11 +703,9 @@ enum NativePosterArtworkBitmap {
         let rect = topTrailingRect(
             width: badgeSize, height: badgeSize, inset: inset, canvasSize: canvasSize, isRTL: isRTL
         )
-        // Matches `MediaLibraryMarkView`: grey 50% at 70% opacity.
         let secondaryColor = UIColor(white: 0.5, alpha: 0.7)
         let fontConfig = UIImage.SymbolConfiguration(pointSize: badgeSize, weight: .semibold)
         if mark == .requested {
-            // A translucent face with the clock's hands, not its outer ring.
             fill(CGPath(ellipseIn: rect, transform: nil), secondaryColor, in: cg)
             guard let hands = UIImage(systemName: mark.systemImage, withConfiguration: fontConfig)?
                 .withTintColor(.white, renderingMode: .alwaysOriginal) else { return }
@@ -778,8 +783,6 @@ enum NativePosterArtworkBitmap {
         cg.strokePath()
     }
 
-    /// Draws an SF Symbol trimmed to its visible alpha bounds and aspect-fit into
-    /// `rect`, matching SwiftUI's `Image(systemName:).resizable().scaledToFit()`.
     nonisolated private static func drawTightAspectFit(_ image: UIImage, in rect: CGRect) {
         drawAspectFit(alphaTrimmed(image) ?? image, in: rect)
     }
@@ -864,7 +867,7 @@ enum NativePosterArtworkBitmap {
     static func composite(
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool,
-        artworkBackground: NativePosterArtworkBackground
+        artworkBackground: NativePosterArtworkBackground, extended: Bool = false
     ) async -> UIImage? {
         guard size.width.isFinite, size.height.isFinite, scale.isFinite,
               size.width > 0, size.height > 0, scale > 0,
@@ -877,7 +880,7 @@ enum NativePosterArtworkBitmap {
         return await composeOffMain(
             source: source, overlay: overlay, size: size, scale: scale,
             backgroundColor: backgroundColor, clipsToArtwork: clipsToArtwork,
-            dimming: artworkBackground.dimming, gradient: gradient
+            dimming: artworkBackground.dimming, gradient: gradient, extended: extended
         )
     }
 
@@ -895,12 +898,10 @@ enum NativePosterArtworkBitmap {
         return gradient
     }
 
-    // Share one bounded lane with library cards rather than occupying Swift's
-    // cooperative executor or starting an unbounded task per visible poster.
     nonisolated private static let composeQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "Plozz native poster composition"
-        queue.maxConcurrentOperationCount = 2
+        queue.maxConcurrentOperationCount = ArtworkImageCache.artworkWorkersPerLane
         queue.qualityOfService = .userInitiated
         return queue
     }()
@@ -908,7 +909,9 @@ enum NativePosterArtworkBitmap {
     static func composeOffMain(
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool, dimming: CGFloat = 0, gradient: CGGradient? = nil,
-        aspectFit: Bool = false
+        aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false,
+        searchBadge: NativePosterSearchBadge? = nil,
+        makeOverlay: (@Sendable () -> UIImage)? = nil
     ) async -> UIImage? {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
@@ -917,9 +920,10 @@ enum NativePosterArtworkBitmap {
                     guard !cancelled.withLock({ $0 }) else { return continuation.resume(returning: nil) }
                     let image = autoreleasepool {
                         compose(
-                            source: source, overlay: overlay, size: size, scale: scale,
+                            source: source, overlay: makeOverlay?() ?? overlay, size: size, scale: scale,
                             backgroundColor: backgroundColor, clipsToArtwork: clipsToArtwork,
-                            dimming: dimming, gradient: gradient, aspectFit: aspectFit
+                            dimming: dimming, gradient: gradient, aspectFit: aspectFit, extended: extended,
+                            roundFittedCover: roundFittedCover, searchBadge: searchBadge
                         )
                     }
                     continuation.resume(returning: cancelled.withLock { $0 } ? nil : image)
@@ -930,11 +934,12 @@ enum NativePosterArtworkBitmap {
         }
     }
 
-    /// Draws the pixels. Safe off the main actor; callers validate the dimensions.
     nonisolated static func compose(
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool, dimming: CGFloat = 0, gradient: CGGradient? = nil,
-        aspectFit: Bool = false, drawOverlay: (CGContext) -> Void = { _ in }
+        aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false,
+        searchBadge: NativePosterSearchBadge? = nil,
+        drawOverlay: (CGContext) -> Void = { _ in }
     ) -> UIImage {
         #if DEBUG
         compositionCounter.withLock {
@@ -949,9 +954,9 @@ enum NativePosterArtworkBitmap {
         let bounds = CGRect(origin: .zero, size: size)
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             if !clipsToArtwork {
-                // UIKit allocates whole pixels even for fractional point sizes.
-                // Map the complete drawing into that raster so its last row and
-                // column cannot blend with the background before native focus.
+                // UIKit rounds fractional dimensions up to whole pixels. Fill that
+                // raster to avoid blending the last row or column with the
+                // background.
                 context.cgContext.scaleBy(
                     x: ceil(size.width * scale) / (size.width * scale),
                     y: ceil(size.height * scale) / (size.height * scale)
@@ -961,15 +966,23 @@ enum NativePosterArtworkBitmap {
                 background.setFill()
                 context.fill(bounds)
             }
-            if let source {
+            if let source, extended {
+                drawLandscape(source, in: context.cgContext, size: size)
+            } else if let source {
                 let ratio = aspectFit
                     ? min(size.width / source.size.width, size.height / source.size.height)
                     : max(size.width / source.size.width, size.height / source.size.height)
                 let target = CGSize(width: source.size.width * ratio, height: source.size.height * ratio)
-                source.draw(in: CGRect(
+                let rect = CGRect(
                     x: (size.width - target.width) / 2, y: (size.height - target.height) / 2,
                     width: target.width, height: target.height
-                ))
+                )
+                if roundFittedCover {
+                    context.cgContext.saveGState()
+                    UIBezierPath(roundedRect: rect, cornerRadius: PlozzTheme.Metrics.nativePosterArtworkCornerRadius).addClip()
+                }
+                source.draw(in: rect)
+                if roundFittedCover { context.cgContext.restoreGState() }
             }
             if dimming > 0 {
                 context.cgContext.setFillColor(UIColor.black.withAlphaComponent(dimming).cgColor)
@@ -987,12 +1000,10 @@ enum NativePosterArtworkBitmap {
             context.cgContext.scaleBy(x: 1, y: -1)
             drawOverlay(context.cgContext)
             context.cgContext.restoreGState()
+            if let searchBadge { drawSearchBadge(searchBadge, size: size, in: context) }
             if clipsToArtwork {
-                // Round the composed pixels once. Clipping each draw separately
-                // exposes the artwork through the badge's antialiased edge.
-                // Cover the full raster, including the extra pixel allocated for
-                // fractional point sizes. An antialiased outer eraser edge leaves
-                // a residual row/column that UIKit also treats as highlight alpha.
+                // Extend the eraser beyond the raster because UIKit treats even a
+                // faint antialiased edge as part of the focus highlight.
                 let outside = UIBezierPath(rect: bounds.insetBy(dx: -1, dy: -1))
                 outside.append(UIBezierPath(
                     roundedRect: bounds,
@@ -1003,6 +1014,53 @@ enum NativePosterArtworkBitmap {
                 UIColor.black.setFill()
                 outside.fill()
             }
+        }
+    }
+
+    nonisolated private static func drawLandscape(_ image: UIImage, in context: CGContext, size: CGSize) {
+        let geometry = ExtendedArtworkGeometry(
+            slot: size, artworkAspectRatio: ContinueWatchingCardShape.artworkAspectRatio,
+            sideCrop: ContinueWatchingCardShape.artworkSideCrop
+        )
+        let ratio = max(geometry.renderedWidth / image.size.width, geometry.pictureHeight / image.size.height)
+        let width = image.size.width * ratio, height = image.size.height * ratio
+        let rect = CGRect(x: (size.width - width) / 2, y: (geometry.pictureHeight - height) / 2,
+                          width: width, height: height)
+        image.draw(in: rect)
+        guard geometry.reflectionHeight > 0 else { return }
+        let seam = geometry.pictureHeight - ExtendedArtworkWash.seamOverlap
+        context.saveGState()
+        context.clip(to: CGRect(x: 0, y: seam, width: size.width, height: size.height - seam))
+        context.translateBy(x: 0, y: seam + geometry.pictureHeight)
+        context.scaleBy(x: 1, y: -1)
+        image.draw(in: rect)
+        context.restoreGState()
+        let stops = ExtendedArtworkWash.gradient.stops
+        guard let wash = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                    colors: stops.map { UIColor($0.color).cgColor } as CFArray,
+                                    locations: stops.map(\.location)) else {
+            PlozzLog.app.error("Unable to prepare landscape reflection gradient")
+            return
+        }
+        context.drawLinearGradient(wash, start: CGPoint(x: 0, y: seam),
+                                   end: CGPoint(x: 0, y: size.height), options: [])
+    }
+
+    nonisolated private static func drawSearchBadge(
+        _ badge: NativePosterSearchBadge, size: CGSize, in context: UIGraphicsImageRendererContext
+    ) {
+        let diameter = badge.diameter, inset = SearchPosterBadge.inset(diameter: diameter)
+        let rect = CGRect(
+            x: badge.isRightToLeft ? inset : size.width - inset - diameter, y: inset,
+            width: diameter, height: diameter
+        )
+        UIColor(white: SearchPosterBadge.discWhite, alpha: 1).setFill()
+        context.cgContext.fillEllipse(in: rect)
+
+        let configuration = UIImage.SymbolConfiguration(pointSize: SearchPosterBadge.glyphSize(diameter: diameter), weight: .semibold)
+        if let glyph = UIImage(systemName: SearchPosterBadge.glyph(for: badge.mark), withConfiguration: configuration)?
+            .withTintColor(.white, renderingMode: .alwaysOriginal) {
+            glyph.draw(in: centered(glyph.size, in: rect))
         }
     }
 }
@@ -1070,12 +1128,11 @@ enum NativePosterBitmapCache {
     }
 }
 
-/// Browse uses the same native artwork shape and aligned indicator foreground as poster rows.
 @MainActor
 enum NativeLibraryPosterBitmap {
     struct Presentation: Equatable {
         let preservesArtwork: Bool
-        let playback: MediaPlaybackIndicatorState?
+        private(set) var playback: MediaPlaybackIndicatorState?
         let symbol: MediaArtworkPlaceholder.Symbol
         let title: String? // l10n:content — resolved provider title or spoiler-safe caption
         let hidesStatus: Bool
@@ -1093,16 +1150,28 @@ enum NativeLibraryPosterBitmap {
         let contrast: ColorSchemeContrast
         let dynamicTypeSize: DynamicTypeSize
         let legibilityWeight: LegibilityWeight?
+        let isSearchPoster: Bool
+        private(set) var searchBadge: MediaLibraryMark?
+
+        /// The same tile before any marks are drawn on it.
+        var unmarked: Presentation {
+            var plain = self
+            plain.playback = nil
+            plain.searchBadge = nil
+            return plain
+        }
 
         var indicators: MediaCardPlaybackIndicators? {
             playback.map {
-                MediaCardPlaybackIndicators(
+                let indicators = MediaCardPlaybackIndicators(
                     playback: $0, hidesStatus: hidesStatus,
                     showsProgressBar: showsProgressBars, badgeInset: 8,
                     progressHeight: metrics.progressBarHeight,
                     progressHorizontalInset: 16, progressBottomInset: 16,
                     artworkCornerRadius: PlozzTheme.Metrics.nativePosterArtworkCornerRadius
                 )
+                // Search's own badge takes the place of the library mark, never of watch state.
+                return searchBadge == nil ? indicators : indicators.withoutStatus
             }
         }
 
@@ -1128,6 +1197,17 @@ enum NativeLibraryPosterBitmap {
             contrast = environment.colorSchemeContrast
             dynamicTypeSize = environment.dynamicTypeSize
             legibilityWeight = environment.legibilityWeight
+            isSearchPoster = environment.plozzSearchPosterBadges
+            searchBadge = isSearchPoster ? playback?.searchBadge(hidesStatus: hidesStatus) : nil
+        }
+
+        var badge: NativePosterSearchBadge? {
+            searchBadge.map {
+                NativePosterSearchBadge(
+                    mark: $0, diameter: SearchPosterBadge.diameter(scale: metrics.scale),
+                    isRightToLeft: layoutDirection == .rightToLeft
+                )
+            }
         }
     }
 
@@ -1198,7 +1278,6 @@ enum NativeLibraryPosterBitmap {
         return NativePosterOverlay(image: image, placement: placement, layoutDirection: indicatorKey.layoutDirection)
     }
 
-    /// The composite for `key`, if it is still cached for this exact source image.
     static func cachedImage(source: UIImage?, key: Key) -> UIImage? {
         NativePosterBitmapCache.cachedImage(source: source, key: key)
     }
@@ -1208,31 +1287,59 @@ enum NativeLibraryPosterBitmap {
         guard let overlay = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
         let image = NativePosterArtworkBitmap.compose(
             source: source, overlay: overlay, size: key.size, scale: key.scale,
-            backgroundColor: .darkGray, clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
-            aspectFit: key.presentation.preservesArtwork
+            backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
+            clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
+            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder,
+            searchBadge: key.presentation.badge
         )
         NativePosterBitmapCache.store(image, source: source, key: key)
         return image
     }
 
-    /// Renders the SwiftUI indicator layer here, which needs the main actor, and draws the
-    /// full-size poster on a background thread. Concurrent misses for one key may both draw;
-    /// a cancelled caller stores nothing.
+    /// Draws the poster and its marks on a background thread, so new rows cost the main thread
+    /// nothing. Only folders, titled tiles and one plain tile for the rest render SwiftUI, which
+    /// needs the main actor.
+    /// Concurrent misses for one key may both draw; a cancelled caller stores nothing.
     static func composite(source: UIImage?, key: Key, environment: EnvironmentValues) async -> UIImage? {
         if let cached = cachedImage(source: source, key: key) { return cached }
         // A cell that scrolled away cancels before its indicator layer is rendered.
-        guard !Task.isCancelled,
-              let overlay = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
+        guard !Task.isCancelled else { return nil }
+        var source = source, overlay: UIImage?
+        let original = source
+        var makeOverlay: (@Sendable () -> UIImage)?
+        let presentation = key.presentation
+        // Untitled tiles look alike but for their marks, so they all start from one drawing.
+        if source == nil, presentation.title == nil, presentation.playback?.kind != .folder {
+            let plain = Key(image: nil, presentation: presentation.unmarked, size: key.size, scale: key.scale)
+            guard let tile = image(source: nil, key: plain, environment: environment) else { return nil }
+            if plain == key { return tile }
+            source = tile
+        }
+        if source != nil, presentation.playback?.kind != .folder {
+            if let indicators = presentation.indicators {
+                let layer = NativePosterArtworkBitmap.IndicatorKey(
+                    .media(indicators), environment: environment, layer: .background
+                )
+                if layer.drawsOnPoster {
+                    let inputs = layer.renderInputs, palette = layer.palette, size = key.size, scale = key.scale
+                    makeOverlay = { NativePosterArtworkBitmap.renderIndicator(inputs, size: size, scale: scale, palette: palette) }
+                }
+            }
+        } else {
+            guard let layer = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
+            overlay = layer
+        }
         let purgesBefore = NativePosterBitmapCache.observePurges()
-        // Awaited directly rather than detached, so a cell that scrolls away cancels the draw too.
         guard let image = await NativePosterArtworkBitmap.composeOffMain(
             source: source, overlay: overlay, size: key.size, scale: key.scale,
-            backgroundColor: .darkGray, clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
-            aspectFit: key.presentation.preservesArtwork
+            backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
+            clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
+            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder,
+            searchBadge: presentation.badge, makeOverlay: makeOverlay
         ),
               !Task.isCancelled else { return nil }
         if NativePosterBitmapCache.purges == purgesBefore {
-            NativePosterBitmapCache.store(image, source: source, key: key)
+            NativePosterBitmapCache.store(image, source: original, key: key)
         }
         return image
     }
@@ -1245,14 +1352,14 @@ enum NativeLibraryPosterBitmap {
             PlozzLog.app.error("Unable to composite library artwork with invalid dimensions")
             return nil
         }
-        // The full inherited environment can own library providers. Keep it out
-        // of the shared cache and release the view graph after producing pixels.
+        // The inherited environment can retain library providers, so keep the renderer and
+        // its view graph out of the shared cache.
         let active = ImageRenderer(content: Content(
             presentation: key.presentation, hasArtwork: source != nil, size: size, environment: environment
         ))
         active.scale = key.scale
-        // Materialize on the main actor before background composition. A deferred
-        // SwiftUI image can reuse placeholder pixels when the new overlay is empty.
+        // Render on the main actor before background composition. A deferred image can
+        // reuse placeholder pixels when the replacement overlay is empty.
         var overlay: UIImage?
         active.render(rasterizationScale: key.scale) { _, draw in
             overlay = NativePosterArtworkBitmap.image(

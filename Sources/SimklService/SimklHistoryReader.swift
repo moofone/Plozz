@@ -3,17 +3,54 @@ import Foundation
 
 enum SimklHistoryReadError: Error { case maxItems }
 
-/// On-demand comparison cache. It never writes to Simkl or to a media server.
-@MainActor
-final class SimklHistoryReader {
+/// This comparison cache never writes to Simkl or a media server.
+actor SimklHistoryReader {
     private typealias Entries = [Int: [TrackerHistoryObservation]]
 
     private struct Cache {
         let connectionID: String
+        let disk: TrackerHistoryBaseline?
         let activity: SimklHistoryActivity
         let entries: [SimklHistoryKind: Entries]
         let playback: [TrackerHistoryObservation]
         let snapshot: TrackerHistorySnapshot
+    }
+
+    // Keep titles with zero observations so an IDs-only removal check distinguishes planning
+    // entries from missing delta records.
+    private struct Layout: Codable, Sendable {
+        let activity: SimklHistoryActivity
+        let counts: [String: [Int: Int]]
+
+        func restore(
+            _ observations: [TrackerHistoryObservation], connectionID: String, disk: TrackerHistoryBaseline
+        ) -> Cache? {
+            do {
+                try activity.validate()
+                var remaining = observations[...]
+                var entries: [SimklHistoryKind: Entries] = [:]
+                for kind in SimklHistoryKind.allCases {
+                    for (id, count) in (counts[kind.rawValue] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                        guard id > 0, (0...remaining.count).contains(count) else {
+                            throw TrackerHistoryError.incompleteSnapshot
+                        }
+                        entries[kind, default: [:]][id] = Array(remaining.prefix(count))
+                        remaining = remaining.dropFirst(count)
+                    }
+                }
+                guard remaining.allSatisfy({ $0.recordID.hasPrefix("resume/") }) else {
+                    throw TrackerHistoryError.incompleteSnapshot
+                }
+                let snapshot = try TrackerHistorySnapshot(
+                    trackerID: "simkl", connectionID: connectionID, observations: observations, completeness: .completeResponse
+                )
+                return Cache(connectionID: connectionID, disk: disk, activity: activity,
+                             entries: entries, playback: Array(remaining), snapshot: snapshot)
+            } catch {
+                HandoffDiagnostics.emit("SIMKL_HISTORY cache-unusable")
+                return nil
+            }
+        }
     }
 
     private let client: SimklClient
@@ -21,25 +58,46 @@ final class SimklHistoryReader {
     private var cache: Cache?
     private var reading = false
 
+    private var generation: UInt64 = 0
+
+    func invalidate(_ disk: TrackerHistoryBaseline?) {
+        generation &+= 1
+        cache = nil
+        disk?.remove()
+    }
+
     init(client: SimklClient, includesListStates: Bool = false) {
         self.client = client
         self.includesListStates = includesListStates
     }
 
     func snapshot(
-        accessToken: String, connectionID: String,
+        accessToken: String, connectionID: String, disk: TrackerHistoryBaseline? = nil,
         validateScope: @MainActor @escaping () throws -> Void
     ) async throws -> TrackerHistorySnapshot {
         try Task.checkCancellation()
-        try validateScope()
+        try await validateScope()
         guard !reading else { throw TrackerHistoryError.stalePreview }
         reading = true
         defer { reading = false }
-        if cache?.connectionID != connectionID { cache = nil }
+        let disk = includesListStates ? nil : disk
+        if cache?.connectionID != connectionID || cache?.disk != disk { cache = nil }
+        let version = generation
+        let restore = cache == nil ? disk : nil
+        async let saved = restore?.load(Layout.self)
         let before = try await activity(accessToken: accessToken, validateScope: validateScope)
-        // Without both activity timestamps there is no watermark for reuse or a delta.
-        let baseline = before.all != nil && cache?.activity.all != nil ? cache : nil
-        if let baseline, baseline.activity == before { return baseline.snapshot }
+        var baseline = cache
+        if let saved = await saved, let disk, before.all != nil {
+            baseline = saved.activity.restore(saved.observations, connectionID: connectionID, disk: disk)
+        }
+        try await validateScope()
+        try Task.checkCancellation()
+        guard generation == version else { throw TrackerHistoryError.stalePreview }
+        if let baseline, before.all != nil, baseline.activity == before {
+            cache = baseline
+            return baseline.snapshot
+        }
+        if let previous = baseline?.activity, try !before.canApplyDelta(from: previous) { baseline = nil }
         var entries = baseline?.entries ?? [:]
         var playback = baseline?.playback ?? []
         for kind in SimklHistoryKind.allCases {
@@ -56,7 +114,6 @@ final class SimklHistoryReader {
                     kind: kind, since: nil, idsOnly: true,
                     accessToken: accessToken, validateScope: validateScope
                 )
-                // New IDs absent from the delta are evidence of a missed update, not empty history.
                 guard Set(remaining.keys).isSubset(of: Set(entries[kind, default: [:]].keys)) else {
                     throw TrackerHistoryError.incompleteSnapshot
                 }
@@ -69,7 +126,8 @@ final class SimklHistoryReader {
             }
         }
         if refreshPlayback {
-            // Reconcile the current set: a delta cannot reveal removed/resumed playbacks.
+            // Reconcile the full playback set because deltas cannot reveal removed or
+            // resumed playbacks.
             let data = try await read(
                 path: "/sync/playback", query: [.init(name: "limit", value: "10000")],
                 accessToken: accessToken, validateScope: validateScope
@@ -93,8 +151,15 @@ final class SimklHistoryReader {
             trackerID: "simkl", connectionID: connectionID, observations: observations, completeness: .completeResponse
         )
         try Task.checkCancellation()
-        try validateScope()
-        cache = .init(connectionID: connectionID, activity: before, entries: entries, playback: playback, snapshot: snapshot)
+        try await validateScope()
+        guard generation == version else { throw TrackerHistoryError.stalePreview }
+        if let disk, before.all != nil {
+            let counts = Dictionary(uniqueKeysWithValues: entries.map { ($0.key.rawValue, $0.value.mapValues(\.count)) })
+            disk.save(Layout(activity: before, counts: counts), observations: observations)
+        } else {
+            disk?.remove()
+        }
+        cache = .init(connectionID: connectionID, disk: disk, activity: before, entries: entries, playback: playback, snapshot: snapshot)
         return snapshot
     }
 
@@ -152,12 +217,12 @@ final class SimklHistoryReader {
         validateScope: @MainActor @escaping () throws -> Void
     ) async throws -> Data {
         try Task.checkCancellation()
-        try validateScope()
+        try await validateScope()
         let data = try await client.historyResponse(path: path, query: query, accessToken: accessToken) {
             try await validateScope()
         }
         try Task.checkCancellation()
-        try validateScope()
+        try await validateScope()
         return data
     }
 }

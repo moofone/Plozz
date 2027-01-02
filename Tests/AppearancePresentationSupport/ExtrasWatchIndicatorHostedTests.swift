@@ -11,6 +11,23 @@ import XCTest
 
 @MainActor
 final class ExtrasWatchIndicatorHostedTests: XCTestCase {
+    func testLoadingExtrasOccupySpaceOnFirstLayoutButEmptyExtrasDoNot() {
+        func height(_ state: LoadState<[MediaExtra]>) -> CGFloat {
+            #if os(tvOS)
+            let view = ExtrasRowView(
+                state: state, parent: MediaItem(id: "parent", title: "Movie", kind: .movie),
+                onSelect: { _ in }, onRetry: {}
+            )
+            #else
+            let view = PlozziOSExtrasSection(state: state, inset: 0, onSelect: { _ in }, onRetry: {})
+            #endif
+            let host = UIHostingController(rootView: view.fixedSize(horizontal: false, vertical: true))
+            return host.sizeThatFits(in: CGSize(width: 960, height: 1080)).height
+        }
+        XCTAssertGreaterThan(height(.loading), height(.empty))
+        XCTAssertEqual(height(.loaded([])), height(.empty))
+    }
+
     func testExtrasHonorBothIndicatorModesAndLiveWatchStateChanges() async throws {
         let item = try await extraItem()
         for indicator in WatchStatusIndicator.allCases {
@@ -151,7 +168,6 @@ final class ExtrasWatchIndicatorHostedTests: XCTestCase {
             format.preferredRange = .standard
             return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
                 image.draw(at: .zero)
-                // Watched badges occupy the installed foreground; unwatched flags remain baked in.
                 if !button.indicatorView.isHidden {
                     button.indicatorView.image?.draw(in: CGRect(origin: .zero, size: image.size))
                 }
@@ -241,7 +257,8 @@ private struct ExtraStatusFixture: View {
                 let extra = MediaExtra(item: item, kind: .behindTheScenes)
                 #if os(tvOS)
                 ExtrasRowView(
-                    state: .loaded([extra]), leadingInset: 0, onSelect: { _ in }, onRetry: {}
+                    state: .loaded([extra]), parent: MediaItem(id: "parent", title: "Movie", kind: .movie),
+                    leadingInset: 0, onSelect: { _ in }, onRetry: {}
                 )
                 #else
                 PlozziOSExtrasSection(state: .loaded([extra]), inset: 0, onSelect: { _ in }, onRetry: {})

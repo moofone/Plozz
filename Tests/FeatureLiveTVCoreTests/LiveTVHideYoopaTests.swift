@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Hiding a channel through the existing hidden-channels feature, with the real provider row names of the Yoopa feeds.
+/// Hiding a channel through the existing hidden-channels feature, for two feeds of the same channel.
 @MainActor
 final class LiveTVHideYoopaTests: XCTestCase {
     private final class Store: LiveTVPreferencesStoring, @unchecked Sendable {
@@ -12,23 +12,23 @@ final class LiveTVHideYoopaTests: XCTestCase {
         func save(_ preferences: LiveTVPreferences) throws { value = preferences }
     }
 
-    private func row(_ id: String, _ number: Int, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ id: String, _ number: Int, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: number, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
     }
 
-    private var lineup: [LiveTVPrototypeChannel] {
+    private var lineup: [LiveTVChannel] {
         [
-            row("fr", 1, "CA FR: YOOPA HD", "CA| GENERAL FR"),
-            row("ca", 2, "CA: YOOPA", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            row("keep", 3, "CA: CBC CALGARY HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+            row("fr", 1, "CA FR: YOOPA HD", "CA| ENTERTAINMENT FR"),
+            row("ca", 2, "CA: YOOPA", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            row("keep", 3, "CA: CBC CALGARY HD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ")
         ]
     }
 
     func testHidingBothYoopaFeedsRemovesThemEverywhereAndShowRestoresThem() throws {
         let store = Store()
         let channels = lineup
-        let model = LiveTVPrototypeModel(channels: channels, preferencesStore: store)
+        let model = LiveTVModel(channels: channels, preferencesStore: store)
         model.toggleFavorite("fr")
         model.toggleFavorite("ca")
         model.toggleFavorite("keep")
@@ -57,7 +57,7 @@ final class LiveTVHideYoopaTests: XCTestCase {
         XCTAssertEqual(Set(store.value.hiddenChannels.map(\.name)), ["CA FR: YOOPA HD", "CA: YOOPA"])
 
         // Persistence round trip.
-        let reloaded = LiveTVPrototypeModel(channels: channels, preferencesStore: store)
+        let reloaded = LiveTVModel(channels: channels, preferencesStore: store)
         XCTAssertEqual(reloaded.visibleChannels.map(\.id), ["keep"])
         XCTAssertEqual(reloaded.hiddenChannelIDs, ["fr", "ca"])
 

@@ -10,13 +10,13 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let server = LiveTVServerSource(id: "server-one", name: "IPTV", accountID: "account")
 
-    /// What a real provider list holds: country prefixes on names, "24/7" rows whose country is only in their group,
+    /// A mixed list: country prefixes on names, "24/7" rows whose country is only in their group,
     /// a country with no prefix at all, and a country that is not in the default lineup.
     private var list: [ServerLiveTVChannel] {
         [
             ServerLiveTVChannel(id: "n1", name: "CA EN: CTV HD", groups: ["CA| CANADA"]),
             ServerLiveTVChannel(id: "n2", name: "US: ESPN", groups: ["US| SPORTS"]),
-            ServerLiveTVChannel(id: "n3", name: "24/7: 30 ROCK", groups: ["US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]),
+            ServerLiveTVChannel(id: "n3", name: "24/7: SPIN CITY", groups: ["US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]),
             ServerLiveTVChannel(id: "n4", name: "24/7: Bad Girls", groups: ["UK| 24/7 DRAMA"]),
             ServerLiveTVChannel(id: "n5", name: "DE: Das Erste", groups: ["DE| GERMANY"]),
             ServerLiveTVChannel(id: "n6", name: "FR: TF1", groups: ["FR| FRANCE"]),
@@ -27,7 +27,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
 
     /// Published display names (the country prefix and quality tags are cleaned off).
     private let keptNames: Set<String> = [
-        "CTV", "ESPN", "24/7: 30 ROCK", "24/7: Bad Girls", "Ultra HD Nature"
+        "CTV", "ESPN", "24/7: SPIN CITY", "24/7: Bad Girls", "Ultra HD Nature"
     ]
 
     private func authorized(_ provider: LineupServerProvider) -> LiveTVAuthorizedServerProvider {
@@ -38,11 +38,11 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
 
     private func imports(
         _ provider: LineupServerProvider, lastSeen: (any LiveTVLastSeenStoring)? = nil
-    ) -> (LiveTVPrototypeImportModel, LiveTVLineupState) {
+    ) -> (LiveTVImportModel, LiveTVLineupState) {
         let context = authorized(provider)
-        let model = LiveTVPrototypeImportModel(
+        let model = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: lastSeen)
-        let lineup = LiveTVLineupState(store: nil)
+        let lineup = LiveTVLineupState.canadaUSAndUK()
         model.lineupState = lineup
         return (model, lineup)
     }
@@ -50,7 +50,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
     func testServerLineupNeverMapsPreparesOrRequestsGuidesForLeftOutRows() async throws {
         let provider = LineupServerProvider(channels: list)
         let (imports, lineup) = imports(provider)
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         XCTAssertEqual(Set(model.channels.map(\.name)), keptNames, "only the lineup's rows are published")
@@ -67,8 +67,8 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
     }
 
     func testServerRowsTakeTheirCountryFromTheGroupWhenTheNameHasNone() {
-        let result = LiveTVLineupFilter.apply(.standard, to: list)
-        XCTAssertTrue(result.kept.contains { $0.name == "24/7: 30 ROCK" }, "US| 24/7 group is the US")
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: list)
+        XCTAssertTrue(result.kept.contains { $0.name == "24/7: SPIN CITY" }, "US| 24/7 group is the US")
         XCTAssertTrue(result.kept.contains { $0.name == "24/7: Bad Girls" }, "UK| 24/7 group is the UK")
         XCTAssertFalse(result.kept.contains { $0.name == "24/7: Le Chef" }, "FR| 24/7 group is France")
         XCTAssertEqual(result.summary.keptByCountry, ["CA": 1, "US": 2, "GB": 1])
@@ -78,7 +78,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
     func testSavedServerCatalogueIsNarrowedToTheLineupBeforeItIsMapped() async throws {
         let provider = LineupServerProvider(channels: list)
         let (imports, lineup) = imports(provider)
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.restoreCachedServerCatalogs(into: model)
         XCTAssertEqual(Set(model.channels.map(\.name)), keptNames)
         XCTAssertEqual(Set(imports.serverChannelReferences.values.map(\.channelID)), ["n1", "n2", "n3", "n4", "n8"])
@@ -86,7 +86,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
     }
 
     func testFullCanadianCacheReplaces150RowPreviewBeforeLiveReadFinishes() async throws {
-        let rows = (1...587).map { ServerLiveTVChannel(id: "n\($0)", name: "CA: Station \($0)", groups: ["CA| GENERAL EN"]) }
+        let rows = (1...587).map { ServerLiveTVChannel(id: "n\($0)", name: "CA: Station \($0)", groups: ["CA| ENTERTAINMENT EN"]) }
         let started = expectation(description: "Live lineup held")
         let provider = LineupServerProvider(channels: rows, suspendsChannels: started)
         let catalog = try LiveTVServerCatalog(source: server, context: authorized(provider), channels: rows)
@@ -95,7 +95,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
             sources: [.init(sourceID: server.id, accountID: server.accountID, kind: .iptv, entries: entries, viewerScopeID: "viewer")],
             browse: .init(categories: [], categoryCounts: [:], totalCount: 150))
         let (imports, lineup) = imports(provider, lastSeen: LineupLastSeenStore(snapshot))
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 10)
         XCTAssertEqual(model.guideChannels.count, 587)
@@ -117,7 +117,7 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
         let started = expectation(description: "Lineup read suspended")
         let suspended = LineupServerProvider(channels: list, suspendsChannels: started)
         let (imports, _) = imports(suspended, lastSeen: LineupLastSeenStore(snapshot))
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 3)
         XCTAssertEqual(Set(model.channels.map(\.name)), keptNames, "the last-seen rows are cut to the lineup")
@@ -132,13 +132,13 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
             ServerLiveTVChannel(id: "e3", name: "NO EVENT STREAMING", groups: ["DE| PPV"]),
             ServerLiveTVChannel(id: "e4", name: "DE: Event Horizon TV", groups: ["DE| Documentaries"])
         ]
-        let result = LiveTVLineupFilter.apply(.standard, to: rows)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
         XCTAssertEqual(result.kept.map(\.id), ["e1"], "an idle slot or a channel that only says 'event' is not an event to keep")
         XCTAssertEqual(result.summary.keptAlways, 1)
     }
 
     func testAppliedLogLineNamesWhyRowsWereKeptAndDropped() {
-        let result = LiveTVLineupFilter.apply(.standard, to: list)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: list)
         let fields = result.summary.logFields(source: "iptv")
         XCTAssertTrue(fields.contains("source=iptv read=8 kept=5 dropped=3"), fields)
         XCTAssertTrue(fields.contains("byReason=country:4,region:0,nocountry:1,always:0,adult:0"), fields)

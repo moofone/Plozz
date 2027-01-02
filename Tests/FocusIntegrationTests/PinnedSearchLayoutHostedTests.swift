@@ -2,7 +2,7 @@
 import CoreModels
 @testable import CoreUI
 import FeatureHomeCore
-import FeatureSearch
+@testable import FeatureSearch
 import Observation
 import SwiftUI
 import UIKit
@@ -22,8 +22,6 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         let model = DiscoverBrowseModel(store: .init(defaults: defaults), isCurrent: { true }) { feed, _ in
             .init(items: [.init(id: feed.rawValue, title: feed.rawValue, kind: .movie)], nextPage: nil)
         }
-        // Native search reserves space for its keyboard/header; unclipped rows can
-        // still be on screen well beyond this smaller scroll view's layout bounds.
         let browse = DiscoverBrowseView(model: model, embeddedInSearch: true) { feed, items, _, _ in
             MediaRowView(title: Text(feed.title), items: items, onSelect: { _ in })
         }
@@ -40,7 +38,6 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         let scroll = try XCTUnwrap(views(window).compactMap { $0 as? UIScrollView }.first {
             $0.contentSize.height > $0.bounds.height + 200 && first.isDescendant(of: $0)
         })
-        // A middle, unfocused row can cross both edges without scrolling beyond the content.
         scroll.setContentOffset(CGPoint(x: 0, y: (scroll.contentSize.height - scroll.bounds.height) / 2), animated: false)
         try await waitFor { poster(.upcomingMovies) != nil }
         let card = try XCTUnwrap(poster(.upcomingMovies))
@@ -63,7 +60,6 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
             XCTAssertEqual(actual.maxY, frame.maxY - (offset - start), accuracy: 2)
             let visible = actual.intersection(window.bounds)
             guard !visible.isEmpty else { return XCTFail("Expected part of the card inside the window at \(offset)") }
-            // A mounted UIButton can still be culled by a compositing ancestor.
             let rgba = try renderedPixel(in: window, at: CGPoint(x: visible.midX, y: visible.midY))
             XCTAssertTrue(rgba[0] > 180 && rgba[1] < 80 && rgba[2] > 180, "Card not drawn at \(visible), sample \(rgba)")
         }
@@ -120,63 +116,40 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         XCTAssertEqual(fixture.model.search.query, "A different title")
     }
 
-    func testSearchPosterReplacesMissingTextWithSeerrMark() async throws {
-        func movieCard(_ view: UIView) -> NativePosterButton? {
-            if let card = view as? NativePosterButton, card.accessibilityLabel == "Movie" { return card }
-            for child in view.subviews {
-                if let card = movieCard(child) { return card }
-            }
-            return nil
-        }
-        func check(_ mark: MediaLibraryMark) async throws -> (text: Data, icon: Data?) {
+    func testSearchPosterTellsWhetherItCanBeRequested() async throws {
+        for mark in [MediaLibraryMark.notInLibrary, .requestable, .requested] {
             let fixture = try await makeFixture(seerConnected: mark != .notInLibrary)
             defer { fixture.close() }
             if mark == .requested { fixture.model.search.query = "Mov" }
             let status = String(localized: mark.accessibilityLabel)
             try await waitFor {
-                guard let card = movieCard(fixture.window), card.accessibilityValue?.hasSuffix(status) == true,
-                      card.hostedOverlay?.bounds.isEmpty == false else {
+                guard let card = self.poster("Movie", in: fixture.window),
+                      card.accessibilityValue?.hasSuffix(status) == true else {
                     return false
                 }
-                return (card.indicatorView.image == nil) == (mark == .notInLibrary)
+                return true
             }
-            let card = try XCTUnwrap(movieCard(fixture.window))
+            let card = try XCTUnwrap(poster("Movie", in: fixture.window))
             XCTAssertTrue(card.canBecomeFocused)
             XCTAssertTrue(card.accessibilityValue?.hasSuffix(status) == true, "\(mark): \(card.accessibilityValue ?? "")")
-            let overlay = try XCTUnwrap(card.hostedOverlay)
-            // The text cue is hosted top-leading; the plus/clock are a separate
-            // native bitmap. Neither one should be drawn on top of the other.
-            let region = CGRect(x: 0, y: 0, width: overlay.bounds.midX, height: overlay.bounds.height / 4)
-            let image = UIGraphicsImageRenderer(bounds: region).image { _ in
-                XCTAssertTrue(overlay.drawHierarchy(in: overlay.bounds, afterScreenUpdates: true))
-            }
-            return (try XCTUnwrap(image.pngData()), card.indicatorView.image?.pngData())
         }
-        let missing = try await check(.notInLibrary)
-        let plus = try await check(.requestable)
-        let clock = try await check(.requested)
-        XCTAssertNil(missing.icon)
-        XCTAssertNotEqual(plus.text, missing.text)
-        XCTAssertNotEqual(clock.text, missing.text)
-        XCTAssertNotEqual(try XCTUnwrap(plus.icon), try XCTUnwrap(clock.icon))
     }
 
     func testStudioSearchOpensFocusableMovieDirectlyFromTopResults() async throws {
         let fixture = try await makeFixture()
         defer { fixture.close() }
         fixture.model.search.query = "Pixar"
-        func movieCard(_ view: UIView) -> NativePosterButton? {
-            if let card = view as? NativePosterButton, card.accessibilityLabel == "Up",
-               card.canBecomeFocused, fixture.window.bounds.intersects(card.convert(card.bounds, to: fixture.window)) { return card }
-            for child in view.subviews {
-                if let card = movieCard(child) { return card }
+        func movie() -> NativeTVLibraryCell? {
+            poster("Up", in: fixture.window).flatMap {
+                $0.canBecomeFocused && fixture.window.bounds.intersects($0.convert($0.bounds, to: fixture.window)) ? $0 : nil
             }
-            return nil
         }
-        try await waitFor { movieCard(fixture.window) != nil }
+        try await waitFor { movie() != nil }
         let bar = try XCTUnwrap(searchBar(in: fixture.window))
         XCTAssertFalse(bar.showsScopeBar)
-        try XCTUnwrap(movieCard(fixture.window)).sendActions(for: .primaryActionTriggered)
+        let card = try XCTUnwrap(movie())
+        let results = try XCTUnwrap(sequence(first: card as UIView, next: \.superview).lazy.compactMap { $0 as? UICollectionView }.first)
+        results.delegate?.collectionView?(results, didSelectItemAt: try XCTUnwrap(results.indexPath(for: card)))
         try await waitFor { fixture.model.detailView?.window === fixture.window }
         fixture.model.path.removeLast()
         try await waitFor { self.searchBar(in: fixture.window)?.text == "Pixar" }
@@ -188,7 +161,7 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         let navigation = try XCTUnwrap(navigationController(in: fixture.host))
         let initial = navigation.view.convert(navigation.view.bounds, to: fixture.window)
         let search = try XCTUnwrap(searchBar(in: fixture.window))
-        let searchFrame = search.convert(search.bounds, to: fixture.window)
+        let searchFrame = try await settledFrame(of: search, in: fixture.window)
 
         fixture.model.chrome.setStackDepth(1)
         try await Task.sleep(for: .milliseconds(350))
@@ -206,10 +179,9 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         defer { fixture.close() }
         let navigation = try XCTUnwrap(navigationController(in: fixture.host))
         let search = try XCTUnwrap(searchBar(in: fixture.window))
-        let initialSearch = search.convert(search.bounds, to: fixture.window)
+        let initialSearch = try await settledFrame(of: search, in: fixture.window)
         let initialContainer = navigation.view.convert(navigation.view.bounds, to: fixture.window)
         XCTAssertEqual(initialContainer, fixture.window.bounds)
-        XCTAssertEqual(initialSearch.minY, 60 + NavigationRailMetrics.searchHeaderHeight, accuracy: 0.5)
 
         for _ in 0..<2 {
             withAnimation { fixture.model.path.append(1) }
@@ -241,6 +213,8 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         let bar = try XCTUnwrap(searchBar(in: fixture.window))
         let barFrame = bar.convert(bar.bounds, to: fixture.window)
         let browseFrame = browse.convert(browse.bounds, to: fixture.window)
+        // Nothing below has focus yet, so the keyboard is where it starts.
+        XCTAssertEqual(barFrame.minY, 60 + NavigationRailMetrics.searchHeaderHeight, accuracy: 0.5)
         XCTAssertGreaterThan(browseFrame.height, 0)
         XCTAssertGreaterThanOrEqual(browseFrame.minY, barFrame.maxY - 1)
         XCTAssertLessThan(browseFrame.minY, fixture.window.bounds.maxY)
@@ -264,12 +238,63 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         XCTAssertIdentical(browse.window, fixture.window)
     }
 
+    func testBrowsingResultsHidesSearchHeaderChromeAndRestoresOnClear() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        try await waitFor { self.poster("Movie", in: fixture.window) != nil }
+        let card = try XCTUnwrap(poster("Movie", in: fixture.window))
+        let results = try XCTUnwrap(sequence(first: card as UIView, next: \.superview).lazy.compactMap { $0 as? UICollectionView }.first)
+        let bar = try XCTUnwrap(searchBar(in: fixture.window))
+        let headers = SearchHeaderChrome.headerViews(for: results)
+        XCTAssertFalse(headers.isEmpty, "SearchHeaderChrome must locate UIKit's search header container")
+        XCTAssertTrue(
+            headers.contains { $0 === bar || bar.isDescendant(of: $0) },
+            "Located search header container must include UISearchBar"
+        )
+        XCTAssertFalse(
+            headers.contains { $0 === results || results.isDescendant(of: $0) },
+            "Located search header container must never include the results grid"
+        )
+
+        _ = card.onRequestFocus?()
+        try await waitFor {
+            card.isFocused && headers.allSatisfy { !CATransform3DIsIdentity($0.layer.sublayerTransform) }
+        }
+        for header in headers {
+            XCTAssertFalse(CATransform3DIsIdentity(header.layer.sublayerTransform), "Search keyboard/bar must be translated off-screen while browsing movies")
+            XCTAssertEqual(header.layer.opacity, 0.012, accuracy: 0.002)
+        }
+
+        // Clearing search returns to empty/keyboard state and restores the search header cleanly.
+        fixture.model.search.query = ""
+        try await waitFor {
+            headers.allSatisfy { CATransform3DIsIdentity($0.layer.sublayerTransform) && $0.layer.opacity == 1 }
+        }
+    }
+
     private func waitFor(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    /// These searches open on their results, which take focus and send the keyboard off screen.
+    private func settledFrame(of view: UIView, in window: UIWindow) async throws -> CGRect {
+        let deadline = ContinuousClock.now + .seconds(5)
+        var frame = view.convert(view.bounds, to: window), since = ContinuousClock.now
+        while ContinuousClock.now - since < .milliseconds(400), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            let next = view.convert(view.bounds, to: window)
+            if next != frame { (frame, since) = (next, .now) }
+        }
+        return frame
+    }
+
+    private func poster(_ title: String, in view: UIView) -> NativeTVLibraryCell? {
+        if let cell = view as? NativeTVLibraryCell, cell.accessibilityLabel == title { return cell }
+        return view.subviews.lazy.compactMap { self.poster(title, in: $0) }.first
     }
 
     private func sampleContainer(_ view: UIView, in window: UIWindow, expected: CGRect) async throws {

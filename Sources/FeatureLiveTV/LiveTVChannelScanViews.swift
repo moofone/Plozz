@@ -4,8 +4,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Embed in Sources or browsing controls. The host keeps the coordinator alive
-/// when this page closes, so scanning never blocks browsing or playback.
 public struct LiveTVScanSourceSection: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceID: String
@@ -45,21 +43,14 @@ public struct LiveTVScanSourceSection: View {
     }
 }
 
-/// Destination for the Sources/browsing "Check channel availability" action.
-/// Only sources already bound under the current profile's authority are shown.
 public struct LiveTVScanSourcesView: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceNames: [String: String]
     private let filterOptions: [LiveTVScanFilterOption]
     private let isLoadingCatalog: Bool
     @State private var selectedFilterID: String?
-    @State private var hasChosenFilter = false
     @Environment(\.scenePhase) private var scenePhase
-    #if os(tvOS)
     @SettingsPageDismiss private var dismissPage
-    #else
-    @Environment(\.dismiss) private var dismissPage
-    #endif
 
     public init(
         coordinator: LiveTVChannelScanCoordinator,
@@ -71,10 +62,8 @@ public struct LiveTVScanSourcesView: View {
         self.sourceNames = sourceNames
         self.filterOptions = filterOptions
         self.isLoadingCatalog = isLoadingCatalog
-        _selectedFilterID = State(initialValue: LiveTVScanFilterOption.defaultSelectionID(in: filterOptions))
     }
 
-    /// Maps both playlist and account-backed server source IDs to display names.
     public static func sourceNames(for configuration: LiveTVSourcesConfiguration) -> [String: String] {
         Dictionary(
             configuration.playlists.map { ($0.id, $0.name) }
@@ -125,10 +114,7 @@ public struct LiveTVScanSourcesView: View {
                             LiveTVScanFilterPickerView(
                                 filterOptions: filterOptions,
                                 selectedFilterID: selectedFilterID,
-                                select: { id in
-                                    hasChosenFilter = true
-                                    selectedFilterID = id
-                                }
+                                select: { selectedFilterID = $0 }
                             )
                         } label: {
                             SettingsRowLabel(
@@ -158,11 +144,7 @@ public struct LiveTVScanSourcesView: View {
             }
         }
         .onChange(of: filterOptions) { _, updated in
-            if !hasChosenFilter {
-                selectedFilterID = LiveTVScanFilterOption.defaultSelectionID(in: updated)
-            } else if let selectedFilterID, !updated.contains(where: { $0.id == selectedFilterID }) {
-                self.selectedFilterID = LiveTVScanFilterOption.defaultSelectionID(in: updated)
-            }
+            if let selectedFilterID, !updated.contains(where: { $0.id == selectedFilterID }) { self.selectedFilterID = nil }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -176,7 +158,7 @@ private struct LiveTVScanFilterPickerView: View {
     let filterOptions: [LiveTVScanFilterOption]
     let selectedFilterID: String?
     let select: (String?) -> Void
-    @Environment(\.dismiss) private var dismiss
+    @SettingsPageDismiss private var dismiss
 
     var body: some View {
         LiveTVSettingsPage(title: "Scan filter") {
@@ -353,8 +335,6 @@ private func scanFilterCountText(filterName: String, count: Int) -> Text {
     Text(verbatim: filterName) + Text(verbatim: " · ") + Text(count, format: .number)
 }
 
-/// Present only after a successful user import; Skip dismisses this offer, not
-/// the channels. Importing a source never starts network probes implicitly.
 public struct LiveTVScanImportOffer: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceID: String
@@ -541,6 +521,7 @@ public struct LiveTVScanResultsView: View {
 }
 
 private struct LiveTVScanProgressContent: View {
+    @Environment(\.themePalette) private var palette
     let coordinator: LiveTVChannelScanCoordinator
     let progress: LiveTVChannelScanProgress
 
@@ -555,7 +536,7 @@ private struct LiveTVScanProgressContent: View {
                     .settingsRowSecondary()
             }
             ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                .tint(Color.accentColor)
+                .tint(palette.accent)
                 .accessibilityIdentifier("live-tv-scan-progress")
             if let name = progress.currentChannelName, !name.isEmpty {
                 Text("Checking \(name)")
@@ -586,6 +567,7 @@ private struct LiveTVScanProgressContent: View {
 }
 
 private struct LiveTVScanMetricsStrip: View {
+    @Environment(\.themePalette) private var palette
     let reachable: Int
     let hidden: Int
     let offlinePlaceholders: Int
@@ -597,7 +579,7 @@ private struct LiveTVScanMetricsStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PlozzTheme.Spacing.small) {
             HStack(spacing: PlozzTheme.Spacing.small) {
-                LiveTVScanStatPill(title: "Live", count: reachable, tint: Color.accentColor)
+                LiveTVScanStatPill(title: "Live", count: reachable, tint: palette.accent)
                 if hidden > 0 {
                     LiveTVScanStatPill(
                         title: offlinePlaceholders == hidden && offlinePlaceholders > 0 ? "Offline" : "Hidden",
@@ -612,7 +594,7 @@ private struct LiveTVScanMetricsStrip: View {
             if certified4K > 0 || uncertified4K > 0 || !discoveredLabels.isEmpty {
                 HStack(spacing: PlozzTheme.Spacing.small) {
                     if certified4K > 0 {
-                        LiveTVScanStatPill(title: "Certified 4K", count: certified4K, tint: Color.accentColor)
+                        LiveTVScanStatPill(title: "Certified 4K", count: certified4K, tint: palette.accent)
                     }
                     if uncertified4K > 0 {
                         LiveTVScanStatPill(title: "Uncertified 4K", count: uncertified4K, tint: .orange)
@@ -681,6 +663,7 @@ private struct LiveTVScanSummary: View {
 }
 
 private struct LiveTVScanResultRow: View {
+    @Environment(\.themePalette) private var palette
     let row: LiveTVChannelScanRow
     let restore: () -> Void
 
@@ -705,7 +688,6 @@ private struct LiveTVScanResultRow: View {
                 .buttonStyle(SettingsFocusButtonStyle(size: .contained))
                 .accessibilityIdentifier("live-tv-scan-restore-channel")
             } else {
-                // Keep every result row focusable so tvOS ScrollView can scroll through the full list.
                 Button(action: {}) {
                     rowSummary
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -721,7 +703,7 @@ private struct LiveTVScanResultRow: View {
                 Text(verbatim: row.name)
                     .font(SettingsRowMetrics.titleFont)
                 if row.certification == .certified4K {
-                    badge(text: "Certified 4K", tint: Color.accentColor)
+                    badge(text: "Certified 4K", tint: palette.accent)
                 } else if row.certification == .uncertified4K {
                     badge(text: "Uncertified 4K", tint: .orange)
                     if let label = row.measuredLabel {

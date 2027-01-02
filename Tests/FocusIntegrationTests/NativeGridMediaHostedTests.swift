@@ -49,12 +49,11 @@ final class NativeGridMediaHostedTests: XCTestCase {
         let ready = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
         let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 1, section: 0)) as? NativeTVLibraryCell)
         let key = PosterArtworkReveal.animationKey
-        let first = try XCTUnwrap(descendant(NativePosterImageView.self, in: ready))
+        let first = try XCTUnwrap(descendant(PosterLiftView.self, in: ready)).picture
         XCTAssertNotNil(first.image)
         XCTAssertNil(first.layer.animation(forKey: key), "A cached first frame must not fade.")
-        let artwork = try XCTUnwrap(descendant(NativePosterImageView.self, in: cell))
+        let artwork = try XCTUnwrap(descendant(PosterLiftView.self, in: cell)).picture
         let placeholder = try XCTUnwrap(artwork.image)
-        // The middle stays inside the tile throughout the 100-point scroll.
         let center = artwork.convert(CGPoint(x: artwork.bounds.midX, y: artwork.bounds.midY), to: window)
         let tile = try renderedPosterPixel(in: window, at: center)
         XCTAssertLessThan(abs(Int(tile[0]) - Int(tile[2])), 5, "Start on the gray placeholder, not the red page.")
@@ -122,7 +121,7 @@ final class NativeGridMediaHostedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(600))
             XCTAssertTrue(cell.isFocused, "UIKit, not a SwiftUI proxy or child lockup, must own focus.")
             XCTAssertNil(descendant(TVLockupView.self, in: cell))
-            let media = try XCTUnwrap(descendant(NativePosterImageView.self, in: cell))
+            let media = try XCTUnwrap(descendant(PosterLiftView.self, in: cell)).picture
             let source = try XCTUnwrap(descendant(DetailTransitionSourceView.self, in: cell)?.reference)
             XCTAssertTrue(source.nativeArtworkView === media)
             let caption = try XCTUnwrap(descendant(SystemPosterCaption.CaptionView.self, in: cell))
@@ -184,9 +183,9 @@ final class NativeGridMediaHostedTests: XCTestCase {
                 cell.configure(item: nil, spoilerSettings: .default, environment: environment)
                 cell.updateConfiguration(using: cell.configurationState)
                 cell.layoutIfNeeded()
-                let artwork = try XCTUnwrap(descendant(NativePosterImageView.self, in: cell))
-                XCTAssertNotNil(artwork.image)
-                XCTAssertNil(artwork.indicatorView.image, "Pending metadata must not draw a playback/folder glyph.")
+                let artwork = try XCTUnwrap(descendant(PosterLiftView.self, in: cell))
+                XCTAssertNotNil(artwork.picture.image)
+                XCTAssertNil(artwork.marks.image, "Pending metadata must not draw a playback/folder glyph.")
                 XCTAssertEqual(cell.accessibilityLabel, "Loading")
                 XCTAssertTrue(cell.canBecomeFocused)
                 XCTAssertTrue(cell.accessibilityTraits.contains(.notEnabled))
@@ -287,7 +286,6 @@ final class NativeGridMediaHostedTests: XCTestCase {
         var minY = height
         var maxX = 0
         var maxY = 0
-        // Excludes the second card and the window's unrelated chrome.
         for y in 80..<min(height, 950) {
             for x in 80..<min(width, 560) {
                 let offset = (y * width + x) * 4

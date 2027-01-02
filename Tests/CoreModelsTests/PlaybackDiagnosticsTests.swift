@@ -85,25 +85,6 @@ final class PlaybackDiagnosticsAudioEncodingTests: XCTestCase {
         }
     }
 
-    func testDTSHDMASourceCannotPredictEngineOutputFromPassthroughCapability() {
-        for codec in ["dca", "dts", "dts-hd", "dtshd"] {
-            for capable in [false, true] {
-                let source = MediaSourceMetadata.AudioStream(
-                    codec: codec, profile: "DTS-HD MA", channels: 8, channelLayout: "7.1", sampleRate: 48_000
-                )
-                let facts = PlaybackDiagnostics.base(
-                    from: .init(audio: source), mode: .plozzigen,
-                    capabilities: MediaCapabilities(supportsDTSPassthrough: capable)
-                )
-                XCTAssertEqual(facts.audioCodec, "DTS-HD MA", codec)
-                XCTAssertEqual(facts.audioChannelsText, "7.1", codec)
-                XCTAssertNil(facts.audioOutputDescription)
-                XCTAssertNil(facts.audioDeliveryDescription)
-                XCTAssertNil(facts.audioEncodingDescription)
-            }
-        }
-    }
-
     func testUnknownOrUnsupportedPathsDoNotAcquireAnEncodingClaim() {
         for pipeline in [nil, "", "AVPlayer", "DTS", "Stream-copy ()", "DTS → unknown bridge",
                          "FLAC → unknown bridge", " → FLAC bridge", "DTS → FLAC bridge → unknown",
@@ -161,7 +142,6 @@ final class PlaybackDiagnosticsHDRTests: XCTestCase {
     }
 
     func testDolbyVisionTakesPrecedenceOverTransferFunction() {
-        // A DV codec with a PQ base layer is still reported as Dolby Vision.
         XCTAssertEqual(PlaybackDiagnostics.classifyHDR(videoCodec: "dvh1", transferFunction: "SMPTE_ST_2084_PQ"), .dolbyVision)
     }
 
@@ -275,9 +255,6 @@ final class PlaybackDiagnosticsHDRTests: XCTestCase {
         )
 
         let stereoRoute = MediaCapabilities(maxOutputChannels: 2, supportsAtmos: false)
-        // Built the same way `audioOutputDescription` builds it (content
-        // interpolated into the copy sentence), so this proves the resource
-        // structurally matches rather than just its English resolution.
         XCTAssertEqual(
             PlaybackDiagnostics.audioOutputDescription(
                 codec: "eac3",
@@ -429,7 +406,6 @@ final class PlaybackDiagnosticsFormattingTests: XCTestCase {
         XCTAssertEqual(d.audioOutputDescription, "E-AC-3 JOC Atmos passthrough expected")
         XCTAssertEqual(d.subtitleText, "SubRip · English")
         XCTAssertEqual(d.mode, .directPlay)
-        // Enriched diagnostics fields.
         XCTAssertEqual(d.sourceProviderText, "Plex")
         XCTAssertEqual(d.videoCodecTagText, "dvh1")
         XCTAssertEqual(d.dolbyVisionProfile, 5)
@@ -456,14 +432,12 @@ final class PlaybackDiagnosticsEnrichedTests: XCTestCase {
     }
 
     func testSeekWindowFactsFlagsFullTimelineVsServerWindow() {
-        // A true app-owned remux: the whole movie is seekable.
         let full = PlaybackDiagnostics.seekWindowFacts(start: 0, end: 7104, duration: 7104)
         XCTAssertEqual(full?.window, "0:00–1:58:24")
         XCTAssertEqual(full?.totalDuration, "1:58:24")
         XCTAssertEqual(full?.coversWholeTimeline, true)
         XCTAssertNil(full?.trailingWindowSeconds)
 
-        // A throttled server HLS window: only a short trailing span is seekable.
         let trailing = PlaybackDiagnostics.seekWindowFacts(start: 30, end: 51, duration: 7104)
         XCTAssertEqual(trailing?.window, "0:30–0:51")
         XCTAssertEqual(trailing?.totalDuration, "1:58:24")

@@ -1,5 +1,6 @@
 #if canImport(SwiftUI)
 import CoreModels
+import SharedRendering
 import SwiftUI
 
 private struct VersionPickerAudioLanguageKey: EnvironmentKey {
@@ -7,6 +8,8 @@ private struct VersionPickerAudioLanguageKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
+    @Entry var useServerVersionFormatting = false
+
     var versionPickerAudioLanguage: String? {
         get { self[VersionPickerAudioLanguageKey.self] }
         set { self[VersionPickerAudioLanguageKey.self] = newValue }
@@ -22,6 +25,8 @@ public struct MediaVersionChoiceButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.versionPickerAudioLanguage) private var preferredAudioLanguage
+    @Environment(\.useServerVersionFormatting) private var useServerFormatting
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         presentation: MediaVersion.PickerPresentation,
@@ -38,57 +43,115 @@ public struct MediaVersionChoiceButton: View {
     public var body: some View {
         Button(action: action) {
             label
+                #if os(iOS)
+                .foregroundStyle(palette.primaryText)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                #else
                 .padding(.horizontal, 6)
                 .padding(.vertical, 8)
                 #if os(tvOS)
                 .environment(\.themePalette, isFocused ? .light : palette)
                 .environment(\.colorScheme, isFocused ? .light : colorScheme)
                 #endif
+                #endif
         }
+        #if os(iOS)
+        .buttonStyle(.plain)
+        #else
         .buttonBorderShape(.roundedRectangle(radius: 16))
         .plozzActionButton(role: .secondary)
+        #endif
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var label: some View {
-        let languages = presentation.prioritizedAudioLanguages(
-            preferredLanguage: preferredAudioLanguage ?? LanguageMatch.deviceLanguageCode,
-            locale: locale
-        )
-        return HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                if let summary = presentation.summaryWithoutBadges {
-                    Text(verbatim: summary)
-                        .font(.subheadline.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if presentation.badges.isEmpty {
-                    Text("Original")
-                }
-                if let releaseName = presentation.releaseName {
-                    Text(verbatim: MediaSourceDisplayName.wrappingFileName(releaseName))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                if useServerFormatting, let description = presentation.serverDescription {
+                    Text(verbatim: description)
+                        .font(.callout)
                         .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(Text(verbatim: releaseName))
-                }
-                if !presentation.badges.isEmpty {
-                    versionBadges(languages: languages)
-                        #if os(tvOS)
-                        .environment(\.mediaBadgeScale, 1.7)
-                        #else
-                        .environment(\.mediaBadgeScale, 0.85)
-                        #endif
+                } else {
+                    standardLabel
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            #if os(iOS)
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(isSelected ? palette.accent : palette.tertiaryText)
+                .accessibilityHidden(true)
+            #else
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityHidden(true)
             }
+            #endif
         }
         .multilineTextAlignment(.leading)
+    }
+
+    @ViewBuilder
+    private var standardLabel: some View {
+        if let summary = presentation.summaryWithoutBadges {
+            Text(verbatim: summary)
+                .font(.subheadline.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+        } else if presentation.badges.isEmpty {
+            Text("Original")
+        }
+        if let releaseName = presentation.releaseName {
+            releaseLabel(releaseName)
+                .accessibilityLabel(Text(verbatim: releaseName))
+        }
+        if !presentation.badges.isEmpty {
+            versionBadges(languages: presentation.prioritizedAudioLanguages(
+                preferredLanguage: preferredAudioLanguage ?? LanguageMatch.deviceLanguageCode, locale: locale
+            ))
+            #if os(tvOS)
+            .environment(\.mediaBadgeScale, 1.7)
+            #else
+            .environment(\.mediaBadgeScale, 0.85)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func releaseLabel(_ name: String) -> some View {
+        #if os(tvOS)
+        if reduceMotion {
+            Text(verbatim: MediaSourceDisplayName.wrappingFileName(name))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            PlozzMarqueeText(
+                text: Text(verbatim: name.components(separatedBy: .newlines).joined(separator: " ")),
+                font: .caption2, color: (isFocused ? ThemePalette.light : palette).secondaryText, inset: 0, fadeWidth: 16,
+                isFocused: isFocused, playerTiming: true
+            )
+        }
+        #elseif os(iOS)
+        Text(verbatim: MediaSourceDisplayName.wrappingFileName(name))
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+        #else
+        ScrollView(.horizontal) {
+            Text(verbatim: name).lineLimit(1).fixedSize()
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .scrollIndicators(.hidden)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        #endif
     }
 
     @ViewBuilder
@@ -137,6 +200,7 @@ public struct MediaVersionChoiceButton: View {
     private var formatBadges: some View {
         ForEach(presentation.formatBadges) { badge in
             versionBadge(badge)
+                .environment(\.versionBadgeColors, true)
         }
     }
 
@@ -150,8 +214,43 @@ public struct MediaVersionChoiceButton: View {
     }
 }
 
-/// A sheet entry point shared by player and context-menu version actions.
+#if os(iOS)
+public struct MediaVersionChoiceRows: View {
+    let versions: [MediaVersion]
+    let selectedVersionID: String?
+    let onSelect: (String) -> Void
+    @Environment(\.locale) private var locale
+
+    public init(versions: [MediaVersion], selectedVersionID: String?, onSelect: @escaping (String) -> Void) {
+        self.versions = versions
+        self.selectedVersionID = selectedVersionID
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(versions) { version in
+                MediaVersionChoiceButton(
+                    presentation: .init(version, locale: locale),
+                    isSelected: version.id == selectedVersionID
+                ) {
+                    onSelect(version.id)
+                }
+                .accessibilityIdentifier("version-choice-\(version.id)")
+                .overlay(alignment: .bottom) {
+                    if version.id != versions.last?.id {
+                        Divider().padding(.leading, 16)
+                    }
+                }
+            }
+        }
+        .settingsGroupSurface(cornerRadius: MobileSettingsMetrics.groupCornerRadius)
+    }
+}
+#endif
+
 public struct MediaVersionPicker: View {
+    private let onClose: (() -> Void)?
     private let versions: [MediaVersion]
     private let selectedVersionID: String?
     private let title: LocalizedStringKey
@@ -168,8 +267,10 @@ public struct MediaVersionPicker: View {
         title: LocalizedStringKey = "Version",
         footer: LocalizedStringKey? = nil,
         loadVersions: MediaVersionInventoryLoader? = nil,
+        onClose: (() -> Void)? = nil,
         onSelect: @escaping (String) -> Void
     ) {
+        self.onClose = onClose
         self.versions = versions
         self.selectedVersionID = selectedVersionID
         self.title = title
@@ -183,20 +284,27 @@ public struct MediaVersionPicker: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     MediaVersionInventoryContent(versions: versions, loadVersions: loadVersions) { inventory in
+                        #if os(iOS)
+                        MediaVersionChoiceRows(versions: inventory, selectedVersionID: selectedVersionID) { id in
+                            close()
+                            onSelect(id)
+                        }
+                        #else
                         ForEach(inventory) { version in
                             MediaVersionChoiceButton(
                                 presentation: .init(version, locale: locale),
                                 isSelected: version.id == selectedVersionID,
                                 isFocused: focusedID == version.id
                             ) {
-                                dismiss()
+                                close()
                                 onSelect(version.id)
                             }
                             .focused($focusedID, equals: version.id)
                             .accessibilityIdentifier("version-choice-\(version.id)")
                         }
                         #if os(tvOS)
-                        .onAppear { focusedID = selectedVersionID ?? inventory.first?.id }
+                        .onAppear { focusedID = inventory.first?.id }
+                        #endif
                         #endif
                     }
                     if let footer {
@@ -214,20 +322,24 @@ public struct MediaVersionPicker: View {
             .toolbar {
                 #if os(iOS)
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
+                    Button("Close", systemImage: "xmark") { close() }
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("version-picker-close")
                 }
                 #else
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { close() }
                 }
                 #endif
             }
             #if os(tvOS)
-            .defaultFocus($focusedID, selectedVersionID ?? versions.first?.id)
+            .defaultFocus($focusedID, versions.first?.id)
             #endif
         }
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 }
 #endif

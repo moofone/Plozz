@@ -4,7 +4,6 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
-/// Owns device adjustments for one playback presentation, never an arbitrary key window.
 @MainActor
 final class PlayerTouchLevelControl {
     enum Failure: Error { case unavailable }
@@ -13,12 +12,14 @@ final class PlayerTouchLevelControl {
     private weak var screen: UIScreen?
     private var originalBrightness: CGFloat?
     private var lastBrightness: CGFloat?
-    private let readBrightness: (UIScreen) -> CGFloat
-    private let writeBrightness: (UIScreen, CGFloat) -> Void
+    private weak var dimmedScreen: UIScreen?
+    private var brightnessBeforeDimming: CGFloat?
+    private let readBrightness: @MainActor (UIScreen) -> CGFloat
+    private let writeBrightness: @MainActor (UIScreen, CGFloat) -> Void
 
     init(
-        readBrightness: @escaping (UIScreen) -> CGFloat = { $0.brightness },
-        writeBrightness: @escaping (UIScreen, CGFloat) -> Void = { $0.brightness = $1 }
+        readBrightness: @escaping @MainActor (UIScreen) -> CGFloat = { $0.brightness },
+        writeBrightness: @escaping @MainActor (UIScreen, CGFloat) -> Void = { $0.brightness = $1 }
     ) {
         self.readBrightness = readBrightness
         self.writeBrightness = writeBrightness
@@ -29,13 +30,14 @@ final class PlayerTouchLevelControl {
 
     func begin(_ kind: PlayerTouchLevel, in view: UIView) throws -> Double {
         guard let screen = view.window?.windowScene?.screen else { throw Failure.unavailable }
+        restoreAfterDimming()
         endVolume()
         switch kind {
         case .brightness:
             return Double(readBrightness(screen))
         case .volume:
-            // iOS has no direct system-volume setter. Drive the native volume control
-            // only during a user swipe; removing it restores the hardware-button HUD.
+            // iOS has no direct system-volume setter. Remove the native volume control
+            // after the swipe to restore the hardware-button HUD.
             view.addSubview(volumeView)
             volumeView.layoutIfNeeded()
             guard volumeSlider != nil else {
@@ -76,7 +78,25 @@ final class PlayerTouchLevelControl {
 
     func deactivate() {
         endVolume()
+        restoreAfterDimming()
         restoreBrightness()
+    }
+
+    func dim(_ screen: UIScreen) {
+        guard dimmedScreen !== screen else { return }
+        restoreAfterDimming()
+        dimmedScreen = screen
+        brightnessBeforeDimming = readBrightness(screen)
+        writeBrightness(screen, 0)
+    }
+
+    func restoreAfterDimming() {
+        guard let dimmedScreen, let brightnessBeforeDimming else { return }
+        if readBrightness(dimmedScreen) < 0.001 {
+            writeBrightness(dimmedScreen, brightnessBeforeDimming)
+        }
+        self.dimmedScreen = nil
+        self.brightnessBeforeDimming = nil
     }
 
     private func restoreBrightness() {
@@ -120,7 +140,6 @@ private struct PlayerTouchLevelSession: ViewModifier {
 }
 
 public extension View {
-    /// Keep brightness through episode/engine handoffs, restoring it when playback leaves the screen.
     func playerTouchLevelSession(isActive: Bool = true) -> some View {
         modifier(PlayerTouchLevelSession(isActive: isActive))
     }

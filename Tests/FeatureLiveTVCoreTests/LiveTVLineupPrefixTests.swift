@@ -17,14 +17,14 @@ final class LiveTVLineupPrefixTests: XCTestCase {
     func testUnitedKingdomRowsAreKeptByTheDefaultLineupWhateverTheSpelling() {
         let rows = [
             row("1", "UK: BBC One 4K", group: "UK| ENTERTAINMENT ᴿᴬᵂ"),
-            row("2", "UK : ITV QUIZ 4K", group: nil),
-            row("3", "Uk:  ITV Channel Islands 4K ◉", group: nil),
-            row("4", "UK: 24/7 30 ROCK 4K", group: "UK| 24/7 DRAMA ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
+            row("2", "UK : ITV QUIZ FHD", group: nil),
+            row("3", "Uk:  ITV Channel Islands FHD ◉", group: nil),
+            row("4", "UK: 24/7 SPIN CITY 4K", group: "UK| 24/7 DRAMA ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
             row("5", "Sky News", group: "GB| NEWS"),
             row("6", "Channel 4", group: "UK| GENERAL", country: "UK"),
             row("7", "Channel 5", group: "UK| GENERAL", country: "GB")
         ]
-        let result = LiveTVLineupFilter.apply(.standard, to: rows)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
         XCTAssertEqual(result.kept.map(\.id), ["1", "2", "3", "4", "5", "6", "7"])
         XCTAssertEqual(result.summary.keptByCountry["GB"], 7)
         XCTAssertEqual(result.inventory.codeCounts["GB"], 7)
@@ -37,12 +37,12 @@ final class LiveTVLineupPrefixTests: XCTestCase {
     }
 
     func testRegionPrefixesAreRegionsNotGroupsWithoutACountry() {
-        XCTAssertEqual(placement("X", group: "AFR| AFRICA VIP HD/4K"), .region("region.africa"))
-        XCTAssertEqual(placement("X", group: "AFR| SOMALI TV LIVE ᴴᴰ"), .region("region.africa"))
-        XCTAssertEqual(placement("X", group: "ASIA| HINDI"), .region("region.asia"))
-        XCTAssertEqual(placement("X", group: "ASIA| 24/7 PUNJABI"), .region("region.asia"))
-        XCTAssertEqual(placement("X", group: "KU| KURDISH DVB-T ᶠ ᴴᴰ"), .region("region.kurdistan"))
-        XCTAssertEqual(placement("X", group: "EXYU| 24/7 ᴿᴬᵂ"), .region("region.balkans"))
+        XCTAssertEqual(placement("X", group: "AFR| AFRICA FHD"), .region("region.africa"))
+        XCTAssertEqual(placement("X", group: "AFR| SOMALI TV ᶠᴴᴰ"), .region("region.africa"))
+        XCTAssertEqual(placement("X", group: "ASIA| HINDI TV"), .region("region.asia"))
+        XCTAssertEqual(placement("X", group: "ASIA| 24/7 PUNJABI TV"), .region("region.asia"))
+        XCTAssertEqual(placement("X", group: "KU| KURDISH TV ᶠᴴᴰ"), .region("region.kurdistan"))
+        XCTAssertEqual(placement("X", group: "EXYU| 24/7 ᶠᴴᴰ"), .region("region.balkans"))
         XCTAssertEqual(placement("X", group: "EU| NEWS"), .region("region.europe"))
         XCTAssertEqual(placement("X", group: "LATAM| DEPORTES"), .region("region.latin-america"))
         XCTAssertEqual(placement("X", group: "ARAB| MBC"), .region("region.arabic"))
@@ -52,19 +52,24 @@ final class LiveTVLineupPrefixTests: XCTestCase {
     }
 
     func testACountryWordInARegionGroupAssignsThatCountry() {
-        XCTAssertEqual(placement("X", group: "ASIA| BANGLADESH"), .country("BD"))
-        XCTAssertEqual(placement("X", group: "ASIA| 24/7 INDIA"), .country("IN"))
-        XCTAssertEqual(placement("X", group: "ASIA| 24/7 PAKISTAN"), .country("PK"))
-        XCTAssertEqual(placement("X", group: "ASIA| UK HEVC"), .country("GB"))
-        XCTAssertEqual(placement("X", group: "ASIA| UK"), .country("GB"))
-        XCTAssertEqual(placement("X", group: "ASIA| NEPAL"), .country("NP"))
-        XCTAssertEqual(placement("X", group: "AFR| CABO VERDE ⱽᴵᴾ"), .country("CV"))
-        XCTAssertEqual(placement("X", group: "AFR| ETHIOPIA & ERITREA"), .country("ET"))
-        XCTAssertEqual(placement("X", group: "AFR| SOMALIA"), .country("SO"))
+        XCTAssertEqual(placement("X", group: "ASIA| BANGLADESH TV"), .country("BD"))
+        XCTAssertEqual(placement("X", group: "ASIA| 24/7 INDIA TV"), .country("IN"))
+        XCTAssertEqual(placement("X", group: "ASIA| 24/7 PAKISTAN TV"), .country("PK"))
+        XCTAssertEqual(placement("X", group: "ASIA| UK FHD"), .country("GB"))
+        XCTAssertEqual(placement("X", group: "ASIA| UK TV"), .country("GB"))
+        XCTAssertEqual(placement("X", group: "ASIA| NEPAL TV"), .country("NP"))
+        XCTAssertEqual(placement("X", group: "AFR| CABO VERDE ᶠᴴᴰ"), .country("CV"))
+        XCTAssertEqual(placement("X", group: "AFR| ETHIOPIA & ERITREA TV"), .region("region.africa"), "two countries are neither alone")
+        XCTAssertEqual(placement("X", group: "AFR| SOMALIA TV"), .country("SO"))
+        XCTAssertEqual(placement("X", group: "EU| DEUTSCHLAND"), .country("DE"))
+    }
+
+    func testAnotherLanguagesCountryNameThatIsAnEnglishWordPlacesNothing() {
+        XCTAssertEqual(placement("X", group: "UK| ITV GRANADA"), .country("GB"), "not Grenada")
     }
 
     func testGroupsWithNoCountryOrRegionStayWithoutACountry() {
-        for group in ["4K| ᵁᴴᴰ ³⁸⁴⁰ᴾ", "4K| 24/7 ᵁᴴᴰ", "8K| SPORT ON AIR ⁸ᴷ", "RX| RELAX 4K ☼", "TS| TENNIS TV PPV", "WT| WORLD CRICKET",
+        for group in ["4K| ᵁᴴᴰ ²¹⁶⁰ᴾ", "4K| 24/7 ᵁᴴᴰ", "8K| SPORT CHANNELS ⁸ᴷ", "RX| RELAX FHD ☼", "TS| TENNIS TV PPV", "WT| WORLD CRICKET TV",
                       "Sport On Air", "24/7 Movies"] {
             guard case .group = placement("Some Channel", group: group) else { return XCTFail("\(group) is not a country or region") }
         }
@@ -79,18 +84,18 @@ final class LiveTVLineupPrefixTests: XCTestCase {
 
     func testRegionsAreOffByDefaultAndKeepTheirRowsWhenSelected() {
         let rows = [
-            row("1", "Gulf TV", group: "AFR| AFRICA VIP HD/4K"),
-            row("2", "Zee", group: "ASIA| HINDI"),
-            row("3", "BTV", group: "ASIA| BANGLADESH"),
+            row("1", "Gulf TV", group: "AFR| AFRICA FHD"),
+            row("2", "Zee", group: "ASIA| HINDI TV"),
+            row("3", "BTV", group: "ASIA| BANGLADESH TV"),
             row("4", "Univision", group: "US| NEWS")
         ]
-        let standard = LiveTVLineupFilter.apply(.standard, to: rows)
+        let standard = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
         XCTAssertEqual(standard.kept.map(\.id), ["4"])
         XCTAssertEqual(standard.inventory.regionCounts, ["region.africa": 1, "region.asia": 1])
-        XCTAssertEqual(standard.inventory.keptCount(by: .standard), 1)
+        XCTAssertEqual(standard.inventory.keptCount(by: .canadaUSAndUK), 1)
         XCTAssertTrue(standard.summary.keptByGroupWithoutCountry.isEmpty)
 
-        var asia = LiveTVLineup.standard
+        var asia = LiveTVLineup.canadaUSAndUK
         asia.placeIDs.insert("region.asia")
         let withAsia = LiveTVLineupFilter.apply(asia, to: rows)
         XCTAssertEqual(Set(withAsia.kept.map(\.id)), ["2", "4"], "Asia keeps the rows that only name Asia; Bangladesh is its own country")
@@ -99,8 +104,8 @@ final class LiveTVLineupPrefixTests: XCTestCase {
     }
 
     func testTheSheetListsTheNewRegionsWithTheirCounts() {
-        let rows = [row("1", "A", group: "KU| KURDISH NEWS HD/4K"), row("2", "B", group: "ASIA| TAMIL"), row("3", "C", group: "ASIA| HINDI")]
-        let inventory = LiveTVLineupFilter.apply(.standard, to: rows).inventory
+        let rows = [row("1", "A", group: "KU| KURDISH NEWS FHD"), row("2", "B", group: "ASIA| TAMIL TV"), row("3", "C", group: "ASIA| HINDI TV")]
+        let inventory = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).inventory
         let counts = Dictionary(uniqueKeysWithValues: LiveTVLineupPlace.regions.map { ($0.id, inventory.count(ofRegion: $0)) })
         XCTAssertEqual(counts["region.asia"], 2)
         XCTAssertEqual(counts["region.kurdistan"], 1)
@@ -117,10 +122,10 @@ final class LiveTVLineupPrefixTests: XCTestCase {
 
     func testTheLogPrintsEveryGroupPrefixWithItsClassAndTheTopNoCountryGroups() {
         let rows = [
-            row("1", "A", group: "ASIA| HINDI"), row("2", "B", group: "ASIA| BANGLADESH"), row("3", "C", group: "UK| NEWS"),
+            row("1", "A", group: "ASIA| HINDI TV"), row("2", "B", group: "ASIA| BANGLADESH TV"), row("3", "C", group: "UK| NEWS"),
             row("4", "D", group: "4K| UHD"), row("5", "E", group: "Sport On Air")
         ]
-        let fields = LiveTVLineupFilter.apply(.standard, to: rows).summary.logFields(source: "iptv")
+        let fields = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).summary.logFields(source: "iptv")
         XCTAssertTrue(fields.contains("prefixes="), fields)
         XCTAssertTrue(fields.contains("ASIA:region=1"), fields)
         XCTAssertTrue(fields.contains("ASIA:country=1"), fields)
@@ -130,14 +135,14 @@ final class LiveTVLineupPrefixTests: XCTestCase {
         XCTAssertEqual(LiveTVLineupSummary().logFields(source: "x", topGroups: 30).contains("noCountryGroups="), true)
     }
 
-    /// Name prefixes of this provider that are not an ISO code, each checked against its channel names in the sim's list.
+    /// Name prefixes that are not an ISO code, beside the ISO codes.
     func testProviderAliasesAndEveryIsoPrefixReadAsTheirCountry() {
         let expected: [String: String] = [
-            "UK: ITV": "GB", "Uk:  ITV Channel Islands": "GB", "UK : ITV QUIZ 4K": "GB", "ARG: CANAL 9": "AR", "BAN: ZEE BANGLA": "BD",
-            "UGA: ADOM TV": "UG", "SOM: HORYAAL TV": "SO", "ARM: SHANT TV": "AM", "ETH: EBS": "ET", "SRI: HIRU TV": "LK", "NIG: NOLLYWOOD": "NG",
-            "GHA: ADOM TV": "GH", "SEN: RTS1": "SN", "IRL: RTE ONE": "IE", "AFG: RTA SPORTS": "AF", "CHL: CHV NOTICIAS": "CL",
-            "CAM: CRTV": "CM", "CON: RTNC": "CD", "GUI: TVGE": "GN", "MOZ: TVM1": "MZ", "TOG: TVT": "TG", "NIC: CANAL 10": "NI",
-            "BU: DIEMA SPORT 3": "BG", "CG: RTV PLJEVLJA": "ME", "SR: AGRO TV": "RS", "IN-PREM: CINEMA 1 HD": "IN",
+            "UK: ITV": "GB", "Uk:  ITV Channel Islands": "GB", "UK : ITV QUIZ FHD": "GB", "ARG: CANAL 9": "AR", "BAN: ZEE BANGLA": "BD",
+            "UGA: BUKEDDE TV 9": "UG", "SOM: HORYAAL TV": "SO", "ARM: SHANT TV": "AM", "ETH: FANA TV": "ET", "SRI: RUPAVAHINI": "LK", "NIG: NOLLYWOOD": "NG",
+            "GHA: JOY NEWS 9": "GH", "SEN: TFM 9": "SN", "IRL: RTE ONE": "IE", "AFG: RTA SPORTS": "AF", "CHL: MEGA": "CL",
+            "CAM: EQUINOXE TV": "CM", "CON: DIGITAL CONGO": "CD", "GUI: RTG 1": "GN", "MOZ: STV": "MZ", "TOG: NEW WORLD TV": "TG", "NIC: CANAL 94": "NI",
+            "BU: DIEMA SPORT 3": "BG", "CG: RTV PLJEVLJA": "ME", "SR: AGRO TV": "RS", "IN-PREM: CINEMA 94 HD": "IN",
             "PAK-PREM: SHAAN CINEMA HD": "PK", "AL-VIP: KANAL 7": "AL", "PL VP: ROZRYWKA": "PL", "DE GO: DAZN 1 HD": "DE",
             "CA EN: DISNEY CHANNEL HD": "CA", "|FR| TF1": "FR", "CH: 3+ HD": "CH", "IL: 11": "IL", "NZ: CNN": "NZ", "KR: ARIRANG": "KR",
             "BH: HERCEG TV": "BA", "KN: CITIZEN TV": "KE", "PR: GOL PERU": "PE"
@@ -148,7 +153,7 @@ final class LiveTVLineupPrefixTests: XCTestCase {
         XCTAssertEqual(placement("KU: 4 KURD HD", group: nil), .region("region.kurdistan"))
         XCTAssertEqual(placement("EXYU: A NIGHTMARE", group: nil), .region("region.balkans"))
         XCTAssertEqual(placement("LA: TELEMUNDO BOSTON", group: nil), .region("region.latin-america"))
-        XCTAssertEqual(placement("CRB: SPORTSMAX", group: nil), .region("region.caribbean"))
+        XCTAssertEqual(placement("CRB: CVM TV", group: nil), .region("region.caribbean"))
         for name in ["TV: 1+1 INTERNACIONAL", "MC: 90S R&B", "SS: BEIN MOVIES", "VIP: 11 TV", "PRIME: 13EME RUE", "NEXT | #24 FLORIDA STATE",
                      "RK: 48 HOURS", "NF: NETFLIX 01", "SC: CFL Plays", "TK: AD SPORTS 1", "TF: COMEDIA", "AT&T: 123 GO!", "flohockey: 2026 Abbotsford", "## 24/7 ACTION ##", "Plain name"] {
             guard case .group = placement(name, group: nil) else { return XCTFail("\(name) is a package or a plain name, not a country") }
@@ -172,16 +177,18 @@ final class LiveTVLineupPrefixTests: XCTestCase {
         var rows = prefixes.enumerated().flatMap { index, prefix in
             (0..<3).map { row("p\(index)-\($0)", "\(prefix): Channel \($0)", group: nil) }
         }
-        rows += [row("r1", "News", group: "AFR| SOMALI"), row("r2", "News 2", group: "ASIA| HINDI"), row("r3", "BTV", group: "ASIA| BANGLADESH"),
+        rows += [row("r1", "News", group: "AFR| SOMALI"), row("r2", "News 2", group: "ASIA| HINDI TV"), row("r3", "BTV", group: "ASIA| BANGLADESH TV"),
                  row("r4", "X", group: "KU| KURDISH"), row("r5", "AR", group: nil), row("r6", "AR: MBC 1", group: nil)]
-        let inventory = LiveTVLineupFilter.apply(.standard, to: rows).inventory
-        let state = LiveTVLineupState(store: nil)
+        let inventory = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).inventory
+        let state = LiveTVLineupState.canadaUSAndUK()
         state.record(inventory: inventory, leftOut: [])
         let chips = state.sections().filter { $0.kind == .countries || $0.kind == .regions }.flatMap(\.chips)
         XCTAssertGreaterThan(chips.count, 20)
         for chip in chips {
-            let only = LiveTVLineup(placeIDs: [chip.id], removedGroupIDs: Set(inventory.groups.map(\.id)), keepsFavouritesAndRecents: false,
-                                    keepsLiveEvents: false, searchesLeftOut: false)
+            let isEveryPlace = chip.kind == .everyPlace
+            let only = LiveTVLineup(placeIDs: isEveryPlace ? [] : [chip.id], removedGroupIDs: Set(inventory.groups.map(\.id)),
+                                    keepsFavouritesAndRecents: false, keepsLiveEvents: false, searchesLeftOut: false,
+                                    includesEveryPlace: isEveryPlace)
             let kept = LiveTVLineupFilter.apply(only, to: rows).kept.count
             XCTAssertGreaterThan(kept, 0, "\(chip.title) keeps nothing")
             XCTAssertEqual(kept, chip.count, "\(chip.title): the chip counts \(chip.count) and selecting it keeps \(kept)")

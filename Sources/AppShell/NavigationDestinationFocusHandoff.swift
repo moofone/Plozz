@@ -43,12 +43,8 @@ final class NavigationDestinationFocusHandoff {
         request = nil
     }
 
-    /// How long a destination may hold its content disabled waiting to be presented. The anchor reports within two frames of
-    /// appearing; a request still open after this never will be (its anchor missed `viewDidAppear`, e.g. across a background
-    /// and resume), and the page would otherwise stay unreachable from the rail.
     static let staleAfter = Duration.milliseconds(1_500)
 
-    /// Drops `stale` if it is still the open request. Returns whether it was.
     @discardableResult
     func cancel(ifStill stale: Request) -> Bool {
         guard request == stale else { return false }
@@ -57,7 +53,6 @@ final class NavigationDestinationFocusHandoff {
     }
 }
 
-/// Reports the content's actual presentation, not the earlier selection write.
 struct NavigationDestinationPresentationAnchor: UIViewControllerRepresentable {
     let destination: NavigationRailDestination
     let request: NavigationDestinationFocusHandoff.Request?
@@ -135,8 +130,6 @@ struct NavigationDestinationPresentationAnchor: UIViewControllerRepresentable {
                 stop()
                 return
             }
-            // The first callback precedes rendering. The next crosses that commit,
-            // so focus cannot redraw the old page before the new surface is painted.
             guard crossedFrame else {
                 crossedFrame = true
                 return

@@ -5,86 +5,46 @@ import CoreGraphics
 import CoreModels
 import CoreNetworking
 
-/// The live bridge between parsed subtitle cues and the owned
-/// ``SubtitleOverlayView`` during real playback.
-///
-/// It holds the active ``SubtitleCueTimeline`` for the primary (and optional
-/// secondary/dual) track plus the resolved ``SubtitleStyle``, and exposes the
-/// currently-on-screen cues as observable state. A display-link in the player
-/// container calls ``tick(_:)`` every frame with the engine clock; the timelines
-/// recompute the active window cheaply (O(log n + k)) and this model only
-/// publishes a new cue array when a cue boundary is crossed or a live payload
-/// changes, so SwiftUI can idle while an unchanged line is held.
-///
-/// This is the runtime counterpart to the design's "engines emit cues, Plozz
-/// draws them" inversion: the model is fed by whatever produced the cues (a
-/// provider sidecar parsed by ``SubtitleCueParser`` today, an AetherEngine cue
-/// stream later) and is completely independent of the playback engine.
 @MainActor
 @Observable
 public final class LiveSubtitleModel {
-    /// Cues on screen for the primary track right now (already time-filtered).
     public private(set) var primary: [SubtitleCue] = []
-    /// Cues on screen for an optional secondary (dual-subtitle) track.
     public private(set) var secondary: [SubtitleCue] = []
-    /// `true` while a secondary (dual) subtitle track is actively selected — a
-    /// sidecar timeline or an engine live-feed. The overlay reserves the second
-    /// dual-subtitle lane only while this holds, so a *persisted* `style.secondary`
-    /// (dual appearance the viewer configured in an earlier session) can't reserve
-    /// a phantom empty lane — and shift the primary line — on a later
-    /// single-subtitle playback.
     public private(set) var hasSecondaryTrack: Bool = false
     var primaryInVideoFrame = false
-    /// The resolved appearance the overlay renders with.
     public var style: SubtitleStyle = .default
-    /// Whether the current video frame is HDR, so the overlay can clamp luminance.
     public var isHDR: Bool = false
-    /// On-screen rect of the video image (for bitmap cues / precise placement);
-    /// `nil` fills the container, which is correct for text dialogue.
     public var videoRect: CGRect?
     public var activePictureRect: CGRect?
-    /// Unstretched picture aspect when the video plane is scaled nonuniformly.
     public var sourceVideoAspectRatio: Double?
     public let controlsLayout = SubtitleControlsLayout()
 
     @ObservationIgnored private var primaryTimeline: SubtitleCueTimeline?
     @ObservationIgnored private var secondaryTimeline: SubtitleCueTimeline?
     @ObservationIgnored private var storedOffset: Double = 0
-    /// `true` when an engine pushes its own already-windowed active cues
-    /// (AetherEngine/Plozzigen) instead of us driving a sidecar timeline. In this
-    /// mode there is no `SubtitleCueTimeline` and ``tick(_:)`` time-filters the
-    /// pushed buffer — the engine emits the decoded *read-ahead* cue set (not just
-    /// the on-screen line), so the model selects the cues active at the playhead.
+    /// Aether pushes decoded cues ahead of playback, not just the visible line. Filter them
+    /// against the playhead.
     @ObservationIgnored private var isLiveFeed = false
     @ObservationIgnored private var liveFeedPermitsTimingOffsets = true
-    /// The full decoded cue buffer most recently pushed by a live engine feed.
-    @ObservationIgnored private var liveCues: [SubtitleCue] = []
-    /// Live-feed state for the SECONDARY (dual) channel, mirroring the primary
-    /// live feed above. Lets an engine that decodes a second subtitle stream
-    /// (AetherEngine/Plozzigen) push its cues for the dual line — the path that
-    /// makes dual subtitles work for embedded tracks with no sidecar URL.
+    @ObservationIgnored private var liveCues: [SubtitleCue] = [] {
+        didSet { decodedStore = nil }
+    }
+    @ObservationIgnored private var decodedStore: SubtitleCueStore?
     @ObservationIgnored private var isSecondaryLiveFeed = false
     @ObservationIgnored private var secondaryLiveCues: [SubtitleCue] = []
-    /// Last clock value seen by ``tick(_:)``, so a fresh ``updateLiveCues(_:)``
-    /// push can re-seat against the current playhead between ticks.
     @ObservationIgnored private var lastTickTime: Double = 0
+    @ObservationIgnored private var dialogueFrameDuration: Double = 0
 
     public init() {}
 
-    /// `true` when a primary (or secondary) cue stream is loaded, or an engine is
-    /// live-feeding cues, so the host can decide whether the overlay needs driving.
     public var hasContent: Bool {
         primaryTimeline != nil || secondaryTimeline != nil || isLiveFeed || isSecondaryLiveFeed
     }
 
-    /// Whether the overlay owns the primary subtitle. Native presentation
-    /// events can be drawn here without promising seek-safe timing offsets.
     public var rendersPrimary: Bool {
         primaryTimeline != nil || isLiveFeed
     }
 
-    // HDR white-point multiplication is a color operation, not opacity. Leave
-    // those frames on the existing overlay rather than dimming their alpha.
     var permitsScheduledASSArtwork: Bool {
         isLiveFeed && (!isHDR || style.hdrLuminanceScale == 1)
     }
@@ -92,8 +52,7 @@ public final class LiveSubtitleModel {
         primaryTimeline != nil || (isLiveFeed && liveFeedPermitsTimingOffsets)
     }
 
-    /// Global sync offset in seconds (positive = show subtitles later). Applied to
-    /// both tracks and forces the next ``tick(_:)`` to recompute.
+    /// The offset is in seconds; positive values delay subtitles.
     public var offset: Double {
         get { storedOffset }
         set {
@@ -103,10 +62,9 @@ public final class LiveSubtitleModel {
         }
     }
 
-    /// Loads (or, with `nil`, clears) the primary cue stream. The on-screen set is
-    /// reset to empty until the next ``tick(_:)`` seats the active cues.
     public func loadPrimary(_ stream: SubtitleCueStream?) {
         isLiveFeed = false
+        liveCues = []
         if let stream {
             primaryTimeline = SubtitleCueTimeline(stream: stream, offset: storedOffset)
         } else {
@@ -115,43 +73,56 @@ public final class LiveSubtitleModel {
         primary = []
     }
 
-    /// Switches the model into **live-feed** mode: drops any sidecar timeline and
-    /// lets an engine push its decoded cue buffer via ``updateLiveCues(_:)``, which
-    /// ``tick(_:)`` then time-filters against the playhead. Used by Plozzigen
-    /// (AetherEngine), which decodes subtitles itself.
     public func beginLiveFeed(permitsTimingOffsets: Bool = true) {
         isLiveFeed = true
         liveFeedPermitsTimingOffsets = permitsTimingOffsets
         primaryTimeline = nil
         liveCues = []
         primary = []
-        // NOTE: deliberately does NOT touch the secondary channel. A primary
-        // track change routes through here, and the dual line (sidecar timeline
-        // OR its own engine live feed) must survive that switch. Full resets go
-        // through `clear()`.
     }
 
-    /// Replaces the live cue buffer from an engine feed and re-seats the on-screen
-    /// set against the current playhead. No-op unless ``beginLiveFeed()`` is
-    /// active, so a stray late callback can't draw over a sidecar timeline or a
-    /// cleared overlay.
     public func updateLiveCues(_ cues: [SubtitleCue]) {
         guard isLiveFeed else { return }
         liveCues = cues
         recomputeLiveActive(at: lastTickTime)
     }
 
-    /// Seats the live cues visible at `time` (engine playhead), republishing
-    /// `primary` only when the active set changes.
+    var canScheduleDecoded: Bool {
+        permitsScheduledASSArtwork && liveFeedPermitsTimingOffsets && !hasSecondaryTrack && !liveCues.isEmpty
+    }
+
+    private var indexedLiveCues: SubtitleCueStore {
+        if let decodedStore { return decodedStore }
+        let store = SubtitleCueStore(cues: liveCues)
+        decodedStore = store
+        return store
+    }
+
+    func decodedChanges(for pictures: [SubtitlePicture], frameDuration: Double = 0) -> [DecodedSubtitleChange]? {
+        guard canScheduleDecoded else { return nil }
+        let store = indexedLiveCues
+        var changes: [DecodedSubtitleChange] = []
+        for picture in pictures {
+            let active = store.active(at: picture.source, offset: storedOffset, dialogueFrameDuration: frameDuration)
+            if changes.last?.cues == active { continue }
+            for cue in active {
+                if case .text(let text) = cue.body,
+                   active.count != 1 || text.layout != nil || text.rawASS != nil { return nil }
+            }
+            changes.append(.init(start: picture.presentation, cues: active))
+        }
+        return changes
+    }
+
     private func recomputeLiveActive(at time: Double) {
-        let active = liveCues.active(at: time, offset: liveFeedPermitsTimingOffsets ? storedOffset : 0)
+        let active = liveFeedPermitsTimingOffsets && dialogueFrameDuration > 0 && liveCues.first?.text != nil
+            ? indexedLiveCues.active(at: time, offset: storedOffset, dialogueFrameDuration: dialogueFrameDuration)
+            : liveCues.active(at: time, offset: liveFeedPermitsTimingOffsets ? storedOffset : 0)
         if active != primary {
             primary = active
         }
     }
 
-    /// Loads (or clears) the secondary/dual cue stream. Switches the secondary
-    /// channel out of engine-live mode: a parsed sidecar timeline takes over.
     public func loadSecondary(_ stream: SubtitleCueStream?) {
         isSecondaryLiveFeed = false
         secondaryLiveCues = []
@@ -164,11 +135,6 @@ public final class LiveSubtitleModel {
         secondary = []
     }
 
-    /// Switches the SECONDARY (dual) channel into engine live-feed mode: drops any
-    /// sidecar timeline and lets an engine push its decoded second-stream cues via
-    /// ``updateSecondaryLiveCues(_:)``. This is how dual subtitles work for
-    /// embedded tracks (Plex direct-play) that have no fetchable sidecar URL —
-    /// AetherEngine/Plozzigen demuxes and decodes the second track itself.
     public func beginSecondaryLiveFeed() {
         isSecondaryLiveFeed = true
         secondaryTimeline = nil
@@ -177,16 +143,12 @@ public final class LiveSubtitleModel {
         secondary = []
     }
 
-    /// Replaces the secondary live cue buffer from an engine feed and re-seats the
-    /// on-screen set. No-op unless ``beginSecondaryLiveFeed()`` is active.
     public func updateSecondaryLiveCues(_ cues: [SubtitleCue]) {
         guard isSecondaryLiveFeed else { return }
         secondaryLiveCues = cues
         recomputeSecondaryLiveActive(at: lastTickTime)
     }
 
-    /// Seats the secondary live cues visible at `time`, republishing `secondary`
-    /// only when the active set changes.
     private func recomputeSecondaryLiveActive(at time: Double) {
         let active = secondaryLiveCues.active(at: time, offset: storedOffset)
         if active != secondary {
@@ -194,8 +156,8 @@ public final class LiveSubtitleModel {
         }
     }
 
-    /// Drops all cue streams and clears the screen.
     public func clear() {
+        dialogueFrameDuration = 0
         isLiveFeed = false
         isSecondaryLiveFeed = false
         hasSecondaryTrack = false
@@ -207,32 +169,27 @@ public final class LiveSubtitleModel {
         secondary = []
     }
 
-    /// Advance to playback `time` (seconds). Republishes the active cues for a
-    /// track only when its on-screen set changes, so a 60 Hz call is cheap.
-    public func tick(_ time: Double) {
+    func tick(engine: any VideoEngine) {
+        dialogueFrameDuration = engine.dialogueFrameDuration
+        tick(engine.subtitlePresentationTime, elapsed: engine.currentTime)
+    }
+
+    public func tick(_ time: Double, elapsed: Double? = nil) {
+        let fileTime = elapsed ?? time
         lastTickTime = time
         if isLiveFeed {
-            // Live feed drives the PRIMARY only (the engine decodes it). Fall
-            // through so the secondary sidecar timeline below still advances.
             recomputeLiveActive(at: time)
-        } else if let p = primaryTimeline, p.update(to: time) {
+        } else if let p = primaryTimeline, p.update(to: fileTime, dialogueFrameDuration: dialogueFrameDuration) {
             primary = p.active
         }
-        // The secondary/dual line is either its own engine live feed (embedded
-        // track decoded by the engine) or a sidecar timeline — independent of the
-        // primary's source. Seat whichever is active every tick, including while
-        // the primary is a live feed, or the second line never shows.
         if isSecondaryLiveFeed {
             recomputeSecondaryLiveActive(at: time)
-        } else if let s = secondaryTimeline, s.update(to: time) {
+        } else if let s = secondaryTimeline, s.update(to: fileTime, dialogueFrameDuration: dialogueFrameDuration) {
             secondary = s.active
         }
     }
 }
 
-/// Thin SwiftUI wrapper that observes a ``LiveSubtitleModel`` and feeds the pure
-/// ``SubtitleOverlayView``. Hosted above the engine's video surface (below the
-/// transport controls) in the player container.
 struct LiveSubtitleOverlay: View {
     let model: LiveSubtitleModel
     let controls: PlayerControlsModel
@@ -249,12 +206,9 @@ struct LiveSubtitleOverlay: View {
             videoRect: model.videoRect,
             activePictureRect: model.activePictureRect,
             sourceVideoAspectRatio: model.sourceVideoAspectRatio,
-            controlsFrames: controls.subtitleLayout.frames
+            controlsFrames: controls.externalDisplayActive ? [] : controls.subtitleLayout.frames
         )
-        #if os(tvOS)
         overlay.retainsDialogueView = model.rendersPrimary && !model.primaryInVideoFrame
-            && !(scheduledArtwork != nil && model.permitsScheduledASSArtwork)
-        #endif
         return overlay.background {
             if let scheduledArtwork {
                 GeometryReader { geo in
@@ -262,7 +216,8 @@ struct LiveSubtitleOverlay: View {
                         style: style, videoRect: model.videoRect, activePictureRect: model.activePictureRect,
                         sourceAspectRatio: model.sourceVideoAspectRatio.map { CGFloat($0) },
                         controls: SubtitleOverlayGeometry.localControls(
-                            controls.subtitleLayout.frames, style: style, origin: geo.frame(in: .global).origin
+                            controls.externalDisplayActive ? [] : controls.subtitleLayout.frames,
+                            style: style, origin: geo.frame(in: .global).origin
                         )
                     ))
                 }
@@ -296,19 +251,29 @@ private struct ScheduledASSArtworkSurface: UIViewRepresentable {
     }
 }
 
-/// Keep each bitmap region on a stable layer. Replacing layers per video frame
-/// can pulse their opacity on Apple TV even when the authored pixels are opaque.
+struct DecodedSubtitleChange: Equatable {
+    let start: Double
+    let cues: [SubtitleCue]
+}
+
 final class ScheduledASSArtworkView: UIView, ScheduledASSArtworkSink {
     private struct Frame {
         let start: Double
         let images: [SubtitleImage]
         var rects: [CGRect]
     }
-    private var timeline: AVSynchronizedLayer?
+    private var clock: SubtitlePresentationClock?
+    private var timeline: CALayer?
+    private var sampleLayer: AVSampleBufferDisplayLayer?
+    private var canvas = SubtitleSampleCanvas()
+    private var drawing: Task<Void, Never>?
+    private var enqueuedThrough: Double?
+    private var usesFallback = false
+    private var decoded: [DecodedSubtitleChange] = []
+    private var decodedLayout: SubtitleOverlayGeometry.BitmapLayout?
+    private var decodedBounds = CGRect.zero
     private var frames: [Frame] = []
     private var slots: [CALayer] = []
-    // One active frame, a short preroll, and a little history for the compositor.
-    // Bound retention even if the native item clock is stopped or invalid.
     private static let maximumFrames = 64
 
     var bitmapLayout: SubtitleOverlayGeometry.BitmapLayout? {
@@ -319,38 +284,169 @@ final class ScheduledASSArtworkView: UIView, ScheduledASSArtworkSink {
         }
     }
 
-    func display(_ cues: [CoreModels.SubtitleCue], at itemTime: Double, item: AVPlayerItem) {
+    func scheduleDecoded(_ model: LiveSubtitleModel, engine: any VideoEngine) -> Bool {
+        guard model.canScheduleDecoded, let layout = bitmapLayout, !bounds.isEmpty,
+              let clock = engine.decodedSubtitleClock, clock.timebase != nil else { return stopDecoded() }
+        let now = clock.seconds
+        let pictures = engine.decodedSubtitlePictures(from: now, through: now + 0.2)
+        guard !pictures.isEmpty, let changes = model.decodedChanges(for: pictures, frameDuration: engine.dialogueFrameDuration),
+              let first = changes.first else { return stopDecoded() }
+        if layout.style.positionReference != .screen || !layout.controls.isEmpty,
+           changes.contains(where: { $0.cues.first?.text != nil }) {
+            return stopDecoded()
+        }
+        if decoded.isEmpty, changes.count == 1, first.cues.isEmpty { return false }
+        while decoded.count > 1, decoded[1].start <= first.start { decoded.removeFirst() }
+        if self.clock != clock || decodedBounds != bounds || decoded.first.map({ $0.start > first.start }) == true {
+            reset()
+        } else if decodedLayout != layout
+            || decoded.first?.cues != first.cues
+            || !changes.dropFirst().starts(with: decoded.dropFirst()) {
+            flushSamples()
+            frames.removeAll(keepingCapacity: true)
+            decoded.removeAll(keepingCapacity: true)
+        }
+        for change in changes.dropFirst(decoded.count) {
+            if case .text(let text)? = change.cues.first?.body {
+                guard let line = SubtitleOverlayView.dialogueImage(text, style: layout.style, in: bounds,
+                                                                   scale: traitCollection.displayScale) else {
+                    return stopDecoded()
+                }
+                display([], at: change.start, clock: clock, line: line)
+            } else {
+                display(change.cues, at: change.start, clock: clock)
+            }
+            decoded.append(change)
+        }
+        decodedLayout = layout
+        decodedBounds = bounds
+        return true
+    }
+
+    private func stopDecoded() -> Bool {
+        if !decoded.isEmpty { reset() }
+        return false
+    }
+
+    func display(_ cues: [CoreModels.SubtitleCue], at time: Double, clock: SubtitlePresentationClock) {
+        display(cues, at: time, clock: clock, line: nil)
+    }
+
+    private func display(_ cues: [CoreModels.SubtitleCue], at itemTime: Double, clock: SubtitlePresentationClock,
+                         line: (SubtitleImage, CGRect)?) {
         guard itemTime.isFinite else { reset(); return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        if timeline?.playerItem !== item {
+        if self.clock != clock {
             reset()
-            let timeline = AVSynchronizedLayer(playerItem: item)
-            timeline.frame = bounds
-            layer.addSublayer(timeline)
-            self.timeline = timeline
+            self.clock = clock
         }
-        let start = max(AVCoreAnimationBeginTimeAtZero, itemTime)
-        // A correction at an already queued deadline supersedes that tail.
+        var start = max(AVCoreAnimationBeginTimeAtZero, itemTime)
+        if case .software(let timebase) = clock, CMTimebaseGetRate(timebase) == 0 {
+            let held = clock.seconds
+            if held >= 0, start > held, start - held <= 1 / 90_000.0 + 1e-9 {
+                start = max(AVCoreAnimationBeginTimeAtZero, held)
+            }
+        }
+        if let last = frames.last, last.start >= start { flushSamples() }
         while let last = frames.last, last.start >= start {
             frames.removeLast()
         }
-        pruneElapsedFrames()
         if frames.count == Self.maximumFrames {
-            // Coalesce the furthest prefetched change, not the visible frame.
             frames.removeLast()
         }
         let images = cues.compactMap { cue -> SubtitleImage? in
             guard case .image(let image) = cue.body else { return nil }
             return image
         }
-        frames.append(Frame(start: start, images: images, rects: bitmapLayout?.frames(for: images, in: bounds) ?? []))
+        if let (image, rect) = line {
+            frames.append(Frame(start: start, images: [image], rects: [rect]))
+        } else {
+            frames.append(Frame(start: start, images: images, rects: bitmapLayout?.frames(for: images, in: bounds) ?? []))
+        }
+        pruneElapsedFrames()
+        if sampleLayer == nil { rebuildSlots() }
+    }
+
+    private func flushSamples() {
+        drawing?.cancel()
+        drawing = nil
+        enqueuedThrough = nil
+        sampleLayer?.sampleBufferRenderer.flush()
+    }
+
+    private func submitNext(at now: Double, clock: CMTimebase) {
+        guard !usesFallback, window != nil, !bounds.isEmpty, bitmapLayout != nil else { return }
+        if sampleLayer?.controlTimebase !== clock {
+            flushSamples()
+            sampleLayer?.removeFromSuperlayer()
+            slots.forEach { $0.removeFromSuperlayer() }
+            slots.removeAll()
+            let output = AVSampleBufferDisplayLayer()
+            output.isOpaque = false
+            output.backgroundColor = UIColor.clear.cgColor
+            output.controlTimebase = clock
+            output.frame = bounds
+            output.videoGravity = .resize
+            layer.addSublayer(output)
+            sampleLayer = output
+        }
+        guard let output = sampleLayer else { return }
+        if output.sampleBufferRenderer.status == .failed {
+            fallBackToAnimations("video renderer failed")
+            return
+        }
+        // Keep the long lookahead as cropped regions, not full 4K surfaces.
+        guard drawing == nil, let index = frames.firstIndex(where: { $0.start > (enqueuedThrough ?? -.infinity) }),
+              index < 10, frames[index].start <= now + 0.16 else { return }
+        let frame = frames[index]
+        let size = bounds.size
+        let scale = min(traitCollection.displayScale, 3840 / max(size.width, size.height),
+                        2160 / min(size.width, size.height))
+        drawing = Task(priority: .userInitiated) { [weak self, canvas] in
+            do {
+                let sample = try await canvas.makeSample(images: frame.images, rects: frame.rects,
+                                                         size: size, scale: scale, time: frame.start)
+                guard !Task.isCancelled, let self, self.sampleLayer === output else { return }
+                output.sampleBufferRenderer.enqueue(sample)
+                self.enqueuedThrough = frame.start
+                self.drawing = nil
+                self.pruneElapsedFrames()
+            } catch SubtitleSampleCanvas.Failure.busy {
+                guard !Task.isCancelled else { return }
+                self?.drawing = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.fallBackToAnimations(String(describing: error))
+            }
+        }
+    }
+
+    private func fallBackToAnimations(_ reason: String) {
+        PlozzLog.playback.error("Subtitle sample presentation unavailable: \(reason)")
+        usesFallback = true
+        flushSamples()
+        sampleLayer?.removeFromSuperlayer()
+        sampleLayer = nil
         rebuildSlots()
     }
 
     private func rebuildSlots() {
-        guard let first = frames.first, let last = frames.last else { return }
+        guard let first = frames.first, let last = frames.last, let clock else { return }
+        if timeline == nil {
+            let fallback: CALayer
+            switch clock {
+            case .player(let item): fallback = AVSynchronizedLayer(playerItem: item)
+            case .software:
+                fallback = CALayer()
+                fallback.speed = 0
+                fallback.timeOffset = clock.seconds
+            }
+            fallback.frame = bounds
+            layer.addSublayer(fallback)
+            timeline = fallback
+        }
         let duration = last.start - first.start + 1
         let times = frames.map { NSNumber(value: ($0.start - first.start) / duration) }
         let count = frames.map(\.images.count).max() ?? 0
@@ -378,8 +474,6 @@ final class ScheduledASSArtworkView: UIView, ScheduledASSArtworkSink {
                 animation.isRemovedOnCompletion = false
                 slot.add(animation, forKey: key)
             }
-            // A missing region has empty bounds. Keep every contents keyframe a
-            // CGImage; null entries can invalidate the whole image animation.
             schedule("contents", frames.map { $0.images.indices.contains(index) ? $0.images[index].cgImage : placeholder })
             schedule("bounds", rects.map { NSValue(cgRect: CGRect(origin: .zero, size: $0.size)) })
             schedule("position", rects.map { NSValue(cgPoint: $0.origin) })
@@ -387,29 +481,48 @@ final class ScheduledASSArtworkView: UIView, ScheduledASSArtworkSink {
     }
 
     func pruneElapsedFrames() {
-        guard frames.count > 1, let now = timeline?.playerItem?.currentTime().seconds, now.isFinite else { return }
-        while frames.count > 1, frames[1].start < now - 0.5 {
+        guard !frames.isEmpty, let clock else { return }
+        let now = clock.seconds
+        guard now.isFinite else { return }
+        if case .software = clock { timeline?.timeOffset = now }
+        while frames.count > 1, frames[1].start <= now {
             frames.removeFirst()
         }
+        if let timebase = clock.timebase { submitNext(at: now, clock: timebase) }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let timeline else { return }
+        guard decoded.isEmpty else { return }
+        guard clock != nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        timeline.frame = bounds
+        timeline?.frame = bounds
+        var changed = sampleLayer?.frame != bounds
+        sampleLayer?.frame = bounds
         for i in frames.indices {
-            frames[i].rects = bitmapLayout?.frames(for: frames[i].images, in: bounds) ?? []
+            let rects = bitmapLayout?.frames(for: frames[i].images, in: bounds) ?? []
+            if frames[i].rects != rects { changed = true }
+            frames[i].rects = rects
         }
-        rebuildSlots()
+        if changed { flushSamples() }
+        pruneElapsedFrames()
+        if sampleLayer == nil { rebuildSlots() }
         CATransaction.commit()
     }
 
     func reset() {
+        decoded.removeAll()
+        decodedLayout = nil
+        flushSamples()
+        usesFallback = false
+        canvas = SubtitleSampleCanvas()
+        sampleLayer?.removeFromSuperlayer()
+        sampleLayer = nil
         timeline?.removeFromSuperlayer()
-        timeline?.playerItem = nil
+        (timeline as? AVSynchronizedLayer)?.playerItem = nil
         timeline = nil
+        clock = nil
         frames.removeAll()
         slots.removeAll()
     }

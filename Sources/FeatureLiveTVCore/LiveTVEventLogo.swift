@@ -1,7 +1,5 @@
 import Foundation
 
-/// A numbered league tag identifies an event's brand, not a station or a programme.
-/// Only read the header: a team name, venue or sponsor in the event title isn't evidence.
 enum LiveTVEventLogo: String {
     case milb, wnba
 
@@ -12,8 +10,6 @@ enum LiveTVEventLogo: String {
         }
     }
 
-    // Public-domain originals verified on Commons. The MiLB item has no P154;
-    // don't substitute Major League Baseball or infer a team from the slot number.
     var file: String {
         switch self {
         case .milb: "Minor League Baseball Logo.svg"

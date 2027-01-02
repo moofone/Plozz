@@ -2,8 +2,6 @@ import Foundation
 
 public enum LiveChannelPlaybackFailure: Equatable, Sendable {
     case startupTimedOut
-    /// The audio plays and the engine reports a video track, but no frame was ever decoded.
-    /// `codec` is the engine's four-character video codec name, or nil when unknown.
     case videoNotDecoded(codec: String?)
     case bufferingTimedOut
     case recoveryExhausted
@@ -52,8 +50,6 @@ public enum LiveChannelPlaybackFailure: Equatable, Sendable {
         }
     }
 
-    /// The Details field for a video that never decoded: a closed four-character codec name
-    /// (`avc1`, `hvc1`), never anything the engine reported verbatim.
     var videoNotDecodedCodecField: String? {
         guard case .videoNotDecoded(let codec) = self else { return nil }
         let name = codec?.lowercased() ?? ""
@@ -90,12 +86,9 @@ public enum LiveChannelPlaybackFailure: Equatable, Sendable {
     }
 }
 
-/// Captured before stopping the engine, then retained by the presenting guide.
 public struct LiveChannelFailureReport: Equatable, Sendable {
     public let failure: LiveChannelPlaybackFailure
     public let diagnostic: PlaybackFailureDiagnostic?
-    /// What the loopback relay saw of the provider, for failures no typed error was recorded for
-    /// (a timeout, an ended stream). Ignored when `diagnostic` carries its own delivery evidence.
     public let delivery: PlaybackDeliveryEvidence?
 
     public init(
@@ -107,7 +100,6 @@ public struct LiveChannelFailureReport: Equatable, Sendable {
         self.delivery = delivery
     }
 
-    /// The relay evidence this report explains itself with: the typed failure's own, else the stream's.
     public var deliveryEvidence: PlaybackDeliveryEvidence? { diagnostic?.evidence?.delivery ?? delivery }
 
     public var message: LocalizedStringResource {
@@ -156,9 +148,6 @@ public struct LiveChannelFailureReport: Equatable, Sendable {
 }
 
 extension PlaybackDeliveryEvidence {
-    /// The provider's part in a stream that never showed video, or stopped: what the relay actually observed,
-    /// or nil when it observed nothing conclusive. `sinceVideo` limits a refusal to the recent requests, since
-    /// a live stream recovers from transient segment errors long before it stalls or ends.
     func observedCause(sinceVideo: Bool) -> LocalizedStringResource? {
         let failures = sinceVideo
             ? recent.filter { $0.outcome == .upstreamFailure || ($0.status ?? 0) >= 400 }

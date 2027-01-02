@@ -40,7 +40,7 @@ import CoreUI
 import SwiftUI
 import UIKit
 
-/// A hosted render of Set Up My Channels (the real sheet, 1080p units) measured against the mockup's `lineupLayout`: title at the panel
+/// A hosted render of Set Up My Channels (the real sheet, 1080p units) measured against the mockup's lineup layout: title at the panel
 /// padding, the count before Apply at the line's end, the search row at 170, the countries as words in the column after the section names.
 @MainActor
 final class LiveTVGlassLineupScreenHostedTests: XCTestCase {

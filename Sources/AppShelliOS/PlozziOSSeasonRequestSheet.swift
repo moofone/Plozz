@@ -3,7 +3,6 @@ import CoreModels
 import CoreUI
 import SwiftUI
 
-/// The request-only season manager shared by Home and detail heroes.
 struct PlozziOSSeasonRequestSheet: View {
     @Environment(\.dismiss) private var dismiss
     let series: MediaItem
@@ -111,14 +110,12 @@ struct PlozziOSSeasonRowArtwork: View {
         if let librarySeason = row.librarySeasons.first {
             PlozziOSDownloadThumbnail(item: librarySeason, style: .season, fallbackPoster: row.requestState?.posterURL)
         } else {
-            let coverage = row.requestState?.coverageStatus
-            let missing = !row.hasLibraryContent && coverage != .available && coverage != .partiallyAvailable
             SeasonDownloadRowArtwork(showsMediaEdge: false) {
                 PlozziOSSeasonPickerArtwork(
                     references: (row.requestState?.posterURL.map { [.remote($0)] } ?? [])
                         + series.artworkReferences(for: .poster)
                         + (row.catalogSeriesPosterURL.map { [.remote($0)] } ?? []),
-                    variant: .posterCard, isMissing: missing
+                    variant: .posterCard, isMissing: row.showsMissingArtwork
                 )
             }
         }
@@ -136,12 +133,9 @@ struct PlozziOSSeasonPickerArtwork: View {
         if !references.isEmpty, spoilerMode != .placeholder {
             FallbackAsyncImage(references: references, prefersPrimaryReference: true, variant: variant) { image in
                 if isMissing {
-                    outline.background {
-                        ArtworkFillImage(image)
-                            .blur(radius: spoilerMode == .blur ? 10 : 0, opaque: true)
-                            .saturation(0)
-                            .opacity(0.25)
-                    }
+                    ArtworkFillImage(image)
+                        .blur(radius: spoilerMode == .blur ? 10 : 0, opaque: true)
+                        .missingLibraryArtwork()
                 } else {
                     ArtworkFillImage(image)
                 }

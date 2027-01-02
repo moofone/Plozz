@@ -304,8 +304,6 @@ final class MusicNowPlayingOwnershipTests: XCTestCase {
         XCTAssertEqual(publisher.activations, 1)
         XCTAssertEqual(controller.currentTrack?.id, "track", "Takeover preserves the queue")
 
-        // A new explicit queue request may reclaim transport; asynchronous
-        // completion of the old request must never do so.
         controller.play(tracks: [MusicTrack(id: "other", title: "Other")], startIndex: 0,
                         resolveStreamURL: { _ in nil })
         XCTAssertTrue(publisher.isActive)
@@ -318,7 +316,6 @@ final class MusicNowPlayingOwnershipTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = MusicLandingCache(directory: directory)
-        // Keep the warm snapshot observable after the request, unlike a confirmed empty response.
         let owner = MusicTestProvider(landingFailure: .serverUnreachable).resolved()
         let homeViewer = ResolvedAccount(account: owner.account, provider: owner.provider, plexHomeUserID: "child")
         let serverViewer = ResolvedAccount(account: owner.account,
@@ -340,6 +337,25 @@ final class MusicNowPlayingOwnershipTests: XCTestCase {
         await same.load(retryDelays: [])
         XCTAssertEqual(same.state.value?.playlists.map(\.id), ["mine"])
     }
+
+    #if os(tvOS) || os(iOS)
+    func testSearchAlbumRestoresOnlyItsOwnLibraryArtworkForDisplay() throws {
+        let owner = MusicTestProvider().resolved()
+        let other = MusicTestProvider(userID: "other")
+        let accounts = [ResolvedAccount(account: Account(id: "other", from: other.session), provider: other), owner]
+        let resource = try XCTUnwrap(URL(string: "https://music.example/cover"))
+        func cover(_ url: URL, account: String) -> URL? {
+            let hit = MusicSearchHit.album(.init(id: "album", title: "Dawn", artworkURL: url, sourceAccountID: account))
+            let card = MusicSearchResultView(hit: hit, accounts: accounts) {}
+            guard case .album(let album) = card.hit else { XCTFail("Expected album"); return nil }
+            return album.artworkURL
+        }
+        XCTAssertEqual(cover(resource, account: "account"), resource.appendingPathComponent("user"))
+        XCTAssertNil(cover(resource, account: "removed"))
+        let publicCover = try XCTUnwrap(URL(string: "https://art.example/cover"))
+        XCTAssertEqual(cover(publicCover, account: "account"), publicCover)
+    }
+    #endif
 
     func testSearchOpensDetailsOrQueuesOnlyAnAuthorizedSong() {
         let context = MusicContext(accounts: [MusicTestProvider().resolved()])
@@ -365,8 +381,6 @@ final class MusicNowPlayingOwnershipTests: XCTestCase {
         XCTAssertEqual(controller.queue, [song])
         XCTAssertEqual(presentations, 1)
         XCTAssertEqual(pushed, [.album(album)])
-        // Reselecting the same song after dismissal is a new presentation,
-        // not another page in Search or a second occurrence in the queue.
         select(.track(song))
         XCTAssertEqual(presentations, 2)
         XCTAssertEqual(controller.queue, [song])
@@ -560,6 +574,10 @@ final class MusicNowPlayingOwnershipTests: XCTestCase {
         func playbackInfo(for itemID: String) async throws -> PlaybackRequest { throw AppError.notFound }
         func reportPlayback(_ progress: PlaybackProgress, event: PlaybackEvent) async throws {}
         func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? { nil }
+        func ownsPersistedImageURL(_ url: URL) -> Bool { url.host == "music.example" && url.path == "/cover" }
+        func reauthenticatedImageURL(_ url: URL, maxWidth: Int?) -> URL? {
+            ownsPersistedImageURL(url) ? url.appendingPathComponent(session.userID) : nil
+        }
     }
 }
 
@@ -708,13 +726,7 @@ final class MusicTrackSubtitleTests: XCTestCase {
     }
 }
 
-/// Authority matrix for caching a *negative* (no synced lyrics) resolve. These
-/// guard the v2→v5 cache-poisoning regression history — particularly H1a, where
-/// a background prefetch (title-only fallback disabled) that finds nothing for a
-/// track filed under a different artist must NOT cache an authoritative negative,
-/// or it suppresses the visible play's full fallback for 7 days.
 final class LyricsNegativeAuthorityTests: XCTestCase {
-    /// Baseline: every needed source answered with full effort → authoritative.
     func testFullEffortReachableNegativeIsAuthoritative() {
         XCTAssertTrue(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -727,9 +739,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// H1a: a prefetch that skipped the title-only fallback while a duration was
-    /// available is reduced-effort — the fallback that finds different-artist
-    /// filings never ran — so its negative is NOT authoritative.
     func testPrefetchWithoutTitleOnlyFallbackIsNotAuthoritative() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -742,9 +751,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// Without a usable duration the visible resolve couldn't run the title-only
-    /// fallback either (it's duration-gated), so a fallback-disabled negative is
-    /// as complete as it'll get and stays authoritative.
     func testFallbackDisabledButNoDurationStaysAuthoritative() {
         XCTAssertTrue(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -757,8 +763,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// An unreachable server (offline/DNS/TLS) can never produce a trusted
-    /// negative regardless of the other signals.
     func testUnreachableServerIsNeverAuthoritative() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: false,
@@ -771,7 +775,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// LRCLIB skipped purely for a missing artist → incomplete → not authoritative.
     func testMissingArtistSkipIsNotAuthoritative() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -784,8 +787,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// LRCLIB available but unreachable (throttled/cancelled mid-skip) → the song
-    /// it might have had goes unconfirmed → not authoritative.
     func testAvailableButUnreachableLRCLIBIsNotAuthoritative() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -798,10 +799,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// B / H1b: lyrics were turned OFF, so LRCLIB was skipped and only the server
-    /// was consulted. That skip is a temporary user setting, not a verdict — the
-    /// server-only negative must NOT be cached as authoritative, or enabling
-    /// lyrics and replaying would keep reading the poisoned negative for 7 days.
     func testLyricsDisabledServerOnlyNegativeIsNotAuthoritative() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,
@@ -814,9 +811,6 @@ final class LyricsNegativeAuthorityTests: XCTestCase {
         ))
     }
 
-    /// The disabled-skip guard holds even with no usable duration: re-enabling
-    /// lyrics should still trigger a fresh LRCLIB lookup, so the negative formed
-    /// while disabled is never authoritative.
     func testLyricsDisabledStaysNonAuthoritativeWithoutDuration() {
         XCTAssertFalse(LyricsNegativeAuthority.isAuthoritative(
             serverReachable: true,

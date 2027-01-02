@@ -7,8 +7,6 @@ import RatingsService
 import SharedRendering
 import SwiftUI
 
-/// One decoded-image budget across the active libraries. Lookups and invalidation
-/// stay local to each library, even for two accounts using identical URLs.
 @MainActor
 final class MacArtworkMemory {
     private final class Entry: NSObject {
@@ -24,7 +22,6 @@ final class MacArtworkMemory {
     }
 
     private let cache = NSCache<NSString, Entry>()
-    // The cache can evict under memory pressure. Never retain its contents for diagnostics.
     private let entries = NSHashTable<Entry>.weakObjects()
     var byteCount: Int {
         entries.allObjects.reduce(0) { total, entry in
@@ -38,7 +35,6 @@ final class MacArtworkMemory {
 
     func setLimit(_ limit: Int) {
         cache.totalCostLimit = limit
-        // Changing NSCache's limit doesn't guarantee eviction until the next insertion.
         if byteCount > limit { clear() }
     }
 
@@ -76,7 +72,6 @@ final class MacArtworkMemory {
     }
 }
 
-/// Household state belongs to the session, not the current profile or Settings window.
 @MainActor @Observable
 final class MacMetadataRuntime {
     let acceptsOnlineLookups: Bool
@@ -88,6 +83,7 @@ final class MacMetadataRuntime {
     let artworkMemory: MacArtworkMemory
     let artwork: ArtworkRouter
     let details: DetailMetadataResolver
+    let schedules: SeriesScheduleResolver
     let shareComposition: ShareMetadataComposition
     let providerRuntime: MetadataProviderRuntime
     let providerConfig: @Sendable () -> MetadataProviderConfig
@@ -97,7 +93,7 @@ final class MacMetadataRuntime {
     private let validator: @Sendable (String) async -> TMDBKeyValidationResult
     private let diskCache: MetadataDiskCache
     private let initialBudget: Task<Void, Never>
-    private(set) var credentialRevision = 0
+    private(set) var lookupRevision = 0
     weak var catalog: ShareCatalogCoordinator?
 
     static func live(defaults: UserDefaults = .standard) -> MacMetadataRuntime {
@@ -110,9 +106,11 @@ final class MacMetadataRuntime {
          diskCache: MetadataDiskCache = MetadataDiskCache(directory: nil),
          baseline: MetadataEnrichmentConfig = .resolved(),
          providerBaseline: MetadataProviderConfig = .init(tmdb: .disabled),
+         schedules: SeriesScheduleResolver = .shared,
          acceptsOnlineLookups: Bool = false,
          validator: @escaping @Sendable (String) async -> TMDBKeyValidationResult = { _ in .unreachable }) {
         self.acceptsOnlineLookups = acceptsOnlineLookups
+        self.schedules = schedules
         let store = MetadataProviderSettingsStore(defaults: defaults)
         let keys = TMDBUserKeyStore(secureStore: secureStore)
         let runtime = MetadataProviderRuntime.makeDefault()
@@ -131,7 +129,6 @@ final class MacMetadataRuntime {
         artworkConfig = access
         shareComposition = ShareMetadataComposition(enrichmentConfig: config, providerConfig: active, providerRuntime: runtime)
         details = DetailMetadataResolver(providerConfig: active, settingsStore: store, runtime: runtime, baseline: baseline)
-        // The router checks the live enabled set and order on every lookup.
         artwork = ArtworkRouter(config: access(), cache: diskCache, enrichmentBaseline: baseline, settingsStore: store)
         let budgets = CacheBudgetSettingsModel(store: CacheBudgetSettingsStore(defaults: defaults))
         cacheBudget = budgets
@@ -202,7 +199,6 @@ final class MacMetadataRuntime {
         providers.settings.setLists(enabled: next.enabled, disabled: next.disabled)
     }
 
-    /// Drafts and verification results expire with the editor, not the household.
     func makeKeyEditor() -> TMDBUserKeyModel {
         TMDBUserKeyModel(store: keyStore, validator: validator) { [providerRuntime] previous in
             if let id = TMDbAccess.userToken(previous).credentialID {
@@ -221,7 +217,7 @@ final class MacMetadataRuntime {
         guard editor.storageErrorMessage == nil else { return }
         await artwork.reconfigure(artworkConfig())
         ratingServices.removeAll()
-        credentialRevision += 1
+        lookupRevision += 1
     }
 
     func applyCacheBudgets(_ settings: CacheBudgetSettings) async {
@@ -239,6 +235,7 @@ final class MacMetadataRuntime {
         await artwork.clearMemoryCache()
         await providerRuntime.resultCache.clear()
         await diskCache.clear()
+        lookupRevision += 1
     }
 
     func diagnosticsSnapshot() async -> MetadataEnrichmentDiagnosticsSnapshot {
@@ -277,6 +274,11 @@ struct MacMetadataSettings: View {
             Form {
                 MacMetadataProviderEditor(access: access)
                 MacMetadataKeySection(access: access)
+                if FanartKeys.project != nil {
+                    MacSettingsSection(title: "Fanart.tv", systemImage: "key") {
+                        FanartKeyEditor { access.current }
+                    }
+                }
                 MacMetadataDiagnostics(access: access)
                 MacSettingsSection(title: SettingsCopy.attributions, systemImage: "doc.text") {
                     ForEach(MetadataSourceAttribution.all.filter(\.isRequired)) { credit in
@@ -322,18 +324,23 @@ private struct MacMetadataProviderEditor: View {
         if custom {
             let sections = runtime.sections
             MacSettingsSection(title: "Priority", systemImage: "arrow.up.arrow.down") {
-                ForEach(MetadataProviderListLogic.listItems(for: sections), id: \.self) { item in
+                let items = MetadataProviderListLogic.listItems(for: sections).filter { $0 != .disabledPlaceholder }
+                MacReorderRows(order: items) { item, _ in
+                    item.element.map { MetadataSourceAttribution.for($0)?.name ?? $0.rawValue.capitalized }
+                } move: { from, to in
+                    if access.current { runtime.move(from: from, to: to, in: sections) }
+                } content: { item in
                     switch item {
                     case .element(let source):
-                        MacMetadataSourceRow(access: access, source: source, enabled: sections.enabled)
+                        MacMetadataSourceRow(access: access, source: source, enabled: sections.enabled.contains(source))
                     case .divider:
-                        Text("Disabled").font(.headline).moveDisabled(true)
+                        Text("Disabled").font(.headline).accessibilityAddTraits(.isHeader)
                     case .disabledPlaceholder:
-                        Text("Drag a provider here to turn it off").foregroundStyle(.secondary).moveDisabled(true)
+                        EmptyView()
                     }
                 }
-                .onMove { from, to in
-                    if access.current { runtime.move(from: from, to: to, in: sections) }
+                if sections.disabled.isEmpty {
+                    Text("Drag a provider here to turn it off").foregroundStyle(.secondary)
                 }
                 Button("Reset to Recommended", role: .destructive) { resetting = true }
                     .confirmationDialog("Discard your custom order?", isPresented: $resetting, titleVisibility: .visible) {
@@ -350,22 +357,14 @@ private struct MacMetadataProviderEditor: View {
 private struct MacMetadataSourceRow: View {
     let access: MacMetadataAccess
     let source: MetadataSource
-    let enabled: [MetadataSource]
+    let enabled: Bool
 
     var body: some View {
         let name = Text(verbatim: MetadataSourceAttribution.for(source)?.name ?? source.rawValue.capitalized)
-        HStack(spacing: 10) {
-            Toggle(isOn: Binding(get: { enabled.contains(source) }, set: { apply($0 ? .show : .hide) })) {
-                name.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .accessibilityIdentifier("metadata-enabled-\(source.rawValue)")
-            if enabled.contains(source) {
-                Button("Move Up", systemImage: "chevron.up") { apply(.moveUp) }
-                    .labelStyle(.iconOnly).help("Move Up").accessibilityHint(name).disabled(enabled.first == source)
-                Button("Move Down", systemImage: "chevron.down") { apply(.moveDown) }
-                    .labelStyle(.iconOnly).help("Move Down").accessibilityHint(name).disabled(enabled.last == source)
-            }
+        Toggle(isOn: Binding(get: { enabled }, set: { apply($0 ? .show : .hide) })) {
+            name.frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityIdentifier("metadata-enabled-\(source.rawValue)")
     }
 
     private func apply(_ action: OrderedVisibilityList.Action) {
@@ -521,7 +520,7 @@ private struct MacMetadataDiagnostics: View {
             snapshot = updated
             request = nil
         }
-        .onChange(of: runtime.credentialRevision) { if request == nil { request = .refresh } }
+        .onChange(of: runtime.lookupRevision) { if request == nil { request = .refresh } }
         MacSettingsSection(title: "Cache", systemImage: "internaldrive") {
             limitPicker("Artwork limit", key: \.artworkCacheBytes, options: [16, 32, 64, 128, 256])
                 .macSetting("artwork-cache-budget")

@@ -2,7 +2,7 @@ import UIKit
 import XCTest
 
 /// Phase B of the Live TV remote map (`.pi-brief/remote-nav-brief.md`): the filter list (G9, L1–L6, R8), its options (O1, O2), move
-/// mode (M1, M2) and the Info panel (I1, I3, I4). Drives the production `LiveTVPrototypeView` (the `--live-root-fixture` guide inside the
+/// mode (M1, M2) and the Info panel (I1, I3, I4). Drives the production `LiveTVView` (the `--live-root-fixture` guide inside the
 /// pinned sidebar shell) with `XCUIRemote` only. `--live-root-filters` gives the profile four Smart Guides (Alpha, Bravo, Charlie
 /// and the Debug seed "Canada News") so the list starts the same every launch. Every press asserts the focused identifier and is
 /// logged in the `live-tv-filter-list-trace` attachment; the map row IDs are in the test names and trace lines.
@@ -102,7 +102,7 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         XCTAssertTrue(app.buttons[ID.heading].label.hasPrefix("My Channels"), "the heading names My Channels: \(app.buttons[ID.heading].label)")
     }
 
-    /// Owner bug (17:41): with a filter selected the list read "My Channels 22", the filter's size. My Channels is the whole lineup, so
+    /// With a filter selected the list read "My Channels 22", the filter's size. My Channels is the whole lineup, so
     /// its count is the same before and after a narrower filter is applied (the fixture's "Canada News" matches none of its channels).
     func testL2_MyChannelsCountIsTheWholeLineupWhateverFilterIsSelected() {
         launch()

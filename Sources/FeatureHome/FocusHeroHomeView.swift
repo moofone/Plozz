@@ -8,22 +8,203 @@ import FeatureHomeCore
 import HeroUI
 import MetadataKit
 
-/// One row of the Home that follows focus, as the hero needs to know it.
+#if DEBUG
+private struct ShowcaseInputDiagnostics: UIViewRepresentable {
+    let motion: FocusHeroRowMotion
+
+    func makeUIView(context: Context) -> ShowcaseTimingProbe { ShowcaseTimingProbe(motion: motion) }
+    func updateUIView(_ view: ShowcaseTimingProbe, context: Context) {}
+}
+
+private final class ShowcaseTimingProbe: UIView, UIGestureRecognizerDelegate {
+    private static let capacity = 384
+    private struct Move {
+        let focus: TimeInterval
+        let heading: UIFocusHeading
+        let row: Int
+        let start: CGFloat
+        let target: CGFloat
+        let entryTarget: Int?
+        var commit: TimeInterval = 0
+        var movement: TimeInterval = 0
+        var arrival: TimeInterval = 0
+        var longestPause: TimeInterval = 0
+    }
+
+    private weak var motion: FocusHeroRowMotion?
+    private var presses: [(TimeInterval, UInt, TimeInterval, UInt16, UInt16)] = []
+    private var events: [Move] = []
+    private var pendingEntry: Int?
+    private var lastProgress: (time: TimeInterval, y: CGFloat)?
+    private let observer = UITapGestureRecognizer()
+    private var link: UIUpdateLink?
+
+    init(motion: FocusHeroRowMotion) {
+        self.motion = motion
+        super.init(frame: CGRect(x: 100, y: 100, width: 1, height: 1))
+        isAccessibilityElement = true
+        accessibilityIdentifier = "showcase-input-diagnostics"
+        accessibilityLabel = accessibilityIdentifier // l10n:content — opt-in diagnostic identifier
+        accessibilityTraits = .staticText
+        isUserInteractionEnabled = false
+        observer.allowedTouchTypes = []
+        observer.cancelsTouchesInView = false
+        observer.delaysTouchesBegan = false
+        observer.delaysTouchesEnded = false
+        observer.allowedPressTypes = [UIPress.PressType.upArrow, .downArrow, .leftArrow, .rightArrow]
+            .map { NSNumber(value: $0.rawValue) }
+        observer.delegate = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        observer.view?.removeGestureRecognizer(observer)
+        NotificationCenter.default.removeObserver(self)
+        link?.isEnabled = false
+        link = nil
+        guard let window, let scene = window.windowScene else { return }
+        window.addGestureRecognizer(observer)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(focus(_:)), name: UIFocusSystem.didUpdateNotification, object: nil
+        )
+        let update = UIUpdateLink(windowScene: scene)
+        update.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+            if self?.sample() != true { link.isEnabled = false }
+        }
+        update.requiresContinuousUpdates = true
+        link = update
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive press: UIPress) -> Bool {
+        let heading: UIFocusHeading
+        switch press.type {
+        case .upArrow: heading = .up
+        case .downArrow: heading = .down
+        case .leftArrow: heading = .left
+        case .rightArrow: heading = .right
+        default: return false
+        }
+        let received = ProcessInfo.processInfo.systemUptime
+        var ready: UInt16 = 0
+        var attached: UInt16 = 0
+        if let motion, let position = motion.position {
+            for (i, row) in position.rows.prefix(UInt16.bitWidth).enumerated() {
+                if row.hasUsableContent { ready |= 1 << i }
+                if motion.isRowAttached(row.id) { attached |= 1 << i }
+            }
+        }
+        if presses.count == Self.capacity { presses.removeFirst(32) }
+        presses.append((press.timestamp, heading.rawValue, received, ready, attached))
+        return false
+    }
+
+    override var accessibilityValue: String? { // l10n:content — opt-in timing data
+        get {
+            let inputs = presses.map { "\($0.0) \($0.1) \($0.2)" }.joined(separator: ";")
+            let moves = events.map {
+                let target = $0.entryTarget.map { " \($0)" } ?? ""
+                return "\($0.focus) \($0.heading.rawValue) \($0.commit) \($0.row) \($0.start) \($0.target) \($0.movement) \($0.arrival) \($0.longestPause)\(target)"
+            }.joined(separator: ";")
+            let shelves = presses.map { "\($0.3) \($0.4)" }.joined(separator: ";")
+            return "\(moves)|\(inputs)|\(shelves)"
+        }
+        set {}
+    }
+
+    @objc private func focus(_ event: Notification) {
+        guard let context = event.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
+              let motion, let position = motion.position,
+              let viewport = position.viewport, let id = motion.sourceRow(of: context.nextFocusedItem),
+              let row = position.rowIDs.firstIndex(of: id) else { return }
+        let entry = context.focusHeading.isEmpty
+        if entry {
+            guard presses.last?.1 == UIFocusHeading.down.rawValue,
+                  motion.sourceRow(of: context.previouslyFocusedItem) == nil,
+                  let stage = position.showcaseMotion, stage.distance > 0 else { return }
+        }
+        if events.count == Self.capacity {
+            events.removeFirst(32)
+            pendingEntry = pendingEntry.flatMap { $0 >= 32 ? $0 - 32 : nil }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let start = entry ? -(position.showcaseMotion?.distance ?? 0) : viewport.layer.presentation()?.bounds.minY ?? .nan
+        if entry { pendingEntry = events.count }
+        let vertical = context.focusHeading == .up || context.focusHeading == .down
+        if !vertical || events.last?.heading != context.focusHeading || events.last?.arrival != 0 {
+            lastProgress = vertical ? (now, start) : nil
+        }
+        events.append(Move(focus: now, heading: context.focusHeading, row: row,
+                           start: start, target: entry ? 0 : viewport.contentOffset.y,
+                           entryTarget: entry ? position.showcaseMotion?.firstUsableRow : nil))
+        link?.isEnabled = true
+    }
+
+    private func sample() -> Bool {
+        guard let last = events.indices.last else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        for i in events.indices.reversed() {
+            if events[i].commit > 0 { break }
+            events[i].commit = now
+        }
+        if let index = pendingEntry {
+            let entry = events[index]
+            if let offset = motion?.position?.showcaseMotion?.presentedRowsOffset {
+                if entry.movement == 0 {
+                    events[index].longestPause = now - entry.focus
+                    if -offset - entry.start > 2 { events[index].movement = now }
+                }
+                if abs(offset) < 2 {
+                    events[index].arrival = now
+                    pendingEntry = nil
+                }
+            }
+            if now - entry.focus >= 5 { pendingEntry = nil }
+        }
+        let move = events[last]
+        guard move.arrival == 0, move.heading == .up || move.heading == .down else { return pendingEntry != nil }
+        if let y = motion?.position?.viewport?.layer.presentation()?.bounds.minY {
+            let direction: CGFloat = move.heading == .up ? -1 : 1
+            if let progress = lastProgress {
+                events[last].longestPause = max(move.longestPause, now - progress.time)
+                if !progress.y.isFinite || (y - progress.y) * direction > 0.5 {
+                    lastProgress = (now, y)
+                }
+            }
+            if move.movement == 0, (y - move.start) * direction > 2 { events[last].movement = now }
+            if abs(move.target - y) < 2 {
+                events[last].arrival = now
+            }
+        }
+        return pendingEntry != nil || (events[last].arrival == 0 && now - move.focus < 5)
+    }
+}
+#endif
+
 struct FocusHeroRow: Identifiable {
     let id: String
-    /// Item ids in on-screen order, to tell which way the viewer moved.
     let itemIDs: [String]
-    /// What the hero shows before anything in the row has been focused.
     let leadItem: MediaItem?
-    /// The row's titles, so their details can load before focus reaches them.
     var items: [MediaItem] = []
     var isPlaceholder: Bool = false
     var hasFocusableControls = false
-    /// The wide picture a card in this row leads with, for rows whose cards show
-    /// wide art. The hero steers its backdrop off it. `nil` for poster rows.
     var cardArtwork: ((MediaItem) -> [ArtworkReference])? = nil
     var liveChannels: [HomeLiveTVChannel] = []
     var releases: [UpcomingRelease] = []
+    var libraries: [AggregatedLibrary] = []
+    var homeInput: HomeView.ShowcaseShelfInput?
+
+    func refreshed(_ subject: FocusHeroSubject) -> FocusHeroSubject? {
+        switch subject {
+        case .item(let item):
+            items.first { $0.stablePresentationID == item.stablePresentationID }.map(FocusHeroSubject.item)
+        case .library(let library):
+            libraries.first { $0.key == library.key }.map(FocusHeroSubject.library)
+        case .liveChannel(let channel):
+            liveChannels.first { $0.id == channel.id }.map(FocusHeroSubject.liveChannel)
+        }
+    }
 
     func acceptsEntry(at index: Int) -> Bool {
         (index == 0 && isPlaceholder) || hasUsableContent
@@ -33,11 +214,9 @@ struct FocusHeroRow: Identifiable {
 
     static let initialShelfCount = 4
 
-    static func nearbyShelves(in rows: [Self], active: Int) -> Set<String> {
+    static func nearbyShelves(in rows: [Self], active: Int, adjacentOnly: Bool = false) -> Set<String> {
         let next = rows.indices.dropFirst(active).lazy.filter { rows[$0].acceptsEntry(at: $0) }
-        var ids = Set(next.prefix(initialShelfCount).map { rows[$0].id })
-        // A previously loading shelf can become the next Up destination before
-        // idle preparation reaches it. Keep native targets on both sides.
+        var ids = Set(next.prefix(adjacentOnly ? 2 : initialShelfCount).map { rows[$0].id })
         if let prior = rows.indices.prefix(active).last(where: { rows[$0].acceptsEntry(at: $0) }) {
             ids.insert(rows[prior].id)
         }
@@ -48,8 +227,6 @@ struct FocusHeroRow: Identifiable {
         rows.dropFirst(initialShelfCount).compactMap { nearby.contains($0.id) ? nil : $0.id }
     }
 
-    /// Likely destinations of one remote press. Warm full details, not the
-    /// base shelf or its posters, only for these neighbors.
     static func metadataNeighbors(in rows: [Self], active: Int, subject: MediaItem?) -> [MediaItem] {
         guard rows.indices.contains(active) else { return [] }
         let row = rows[active]
@@ -67,89 +244,52 @@ struct FocusHeroRow: Identifiable {
         return neighbors
     }
 
-    /// The picture a focused card in this row is most likely showing.
     func shownArtwork(for item: MediaItem) -> [ArtworkReference] {
         cardArtwork.map { Array($0(item).prefix(1)) } ?? []
     }
 }
 
-/// What a row reports as focus moves through it.
 struct FocusHeroRowReporter {
-    /// Focus reached the row. Synchronous, so the row pins without waiting.
     let entered: () -> Void
-    /// Focus landed on a card. Synchronous, so a row change updates the hero
-    /// with the row instead of after the settle delay.
     let cardFocused: (MediaItem) -> Void
     let focusedItem: (MediaItem) -> Void
     let focusedLibrary: (AggregatedLibrary) -> Void
     let focusedLiveChannel: (HomeLiveTVChannel) -> Void
 }
 
-/// Geometry and timing for ``FocusHeroHomeView``.
 enum FocusHeroLayout {
     static var screenHeight: CGFloat { HomeHeroLayout.screenHeight }
     static var screenWidth: CGFloat { HomeHeroLayout.screenWidth }
-    /// What shows of the next row under the pinned one: its title and the top
-    /// edge of its cards. Keep real artwork visible below the heading and its
-    /// spacing so the native focus engine can reach it with Down.
     static let nextRowPeek: CGFloat = 96
-    /// Keeps the hero column usable if a row ever measures unexpectedly tall.
     static let lowestSlotTop: CGFloat = 360
-    /// A backdrop's own shape. The art is sized to it rather than cropped to the
-    /// screen, so the whole picture shows above the rows.
     static let artAspectRatio: CGFloat = 16.0 / 9.0
-    /// How far the rows' vertical mask reaches past their layout bounds sideways,
-    /// covering the safe area and a focused card's bloom at either edge.
     static let maskHorizontalOverhang: CGFloat = 160
-    /// The gap between rows. Tighter than the classic Home's: rows here are
-    /// read one at a time, and every point saved lets the rows sit lower and
-    /// leaves the art more room.
     static let rowSpacing: CGFloat = 16
     static let rowBottomTightening: CGFloat = 12
     static let activeTitleLift: CGFloat = 20
-    /// How much of the screen's width the art takes.
     static let artWidthFraction: CGFloat = 2.0 / 3.0
-    /// The soft edge above the pinned row's title that a leaving row slides
-    /// under. Narrow, so that edge stays clear of the hero's details above it.
     static let fadeBand: CGFloat = 24
-    /// The extra rise that carries a row above the pinned one clear of the
-    /// stack mask's edge: from its resting bottom, beside the pinned title,
-    /// past the fade band above it.
     static let rowTuck: CGFloat = 110
-    /// Over how much of its own climb a leaving row gains that extra rise.
     static let rowTuckRamp: CGFloat = 300
-    /// Ignores sub-point measurement noise so a row settling can't re-lay itself out.
     static let measurementTolerance: CGFloat = 0.5
-    /// Clear space between the hero's last line and the pinned row's title.
     static let columnGap: CGFloat = 40
     static let columnTop: CGFloat = 56
     static var detailsFootprintHeight: CGFloat {
         lowestSlotTop - columnGap - columnTop
     }
-    /// Smaller than the carousel's wordmark box: the column above a pinned poster
-    /// row is short, and the description needs its lines more than the logo needs
-    /// the extra size.
     static let logoBox = HeroLogoSizing.Layout.showcase.budget
     static let logoPresentationPolicy = HeroLogoPresentationPolicy.whenResolved
-    /// How much closer a row's title sits to its cards than on the classic Home.
     static let rowTitleTightening: CGFloat = 22
-    /// Reserve the initial top-bar clearance without relaying scrolling into column layout.
     static let columnTopUnderTabBar: CGFloat = 150
     static let columnWidth: CGFloat = 900
-    /// Shared perceptual timing for the native viewport, heading, mask and hero.
-    static let rowSpringDuration: TimeInterval = 0.4
-    /// Row changes closer together than this are passing through: the hero
-    /// waits for the row focus stops on.
-    static let rowPassInterval: TimeInterval = 0.3
-    static let rowSpring = Spring(duration: rowSpringDuration, bounce: 0)
+    static let rowSpring = PlozzRowTitlePosition.spring
+    static let stageSpring = rowSpring
     static let rowAnimation = Animation.interpolatingSpring(rowSpring)
-    /// Quick enough to read as immediate as focus moves card to card, but not a cut.
+    static let rowPassInterval: TimeInterval = 0.3
+    static let legacyRowPassInterval: TimeInterval = 0.55
     static let foregroundTransitionDuration: TimeInterval = 0.15
     static let foregroundAnimation = Animation.easeOut(duration: foregroundTransitionDuration)
 
-    /// Where every pinned row's cards end: low on the screen, with just the next
-    /// row's peek beneath. Rows are anchored by this edge, so a shorter row gets
-    /// room above its title instead of sitting higher than the others.
     static func rowsBottom(rowSpacing: CGFloat) -> CGFloat {
         screenHeight - rowSpacing - nextRowPeek
     }
@@ -166,8 +306,6 @@ enum FocusHeroLayout {
         max(0, lowestSlotTop + columnOffset - columnGap - minimumTop)
     }
 
-    /// Reserve growth for a certificate and two synopsis lines before fitting
-    /// the rail. This budget is independent of which item's metadata has arrived.
     static func additionalMetadataHeight(scale: CGFloat, metadataScale: CGFloat) -> CGFloat {
         guard scale > 1 else { return 0 }
         let style = PlozzTypography.heroDescription
@@ -198,7 +336,6 @@ extension EnvironmentValues {
     }
 }
 
-/// What the hero shows.
 enum FocusHeroSubject: Equatable {
     case item(MediaItem)
     case library(AggregatedLibrary)
@@ -218,101 +355,156 @@ enum FocusHeroSubject: Equatable {
     }
 }
 
-/// Which row is pinned and what the hero shows.
-///
-/// Kept out of the view that builds the rows, so moving from row to row
-/// re-renders only what moves — the scroll destination, mask, hero column
-/// and the backdrop — and never the rows themselves. Rebuilding every row on
-/// each press is what made quick presses stutter.
 @Observable
 @MainActor
 final class FocusHeroModel {
     private(set) var hasFocusedUsableContent = false
     private(set) var activeRowID: String?
+    private(set) var preparedShelves: Set<String> = []
+    private(set) var subjectRowID: String?
     private(set) var subject: FocusHeroSubject?
-    /// The picture the focused card shows, which the backdrop avoids.
     private(set) var shownArtwork: [ArtworkReference] = []
-    private(set) var movingForward = true
-    /// What the details block shows: the subject, except that it swaps outright
-    /// when the title changes with the row. The block slides with the row then,
-    /// and crossfading as it slides would show both titles at different heights.
     private(set) var details: FocusHeroSubject?
     private(set) var detailsSwapWithRow = false
-    /// Row heights, the only thing measured. Positions are derived from them, so
-    /// moving the rows can never change what was measured.
-    private(set) var rowHeights: [String: CGFloat] = [:]
-    /// Until the viewer focuses a title the hero stands in with the first row's
-    /// first, and has to follow it as Home swaps cached rows for live ones.
     @ObservationIgnored private var hasFocusedTitle = false
-    /// When the pinned row last changed, and whether that change came hard on
-    /// the heels of another: moving quickly through rows, the hero holds its
-    /// title until the viewer stops, instead of rebuilding for every row passed.
     @ObservationIgnored private var lastRowChange = -CFTimeInterval.infinity
-    @ObservationIgnored private var passingThrough = false
-    @ObservationIgnored private var pendingShow: DispatchWorkItem?
-    @ObservationIgnored let motion = FocusHeroRowMotion()
+    @ObservationIgnored private var deferTitleUntil = -CFTimeInterval.infinity
+    @ObservationIgnored private var focusedShelf: FocusHeroRow?
+    @ObservationIgnored private var pendingShow: (work: DispatchWorkItem, row: FocusHeroRow, subject: FocusHeroSubject)?
+    @ObservationIgnored let motion: FocusHeroRowMotion
+    @ObservationIgnored private var shelfLayouts: [String: ShelfLayout] = [:]
+    @ObservationIgnored private var activeHeading: ShelfLayout?
+
+    init(navigationActivity: HomeNavigationActivity = HomeNavigationActivity()) {
+        motion = FocusHeroRowMotion(navigationActivity: navigationActivity)
+    }
+
+    @Observable fileprivate final class ShelfLayout {
+        var lifted = false
+        var height: CGFloat?
+    }
+
+    private func layout(for id: String) -> ShelfLayout {
+        if let layout = shelfLayouts[id] { return layout }
+        let layout = ShelfLayout()
+        shelfLayouts[id] = layout
+        return layout
+    }
+
+    func measuredHeight(for id: String) -> CGFloat? {
+        layout(for: id).height
+    }
+
+    func headingOffset(for id: String) -> CGFloat {
+        layout(for: id).lifted ? -FocusHeroLayout.activeTitleLift : 0
+    }
+
+    private func liftHeading(_ id: String?) {
+        let next = id.map { layout(for: $0) }
+        guard next !== activeHeading else { return }
+        activeHeading?.lifted = false
+        next?.lifted = true
+        activeHeading = next
+    }
 
     func didFocusUsableContent() {
         if !hasFocusedUsableContent { hasFocusedUsableContent = true }
     }
 
-    func activate(_ row: FocusHeroRow, in rows: [FocusHeroRow]) {
+    private func prepareShelves(in rows: [FocusHeroRow], active: Int, adjacentOnly: Bool = false) {
+        guard rows.count > FocusHeroRow.initialShelfCount else { return }
+        let nearby = FocusHeroRow.nearbyShelves(in: rows, active: active, adjacentOnly: adjacentOnly)
+        if !nearby.isSubset(of: preparedShelves) { preparedShelves.formUnion(nearby) }
+    }
+
+    func prepareIdleShelf(_ id: String) {
+        if !preparedShelves.contains(id) { preparedShelves.insert(id) }
+    }
+
+    func activate(_ row: FocusHeroRow, in rows: [FocusHeroRow], legacyTV: Bool = false) {
         if row.hasUsableContent { didFocusUsableContent() }
         if row.isPlaceholder && row.leadItem == nil {
-            pendingShow?.cancel()
+            pendingShow?.work.cancel()
             pendingShow = nil
             hasFocusedTitle = false
+            subjectRowID = nil
             subject = nil
             details = nil
             shownArtwork = []
         }
-        // Compared with the recorded row, not the resolved one: before anything is
-        // recorded the first row stands in, and a row loading in above it must not
-        // take the pin from the row that actually holds focus.
+        // The resolved row defaults to the first shelf. Compare the recorded ID so a shelf
+        // loading above the focused one can't steal the pin.
         guard activeRowID != row.id else { return }
-        let from = rows.firstIndex { $0.id == resolvedActiveRowID(in: rows) } ?? 0
+        pendingShow?.work.cancel()
+        pendingShow = nil
+        let from = activeIndex(in: rows)
         let to = rows.firstIndex { $0.id == row.id } ?? 0
-        movingForward = to >= from
         let now = CACurrentMediaTime()
-        passingThrough = now - lastRowChange < FocusHeroLayout.rowPassInterval
+        let interval = legacyTV ? FocusHeroLayout.legacyRowPassInterval : FocusHeroLayout.rowPassInterval
+        deferTitleUntil = now - lastRowChange < interval ? now + interval : -.infinity
         lastRowChange = now
-        withAnimation(FocusHeroLayout.rowAnimation) {
-            activeRowID = row.id
+        activeRowID = row.id
+        focusedShelf = row
+        if motion.position?.pinnedID != row.id {
+            motion.position?.pin(row.id)
         }
+        prepareShelves(in: rows, active: to, adjacentOnly: legacyTV)
+        if legacyTV, to > from, rows.count > FocusHeroRow.initialShelfCount {
+            let ahead = rows.dropFirst(to + 1).lazy.filter(\.hasUsableContent)
+            if let next = ahead.dropFirst().first, !preparedShelves.contains(next.id) {
+                motion.position?.prepareAfterCommit { [weak self, id = next.id] in
+                    guard let self, let position = motion.position, let activeRowID,
+                          let active = position.rowIDs.firstIndex(of: activeRowID),
+                          position.rows.dropFirst(active + 1).lazy.filter(\.hasUsableContent).prefix(2)
+                            .contains(where: { $0.id == id }) else { return }
+                    prepareIdleShelf(id)
+                }
+            }
+        }
+        liftHeading(row.id)
         HeroFocusDiagnostics.emit("FHOME activate \(from)->\(to) row=\(row.id)")
     }
 
-    func show(_ next: FocusHeroSubject, in row: FocusHeroRow, withRow: Bool = false) {
+    func cardFocused(_ item: MediaItem, in rowID: String) {
+        guard let pendingShow, pendingShow.row.id == rowID,
+              pendingShow.subject.item?.stablePresentationID != item.stablePresentationID else { return }
+        pendingShow.work.cancel()
+        self.pendingShow = nil
+    }
+
+    func showSettledItem(_ item: MediaItem, in rowID: String) {
+        guard let row = focusedShelf, row.id == rowID,
+              let current = row.refreshed(.item(item)) else { return }
+        show(current, in: row)
+    }
+
+    func show(
+        _ next: FocusHeroSubject, in row: FocusHeroRow, withRow: Bool = false,
+        waitForFocus: Bool = false
+    ) {
         hasFocusedTitle = true
-        pendingShow?.cancel()
+        pendingShow?.work.cancel()
         pendingShow = nil
-        let sinceRowChange = CACurrentMediaTime() - lastRowChange
-        if passingThrough, sinceRowChange < FocusHeroLayout.rowPassInterval {
-            // Shown once focus stops, outright, as a title that arrives with its row.
+        let passDelay = deferTitleUntil - CACurrentMediaTime()
+        let settleDelay = waitForFocus ? Double(MediaRowView.focusReportMilliseconds(legacyShowcase: true)) / 1000 : 0
+        let delay = max(passDelay, settleDelay)
+        if delay > 0 {
             let work = DispatchWorkItem { [weak self] in
-                self?.pendingShow = nil
-                self?.apply(next, in: row, withRow: true)
+                guard let self, let pendingShow else { return }
+                self.pendingShow = nil
+                self.apply(pendingShow.subject, in: pendingShow.row, withRow: withRow || passDelay > 0)
             }
-            pendingShow = work
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + FocusHeroLayout.rowPassInterval - sinceRowChange,
-                execute: work
-            )
+            pendingShow = (work, row, next)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             return
         }
         apply(next, in: row, withRow: withRow)
     }
 
     private func apply(_ next: FocusHeroSubject, in row: FocusHeroRow, withRow: Bool) {
-        guard next != subject else { return }
-        if let item = next.item, let current = subject?.item,
-           let from = row.itemIDs.firstIndex(of: current.stablePresentationID),
-           let to = row.itemIDs.firstIndex(of: item.stablePresentationID) {
-            movingForward = to >= from
-        }
-        // With a row change everything moves on the row's own timing, so the
-        // details keep pace with the rows and the edge they slide under.
+        guard next != subject || row.id != subjectRowID else { return }
         withAnimation(withRow ? FocusHeroLayout.rowAnimation : FocusHeroLayout.foregroundAnimation) {
+            subjectRowID = row.id
             shownArtwork = next.item.map(row.shownArtwork(for:)) ?? []
             subject = next
             detailsSwapWithRow = withRow
@@ -321,58 +513,69 @@ final class FocusHeroModel {
     }
 
     func seed(from rows: [FocusHeroRow]) {
-        if hasFocusedTitle {
-            if let item = subject?.item,
-               let row = rows.first(where: {
-                   $0.id == activeRowID && $0.itemIDs.contains(item.stablePresentationID)
-               }) ?? rows.first(where: { $0.itemIDs.contains(item.stablePresentationID) }),
-               let current = row.items.first(where: {
-                   $0.stablePresentationID == item.stablePresentationID
-               }) {
-                subject = .item(current)
-                details = subject
-                shownArtwork = row.shownArtwork(for: current)
-                return
+        let ids = Set(rows.map(\.id))
+        focusedShelf = rows.first { $0.id == activeRowID }
+        shelfLayouts = shelfLayouts.filter { ids.contains($0.key) }
+        liftHeading(resolvedActiveRowID(in: rows))
+        if !preparedShelves.isSubset(of: ids) { preparedShelves.formIntersection(ids) }
+        prepareShelves(in: rows, active: activeIndex(in: rows),
+                       adjacentOnly: activeRowID != nil && motion.position?.pacesRowMotion == true)
+        if let pending = pendingShow {
+            if let row = rows.first(where: { $0.id == pending.row.id }),
+               let updated = row.refreshed(pending.subject) {
+                pendingShow = (pending.work, row, updated)
+            } else {
+                pending.work.cancel()
+                pendingShow = nil
             }
-            if case .library? = subject { return }
-            if case .liveChannel(let channel)? = subject,
-               let current = rows.flatMap(\.liveChannels).first(where: { $0.id == channel.id }) {
-                subject = .liveChannel(current)
-                details = subject
-                shownArtwork = []
+        }
+        let awaitingCard = !hasFocusedTitle && focusedShelf != nil && lastRowChange.isFinite
+            && motion.position?.pacesRowMotion == true
+        if hasFocusedTitle || awaitingCard {
+            if let subject,
+               let row = rows.first(where: { $0.id == subjectRowID && $0.refreshed(subject) != nil })
+                    ?? rows.first(where: { $0.refreshed(subject) != nil }),
+               let current = row.refreshed(subject) {
+                subjectRowID = row.id
+                self.subject = current
+                details = current
+                shownArtwork = current.item.map(row.shownArtwork(for:)) ?? []
                 return
             }
         }
-        let anchor = rows.first { $0.id == resolvedActiveRowID(in: rows) } ?? rows.first
-        // Preview a loaded title without moving focus or scrolling past the launch anchor.
-        let row = !hasFocusedTitle && anchor?.isPlaceholder == true
-            ? rows.first { !$0.isPlaceholder && $0.leadItem != nil }
-            : anchor
+        if awaitingCard {
+            subjectRowID = nil
+            subject = nil
+            details = nil
+            shownArtwork = []
+            return
+        }
+        let row = rows.first { $0.id == resolvedActiveRowID(in: rows) } ?? rows.first
+        subjectRowID = row?.id
         shownArtwork = row.flatMap { row in row.leadItem.map(row.shownArtwork(for:)) } ?? []
         subject = row?.leadItem.map(FocusHeroSubject.item)
             ?? (row?.isPlaceholder == false ? row?.liveChannels.first.map(FocusHeroSubject.liveChannel) : nil)
-        if subject == nil {
-            pendingShow?.cancel()
-            pendingShow = nil
+        if subject == nil && pendingShow == nil {
             hasFocusedTitle = false
         }
         details = subject
     }
 
     func record(height: CGFloat, for rowID: String) {
-        let known = rowHeights[rowID] ?? 0
-        guard abs(known - height) > FocusHeroLayout.measurementTolerance else { return }
-        rowHeights[rowID] = height
+        let shelf = layout(for: rowID)
+        guard abs((shelf.height ?? 0) - height) > FocusHeroLayout.measurementTolerance else { return }
+        shelf.height = height
         HeroFocusDiagnostics.emit("FHOME row height \(rowID)=\(height)")
     }
 
     func returnToTop(in rows: [FocusHeroRow]) {
-        pendingShow?.cancel()
+        pendingShow?.work.cancel()
         pendingShow = nil
-        passingThrough = false
+        deferTitleUntil = -.infinity
         lastRowChange = -.infinity
         hasFocusedTitle = false
         activeRowID = rows.first?.id
+        motion.position?.pin(activeRowID)
         seed(from: rows)
     }
 
@@ -382,50 +585,33 @@ final class FocusHeroModel {
     }
 
     func activeIndex(in rows: [FocusHeroRow]) -> Int {
-        let id = resolvedActiveRowID(in: rows)
+        guard let activeRowID else { return 0 }
+        return rows.firstIndex { $0.id == activeRowID } ?? 0
+    }
+
+    func subjectIndex(in rows: [FocusHeroRow]) -> Int {
+        let id = subjectRowID
         return rows.firstIndex { $0.id == id } ?? 0
     }
 
     func activeHeight(in rows: [FocusHeroRow]) -> CGFloat {
         let index = activeIndex(in: rows)
-        return rows.indices.contains(index) ? rowHeights[rows[index].id] ?? 0 : 0
+        return rows.indices.contains(index) ? measuredHeight(for: rows[index].id) ?? 0 : 0
     }
 
-    /// Local row offset zero is the first row. The hybrid native-sidebar layout
-    /// adds its hidden hero above this origin in both spacing and destinations.
     func scrollOrigin(in rows: [FocusHeroRow]) -> CGFloat {
         guard let first = rows.first else { return 0 }
         return min(
-            rowHeights[first.id] ?? 0,
+            measuredHeight(for: first.id) ?? 0,
             FocusHeroLayout.rowsBottom(rowSpacing: FocusHeroLayout.rowSpacing)
         )
-    }
-
-    /// A row's top edge within the stack, from the heights above it.
-    func top(ofRowAt index: Int, in rows: [FocusHeroRow], rowSpacing: CGFloat) -> CGFloat {
-        rows.prefix(index).reduce(0) { total, row in
-            total + (rowHeights[row.id] ?? 0) + rowSpacing
-        }
-    }
-
-    func tuckOffsets(in rows: [FocusHeroRow]) -> [String: CGFloat] {
-        let spacing = FocusHeroLayout.rowSpacing
-        let activeTop = top(ofRowAt: activeIndex(in: rows), in: rows, rowSpacing: spacing)
-        var rowTop: CGFloat = 0
-        var offsets: [String: CGFloat] = [:]
-        for row in rows {
-            let progress = min(1, max(0, (activeTop - rowTop) / FocusHeroLayout.rowTuckRamp))
-            offsets[row.id] = -FocusHeroLayout.rowTuck * progress
-            rowTop += (rowHeights[row.id] ?? 0) + spacing
-        }
-        return offsets
     }
 
     func heightStops(in rows: [FocusHeroRow]) -> [FocusHeroHeightStop] {
         let origin = scrollOrigin(in: rows)
         var top: CGFloat = 0
         return rows.map { row in
-            let height = rowHeights[row.id] ?? 0
+            let height = measuredHeight(for: row.id) ?? 0
             defer { top += height + FocusHeroLayout.rowSpacing }
             return FocusHeroHeightStop(offset: top + height - origin, height: height)
         }
@@ -433,17 +619,6 @@ final class FocusHeroModel {
 
 }
 
-/// Apple TV Home where the hero is whatever is focused.
-///
-/// Every title gets the full-screen treatment the carousel gives its picks: its
-/// backdrop fills the screen and its logo, details and description sit top left.
-/// There are no hero buttons, because the rows are how you move through it.
-///
-/// The focused row always sits at the same height. Moving down lifts it up and
-/// out while the next one rises into its place. Rows above and below stay laid
-/// out where they would be and are only hidden by a mask, never by opacity, so
-/// the focus engine still finds them: a click or a swipe moves focus natively,
-/// and the row that receives it animates into the pinned position.
 struct FocusHeroHomeView<RowContent: View>: View {
     let rows: [FocusHeroRow]
     let settings: HeroSettings
@@ -454,7 +629,7 @@ struct FocusHeroHomeView<RowContent: View>: View {
     let minimumDetailsTop: CGFloat?
     let onReturnToTop: () -> Void
     typealias FeaturedHero = (_ suspended: Bool, _ onActionFocused: @escaping () -> Void) -> AnyView
-    let featuredHero: FeaturedHero?
+    var featuredHero: FeaturedHero?
     let rowContent: (FocusHeroRow, FocusHeroRowReporter) -> RowContent
 
     init(
@@ -465,6 +640,7 @@ struct FocusHeroHomeView<RowContent: View>: View {
         isFrontmost: Bool,
         enrich: FocusHeroMetadata.Enrich? = nil,
         minimumDetailsTop: CGFloat? = nil,
+        navigationActivity: HomeNavigationActivity = HomeNavigationActivity(),
         onReturnToTop: @escaping () -> Void = {},
         featuredHero: FeaturedHero? = nil,
         @ViewBuilder rowContent: @escaping (FocusHeroRow, FocusHeroRowReporter) -> RowContent
@@ -476,22 +652,28 @@ struct FocusHeroHomeView<RowContent: View>: View {
         self.isFrontmost = isFrontmost
         self.enrich = enrich
         self.minimumDetailsTop = minimumDetailsTop
+        _model = State(initialValue: FocusHeroModel(navigationActivity: navigationActivity))
         self.onReturnToTop = onReturnToTop
         self.featuredHero = featuredHero
         self.rowContent = rowContent
     }
 
-    @State private var model = FocusHeroModel()
+    @State private var model: FocusHeroModel
     @State private var metadata = FocusHeroMetadata()
     @State private var featuredState = HeroShowcaseState()
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
-    // Reads nothing from `model`: this body builds the rows, and must not run
-    // again when the pinned row or the hero title changes.
     var body: some View {
         ZStack(alignment: .topLeading) {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--measure-showcase-input") {
+                ShowcaseInputDiagnostics(motion: model.motion)
+                    .frame(width: 1, height: 1)
+                    .offset(x: 100, y: 100)
+            }
+            #endif
             if let featuredHero {
                 HeroShowcaseStage(
                     state: featuredState, model: model, rows: rows,
@@ -533,10 +715,20 @@ struct FocusHeroHomeView<RowContent: View>: View {
             edges: navigationStyle == .rail ? [.vertical, .trailing] : .vertical
         )
         .onAppear { model.seed(from: rows) }
-        .onChange(of: rows.map(\.itemIDs)) { _, _ in model.seed(from: rows) }
-        .onChange(of: rows.map(\.items)) { _, _ in model.seed(from: rows) }
-        .onChange(of: rows.map(\.liveChannels)) { _, _ in model.seed(from: rows) }
-        .onChange(of: rows.map(\.isPlaceholder)) { _, _ in model.seed(from: rows) }
+        .onChange(of: SeedInput(rows: rows)) { _, _ in model.seed(from: rows) }
+    }
+
+    private struct SeedInput: Equatable {
+        let rows: [FocusHeroRow]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.rows.elementsEqual(rhs.rows) {
+                $0.id == $1.id && $0.isPlaceholder == $1.isPlaceholder
+                    && $0.hasFocusableControls == $1.hasFocusableControls
+                    && $0.itemIDs == $1.itemIDs && $0.items == $1.items
+                    && $0.liveChannels == $1.liveChannels && $0.libraries == $1.libraries
+            }
+        }
     }
 
     private func showcaseDetails(active: Bool) -> some View {
@@ -588,16 +780,22 @@ private struct FocusHeroMetadataPrefetch: View {
     let model: FocusHeroModel
     let metadata: FocusHeroMetadata
     let enrich: FocusHeroMetadata.Enrich
+    @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
 
     var body: some View {
         let neighbors = FocusHeroRow.metadataNeighbors(
-            in: rows, active: model.activeIndex(in: rows), subject: model.subject?.item
+            in: rows, active: model.subjectIndex(in: rows), subject: model.subject?.item
         )
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: neighbors.map(FocusHeroMetadata.Key.init), priority: .utility) {
+                if legacyTV {
+                    do { try await model.motion.navigationActivity.waitUntilSettled() }
+                    catch is CancellationError { return }
+                    catch { assertionFailure("Unexpected metadata scheduling error: \(error)"); return }
+                }
                 await metadata.prefetch([neighbors], using: enrich)
             }
     }
@@ -609,7 +807,8 @@ private struct FocusHeroArtworkPrefetch: View {
     let metadata: FocusHeroMetadata
     let isFrontmost: Bool
     @Environment(\.plozzArtworkPolicy) private var policy
-    @State private var window = ArtworkPrefetchWindow()
+    @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
+    @State private var window = ArtworkPrefetchWindow.homeTitles()
 
     var body: some View {
         let requests = requests
@@ -617,17 +816,23 @@ private struct FocusHeroArtworkPrefetch: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: requests.map(\.id)) { window.update(requests) }
+            .task(id: requests.map(\.id)) {
+                if legacyTV, !requests.isEmpty {
+                    do { try await model.motion.navigationActivity.waitUntilSettled() }
+                    catch is CancellationError { return }
+                    catch { assertionFailure("Unexpected artwork scheduling error: \(error)"); return }
+                }
+                window.update(requests)
+            }
             .onDisappear { window.cancelAll() }
     }
 
     private var requests: [ArtworkPrefetchWindow.Request] {
         guard isFrontmost, !rows.isEmpty else { return [] }
-        let rowIndex = model.activeIndex(in: rows)
+        let rowIndex = model.subjectIndex(in: rows)
         let row = rows[rowIndex]
-        let index = row.items.firstIndex {
-            $0.stablePresentationID == model.subject?.item?.stablePresentationID
-        } ?? 0
+        let subjectID = model.subject?.item?.stablePresentationID
+        let index = row.items.firstIndex { $0.stablePresentationID == subjectID } ?? 0
         var targets = [index, index + 1, index - 1, index + 2, index - 2].filter {
             row.items.indices.contains($0)
         }.map {
@@ -655,10 +860,6 @@ private struct FocusHeroArtworkPrefetch: View {
     }
 }
 
-/// The room a title's details take: the logo box, one metadata line and a
-/// three-line description, or a one-line description and the ratings row. Drawn
-/// hidden, it fixes where the details block, and so the logo, sits above the
-/// pinned row.
 private struct FocusHeroDetailsFootprint: View {
     let logoHeight: CGFloat
     let textScale: CGFloat
@@ -679,9 +880,6 @@ private struct FocusHeroDetailsFootprint: View {
     }
 }
 
-/// The hero's details for each title, filled in the way the classic hero fills
-/// its slides. Row records are sparse and differ by row, so without this one title
-/// shows genres and a rating and the next shows neither.
 @MainActor @Observable
 final class FocusHeroMetadata {
     typealias Enrich = @Sendable ([MediaItem]) async -> [MediaItem]
@@ -712,7 +910,6 @@ final class FocusHeroMetadata {
         return entry
     }
 
-    /// Enrichment supplies presentation fields, never cached watch state or routing.
     func item(for current: MediaItem) -> MediaItem {
         guard let full = entry(for: Key(current)).item else { return current }
         var item = current
@@ -747,7 +944,6 @@ final class FocusHeroMetadata {
         entry(for: Key(item)).item != nil
     }
 
-    /// One small batch at a time bounds provider fan-out and main-actor publication.
     func prefetch(_ rows: [[MediaItem]], using enrich: @escaping Enrich) async {
         for items in rows {
             for start in stride(from: 0, to: items.count, by: 4) {
@@ -782,12 +978,8 @@ final class FocusHeroMetadata {
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    /// Loads the focused title's details straight away, ahead of the rest of its
-    /// row. A load cut short is tried again next time.
     func load(_ item: MediaItem, using enrich: @escaping Enrich) async {
         let key = Key(item)
-        // A neighbor can become focused just as its speculative task is
-        // cancelled. Join completed work, but never leave that title blank.
         while !Task.isCancelled, let task = pending[key] { await task.value }
         guard !Task.isCancelled, entry(for: key).item == nil else { return }
         await store([item], using: enrich)
@@ -796,10 +988,9 @@ final class FocusHeroMetadata {
 
 // MARK: - Rows
 
-/// Stable row owners outlive the native viewport's in-flight presentation.
-/// A lazy stack would recycle for the logical destination before the slide arrives.
 private struct FocusHeroRowStack<RowContent: View>: View {
     let rows: [FocusHeroRow]
+    let viewportWidth: CGFloat
     let model: FocusHeroModel
     let rowContent: (FocusHeroRow, FocusHeroRowReporter) -> RowContent
     var onBackToTop: (() -> Void)?
@@ -809,12 +1000,10 @@ private struct FocusHeroRowStack<RowContent: View>: View {
     @Namespace private var focusScope
     @State private var hasEnteredContent = false
     @State private var featuredEntry = FeaturedRowEntryGate()
-    @State private var prepared: Set<String> = []
+    @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
     @Environment(\.resetFocus) private var resetFocus
 
     var body: some View {
-        // From the featured hero, Down targets a usable shelf, not an earlier
-        // loading slot. A rows-only Home still reserves its first loading target.
         let reservedEntry: Int? = if backReturnsToHero {
             rows.firstIndex(where: \.hasUsableContent)
         } else if let first = rows.first, first.isPlaceholder || !first.itemIDs.isEmpty || !first.liveChannels.isEmpty {
@@ -823,21 +1012,34 @@ private struct FocusHeroRowStack<RowContent: View>: View {
             nil
         }
         let entryIndex = reservedEntry ?? 0
-        let awaitsFirstEntry = !hasEnteredContent && model.activeRowID == nil && reservedEntry != nil
+        let awaitsFirstEntry = reservedEntry != nil && (stagesRowViews || (!hasEnteredContent && model.activeRowID == nil))
         let stages = stagesRowViews && rows.count > FocusHeroRow.initialShelfCount
-        let nearby = stages ? FocusHeroRow.nearbyShelves(in: rows, active: model.activeIndex(in: rows)) : []
+        let nearby = stages && model.preparedShelves.isEmpty
+            ? FocusHeroRow.nearbyShelves(in: rows, active: 0) : model.preparedShelves
         let idleRows = stages && allowsIdlePreparation && model.hasFocusedUsableContent
             ? FocusHeroRow.idleShelfIDs(in: rows, nearby: nearby) : []
+        // Even an unattached UIHostingController builds and measures its row. Only omit
+        // trailing rows so intervening slots retain their heights.
+        let lastPrepared = stages && legacyTV ? rows.lastIndex { nearby.contains($0.id) } : nil
+        let shelfCount = stages && legacyTV
+            ? max(FocusHeroRow.initialShelfCount, (lastPrepared ?? 0) + 1) : rows.count
         VStack(alignment: .leading, spacing: FocusHeroLayout.rowSpacing) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                FocusHeroShelf(
-                    rows: rows, index: index, model: model, rowContent: rowContent,
+            ForEach(Array(rows.prefix(shelfCount).enumerated()), id: \.element.id) { index, row in
+                let shelf = FocusHeroShelf(
+                    row: row, isFirst: index == 0, viewportWidth: viewportWidth, model: model, rowContent: rowContent,
                     hasEnteredContent: $hasEnteredContent,
                     mount: !stages || index < FocusHeroRow.initialShelfCount
-                        || nearby.contains(row.id) || prepared.contains(row.id),
+                        || nearby.contains(row.id),
                     stagesPosterPrefetch: stages, entryGate: stagesRowViews ? featuredEntry : nil,
                     waitsForEntry: awaitsFirstEntry && index != entryIndex
                 )
+                Group {
+                    if let input = row.homeInput {
+                        HomeShelf(input: input, shelf: shelf).equatable()
+                    } else {
+                        shelf
+                    }
+                }
                     .navigationEntryFocus(index == entryIndex ? (row.isPlaceholder ? .pending : .content) : nil)
                     .disabled(!stagesRowViews && awaitsFirstEntry && index != entryIndex)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -848,17 +1050,29 @@ private struct FocusHeroRowStack<RowContent: View>: View {
         }
         .focusScope(focusScope)
         .task(id: idleRows) {
-            for id in idleRows where !prepared.contains(id) && !model.motion.isRowAttached(id) {
-                // A shelf mounted by navigation stays attached even if it is no longer nearby.
+            guard let id = idleRows.first else { return }
+            repeat {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                guard !Task.isCancelled, !model.motion.isRowAttached(id) else { continue }
-                prepared.insert(id)
-            }
+            } while legacyTV && !model.motion.navigationActivity.isIdle(for: HomeNavigationActivity.settleInterval)
+            guard !Task.isCancelled else { return }
+            model.prepareIdleShelf(id)
         }
-        // The native scroll-to-top cannot override Showcase's owned offset.
-        // Once at the top, leave Back to the native sidebar.
         .onExitCommand(perform: onBackToTop != nil && (backReturnsToHero || model.activeIndex(in: rows) > 0)
             ? returnToTop : nil)
+    }
+
+    private struct HomeShelf: View, Equatable {
+        let input: HomeView.ShowcaseShelfInput
+        let shelf: FocusHeroShelf<RowContent>
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            let a = lhs.shelf, b = rhs.shelf
+            return a.model === b.model && a.isFirst == b.isFirst && a.mount == b.mount && a.viewportWidth == b.viewportWidth
+                && a.stagesPosterPrefetch == b.stagesPosterPrefetch && a.entryGate === b.entryGate
+                && a.waitsForEntry == b.waitsForEntry && lhs.input == rhs.input
+        }
+
+        var body: some View { shelf }
     }
 
     private func returnToTop() {
@@ -868,11 +1082,10 @@ private struct FocusHeroRowStack<RowContent: View>: View {
     }
 }
 
-/// Keep the content builder and its native host outside the stack's changing
-/// focus and preparation state. Only the affected shelf receives new inputs.
 private struct FocusHeroShelf<RowContent: View>: View {
-    let rows: [FocusHeroRow]
-    let index: Int
+    let row: FocusHeroRow
+    let isFirst: Bool
+    let viewportWidth: CGFloat
     let model: FocusHeroModel
     let rowContent: (FocusHeroRow, FocusHeroRowReporter) -> RowContent
     @Binding var hasEnteredContent: Bool
@@ -880,69 +1093,69 @@ private struct FocusHeroShelf<RowContent: View>: View {
     let stagesPosterPrefetch: Bool
     let entryGate: FeaturedRowEntryGate?
     let waitsForEntry: Bool
+    @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
+    @Environment(\.plozzPinnedSidebarActive) private var pinnedSidebarActive
+    @Environment(\.plozzNavigationContentInset) private var navigationInset
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var posterFocus = ShowcasePosterFocus()
 
     var body: some View {
-        let row = rows[index]
-        let content = rowContent(row, reporter(for: row))
-            .environment(\.plozzRowTitleOffset, {
-                model.resolvedActiveRowID(in: rows) == row.id ? -FocusHeroLayout.activeTitleLift : 0
-            })
+        let reporter = reporter(for: row)
+        let width = viewportWidth - (pinnedSidebarActive ? navigationInset : 0)
+        let content = rowContent(row, reporter)
+            .environment(\.plozzShimmerEnabled, !row.isPlaceholder || loadingIsVisible)
+            .environment(\.mediaRowSizingViewportWidth, width > 0 ? width : nil)
+            .environment(\.showcasePosterFocus, legacyTV && !voiceOver ? posterFocus : nil)
+            .environment(\.plozzRowTitleOffset, { model.headingOffset(for: row.id) })
             .padding(.bottom, -FocusHeroLayout.rowBottomTightening)
         FocusHeroMotionSurface(
             content: content.fixedSize(horizontal: false, vertical: true)
+                .frame(width: viewportWidth, alignment: .leading)
                 .safeAreaPadding(.leading, FocusHeroLayout.maskHorizontalOverhang),
             motion: model.motion, kind: .row(row.id),
-            entrySourceRowIDs: entrySourceRowIDs(at: index), mount: mount, stagesPosterPrefetch: stagesPosterPrefetch,
-            entryGate: entryGate, waitsForEntry: waitsForEntry
+            mount: mount, stagesPosterPrefetch: stagesPosterPrefetch,
+            entryGate: entryGate, waitsForEntry: waitsForEntry,
+            onVerticalEntry: legacyTV && !voiceOver ? reporter.entered : nil
         )
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, -FocusHeroLayout.maskHorizontalOverhang)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
 
-    private func entrySourceRowIDs(at index: Int) -> Set<String> {
-        func hasEntryTarget(_ index: Int) -> Bool {
-            rows[index].acceptsEntry(at: index)
+    private var loadingIsVisible: Bool {
+        guard let rows = model.motion.position?.rows, let index = rows.firstIndex(where: { $0.id == row.id }) else {
+            return true
         }
-        guard hasEntryTarget(index) else { return [] }
-        let previous = rows.indices.prefix(index).last(where: hasEntryTarget)
-        let next = rows.indices.dropFirst(index + 1).first(where: hasEntryTarget)
-        return Set([previous, next].compactMap { $0.map { rows[$0].id } })
+        let active = model.activeIndex(in: rows)
+        return index == active || index == active + 1
     }
 
     private func reporter(for row: FocusHeroRow) -> FocusHeroRowReporter {
-        let rows = rows
         let model = model
+        let legacyTV = legacyTV
+        var rows: [FocusHeroRow] { model.motion.position?.rows ?? [row] }
+        func enter() {
+            if entryGate == nil && !hasEnteredContent { hasEnteredContent = true }
+            model.activate(row, in: rows, legacyTV: legacyTV)
+        }
         return FocusHeroRowReporter(
-            entered: {
-                hasEnteredContent = true
-                model.activate(row, in: rows)
-            },
-            // Along a row the hero waits for focus to settle; a new row has
-            // no card to settle past, so its title shows as the row moves.
+            entered: enter,
             cardFocused: { item in
-                hasEnteredContent = true
-                let changedRow = model.resolvedActiveRowID(in: rows) != row.id
-                model.activate(row, in: rows)
+                let changedRow = !legacyTV && model.resolvedActiveRowID(in: rows) != row.id
+                enter()
+                model.cardFocused(item, in: row.id)
                 if changedRow { model.show(.item(item), in: row, withRow: true) }
             },
-            // Also pins here: a row reports entry only the first time focus
-            // arrives, but reports every card it settles on.
-            focusedItem: { item in
-                hasEnteredContent = true
-                model.activate(row, in: rows)
-                model.show(.item(item), in: row)
-            },
+            focusedItem: { item in model.showSettledItem(item, in: row.id) },
             focusedLibrary: { library in
-                hasEnteredContent = true
-                model.activate(row, in: rows)
-                model.show(.library(library), in: row)
+                enter()
+                model.show(.library(library), in: row, waitForFocus: legacyTV)
             },
             focusedLiveChannel: { channel in
-                hasEnteredContent = true
                 let changedRow = model.resolvedActiveRowID(in: rows) != row.id
-                model.activate(row, in: rows)
-                model.show(.liveChannel(channel), in: row, withRow: changedRow)
+                enter()
+                model.show(.liveChannel(channel), in: row, withRow: changedRow, waitForFocus: legacyTV)
             }
         )
     }
@@ -958,26 +1171,28 @@ struct FocusHeroScrollingRows<RowContent: View>: View {
     var backReturnsToHero = false
     var stagesRowViews = false
     var allowsIdlePreparation = false
+
     var body: some View {
-        FocusHeroMotionSurface(
-            content: scroll.safeAreaPadding(.leading, FocusHeroLayout.maskHorizontalOverhang),
-            motion: model.motion, kind: .mask
-        )
+        GeometryReader { geometry in
+            FocusHeroMotionSurface(
+                content: scroll(width: geometry.size.width)
+                    .safeAreaPadding(.leading, FocusHeroLayout.maskHorizontalOverhang),
+                motion: model.motion, kind: .mask
+            )
             .padding(.leading, -FocusHeroLayout.maskHorizontalOverhang)
             .accessibilityElement(children: .contain)
+        }
     }
 
-    private var scroll: some View {
-        let bottom = FocusHeroLayout.rowsBottom(rowSpacing: FocusHeroLayout.rowSpacing)
-        return ScrollView(.vertical) {
+    private func scroll(width: CGFloat) -> some View {
+        ScrollView(.vertical) {
             FocusHeroRowStack(
-                rows: rows, model: model, rowContent: rowContent,
+                rows: rows, viewportWidth: width, model: model, rowContent: rowContent,
                 onBackToTop: onBackToTop, backReturnsToHero: backReturnsToHero,
                 stagesRowViews: stagesRowViews, allowsIdlePreparation: allowsIdlePreparation
             )
-                .padding(.top, bottom - model.scrollOrigin(in: rows) + topInset)
-                .padding(.bottom, FocusHeroLayout.screenHeight - bottom)
-                .background(FocusHeroScrollPosition(model: model, rows: rows, topInset: topInset, onReturnToTop: onReturnToTop))
+            .frame(width: width, alignment: .leading)
+            .modifier(FocusHeroScrollGeometry(rows: rows, model: model, topInset: topInset, onReturnToTop: onReturnToTop))
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
@@ -986,30 +1201,24 @@ struct FocusHeroScrollingRows<RowContent: View>: View {
     }
 }
 
-/// Only the destination changes in SwiftUI; UIScrollView owns intermediate frames.
-private struct FocusHeroScrollPosition: View {
-    let model: FocusHeroModel
+private struct FocusHeroScrollGeometry: ViewModifier {
     let rows: [FocusHeroRow]
+    let model: FocusHeroModel
     let topInset: CGFloat
     let onReturnToTop: () -> Void
 
-    var body: some View {
-        let spacing = FocusHeroLayout.rowSpacing
-        let index = model.activeIndex(in: rows)
-        FocusHeroNativeScrollPosition(
-            rowID: model.resolvedActiveRowID(in: rows),
-            y: model.top(ofRowAt: index, in: rows, rowSpacing: spacing)
-                + model.activeHeight(in: rows) - model.scrollOrigin(in: rows),
-            contentOrigin: topInset,
-            motion: model.motion,
-            height: model.activeHeight(in: rows),
-            heightStops: model.heightStops(in: rows),
-            rowOffsets: model.tuckOffsets(in: rows),
-            onReturnToTop: {
-                model.returnToTop(in: rows)
-                onReturnToTop()
-            }
-        )
+    func body(content: Content) -> some View {
+        let bottom = FocusHeroLayout.rowsBottom(rowSpacing: FocusHeroLayout.rowSpacing)
+        content
+            .padding(.top, bottom - model.scrollOrigin(in: rows) + topInset)
+            .padding(.bottom, FocusHeroLayout.screenHeight - bottom)
+            .background(FocusHeroNativeScrollPosition(
+                model: model, rows: rows, heightStops: model.heightStops(in: rows),
+                contentOrigin: topInset, onReturnToTop: {
+                    model.returnToTop(in: rows)
+                    onReturnToTop()
+                }
+            ))
     }
 }
 
@@ -1017,10 +1226,23 @@ struct FocusHeroHeightStop: Equatable {
     let offset: CGFloat
     let height: CGFloat
 
+    static func tuckOffsets(rowIDs: [String], stops: [Self], active: Int) -> [String: CGFloat] {
+        guard stops.indices.contains(active) else { return [:] }
+        let activeTop = stops[active].offset - stops[active].height
+        var offsets: [String: CGFloat] = [:]
+        for (id, stop) in zip(rowIDs, stops) {
+            let distance = activeTop - (stop.offset - stop.height)
+            offsets[id] = -FocusHeroLayout.rowTuck * min(1, max(0, distance / FocusHeroLayout.rowTuckRamp))
+        }
+        return offsets
+    }
+
     static func height(at offset: CGFloat, in stops: [Self]) -> CGFloat? {
         guard let first = stops.first, let last = stops.last else { return nil }
         if offset <= first.offset { return first.height }
-        for (lower, upper) in zip(stops, stops.dropFirst()) where offset <= upper.offset {
+        for index in 1..<stops.count where offset <= stops[index].offset {
+            let lower = stops[index - 1]
+            let upper = stops[index]
             let progress = (offset - lower.offset) / (upper.offset - lower.offset)
             let eased = progress * progress * (3 - 2 * progress)
             return lower.height + (upper.height - lower.height) * eased
@@ -1036,9 +1258,23 @@ struct FocusHeroColumnFit: Equatable {
     var visibleTop: CGFloat? = nil
 }
 
-/// Compositor targets and stable native owners; no per-frame SwiftUI publication.
+@MainActor
+private protocol FocusHeroShelfOwner: AnyObject {
+    var shelfID: String? { get }
+    var shelfMotion: FocusHeroRowMotion { get }
+    var entrySourceRowIDs: Set<String> { get set }
+    func updateEntry(from rowID: String?, vertical: Bool)
+}
+
 @MainActor
 final class FocusHeroRowMotion {
+    let navigationActivity: HomeNavigationActivity
+
+    init(navigationActivity: HomeNavigationActivity = HomeNavigationActivity()) {
+        self.navigationActivity = navigationActivity
+    }
+
+    weak var position: FocusHeroNativeScrollPosition.PositionView?
     var height: CGFloat?
     var heightStops: [FocusHeroHeightStop] = []
     weak var column: UIView?
@@ -1046,10 +1282,12 @@ final class FocusHeroRowMotion {
     weak var mask: UIView?
     var rowOffsets: [String: CGFloat] = [:]
     private var rowSurfaces: [String: RowSurface] = [:]
+    private var entrySources: [String: Set<String>] = [:]
     private static let heightAnimationKey = "plozz.home.viewport-height"
     private var columnFit: FocusHeroColumnFit?
     private var columnContentHeight: CGFloat = 0
     private struct ViewportPath {
+        let stops: [FocusHeroHeightStop]
         let column: [CGFloat]
         let mask: [CGFloat]
         let duration: TimeInterval
@@ -1110,8 +1348,6 @@ final class FocusHeroRowMotion {
             applyStationaryColumn()
             return
         }
-        // Reuse the committed viewport clock when artwork or header clearance
-        // resolves mid-scroll. Only placement changes; the incoming size is final.
         let elapsed = clock.beginTime == 0 ? 0
             : max(0, column.layer.convertTime(CACurrentMediaTime(), from: nil) - clock.beginTime)
         guard elapsed < viewportPath.duration else {
@@ -1165,17 +1401,62 @@ final class FocusHeroRowMotion {
 
     @MainActor private struct RowSurface {
         weak var view: UIView?
+        weak var owner: (any FocusHeroShelfOwner)?
         let motion = FocusHeroTransformMotion()
     }
 
-    func bindRow(_ id: String, view: UIView) {
+    fileprivate func bindRow(_ id: String, view: UIView, owner: any FocusHeroShelfOwner) {
         rowSurfaces[id]?.motion.stop()
-        let surface = RowSurface(view: view)
+        let surface = RowSurface(view: view, owner: owner)
         rowSurfaces[id] = surface
+        owner.entrySourceRowIDs = entrySources[id] ?? []
         surface.motion.move(view, to: rowOffsets[id] ?? 0, animated: false)
     }
 
+    fileprivate func updateEntrySources(in rows: [FocusHeroRow]) {
+        var sources: [String: Set<String>] = [:]
+        var previous: String?
+        for (index, row) in rows.enumerated() where row.acceptsEntry(at: index) {
+            if let previous {
+                sources[row.id, default: []].insert(previous)
+                sources[previous, default: []].insert(row.id)
+            }
+            previous = row.id
+        }
+        guard entrySources != sources else { return }
+        entrySources = sources
+        for (id, surface) in rowSurfaces {
+            surface.owner?.entrySourceRowIDs = sources[id] ?? []
+        }
+    }
+
+    fileprivate func sourceRow(of item: (any UIFocusItem)?) -> String? {
+        guard let item else { return nil }
+        var owner = NativeFocusRegion.owningController(of: item)
+        while let current = owner {
+            if let shelf = current as? any FocusHeroShelfOwner, let id = shelf.shelfID {
+                return shelf.shelfMotion === self ? id : nil
+            }
+            owner = current.parent
+        }
+        return nil
+    }
+
+    fileprivate func updateEntries(from item: (any UIFocusItem)?, previous: (any UIFocusItem)?, vertical: Bool) {
+        let source = sourceRow(of: item)
+        if source != nil, position?.pacesRowMotion == true { navigationActivity.recordInteraction() }
+        if let source, !vertical, sourceRow(of: previous) == source {
+            position?.paceHorizontalFocus()
+            return
+        }
+        for row in rowSurfaces.values where row.view?.window != nil {
+            row.owner?.updateEntry(from: source, vertical: vertical)
+        }
+    }
+
     func isRowAttached(_ id: String) -> Bool { rowSurfaces[id]?.view?.superview != nil }
+
+    func entryView(for id: String) -> UIView? { rowSurfaces[id]?.view }
 
     func unbindRow(_ id: String, view: UIView) {
         guard rowSurfaces[id]?.view === view else { return }
@@ -1200,8 +1481,6 @@ final class FocusHeroRowMotion {
         guard !heightStops.isEmpty else { return }
         let timing = FocusHeroLayout.rowSpring
         let duration = timing.settlingDuration
-        // Sample once per retarget; Core Animation plays the trajectory without
-        // publishing per-frame scroll geometry back through SwiftUI.
         let count = max(1, Int(ceil(duration * 120)))
         let bottom = FocusHeroLayout.rowsBottom(rowSpacing: FocusHeroLayout.rowSpacing)
         let heights = (0...count).map { index in
@@ -1211,10 +1490,14 @@ final class FocusHeroRowMotion {
             )
             return FocusHeroHeightStop.height(at: offset, in: heightStops)!
         }
+        // During a reversal the presentation layer can still reflect the previous display
+        // frame, so correct the path only when geometry changes.
+        let stopsChanged = viewportPath?.stops != heightStops
         func trajectory(_ view: UIView?, values: [CGFloat]) -> [CGFloat] {
-            guard let view, let first = values.first, let last = values.last else { return values }
+            guard stopsChanged, let view, let first = values.first, let last = values.last else { return values }
             let current = view.layer.presentation()?.affineTransform().ty ?? view.transform.ty
             let correction = current - first
+            guard correction != 0 else { return values }
             return values.enumerated().map { index, value in
                 let elapsed = duration * Double(index) / Double(count)
                 return index == count ? last : value + correction
@@ -1227,7 +1510,7 @@ final class FocusHeroRowMotion {
         let maskOffsets = trajectory(mask, values: heights.map {
             max(0, bottom - $0 - FocusHeroLayout.activeTitleLift - 6 - FocusHeroLayout.fadeBand)
         })
-        let path = ViewportPath(column: columnOffsets, mask: maskOffsets, duration: duration)
+        let path = ViewportPath(stops: heightStops, column: columnOffsets, mask: maskOffsets, duration: duration)
         viewportPath = path
         applyColumnFit()
         installViewportPath(path, columnOffsets: columnOffsets.map { max($0, minimumColumnOffset) })
@@ -1241,72 +1524,51 @@ final class FocusHeroRowMotion {
     }
 }
 
-/// Concealment carries its own velocity; unchanged row targets keep moving.
 @MainActor
 private final class FocusHeroTransformMotion {
     private weak var view: UIView?
-    private var animator: UIViewPropertyAnimator?
-    private var departure: CGFloat = 0
-    private var target: CGFloat?
-    private var velocity: CGFloat = 0
+    private var steps: [String] = []
+    private var sequence = 0
 
     func move(_ view: UIView, to target: CGFloat, animated: Bool) {
-        guard self.view !== view || self.target != target || (!animated && animator != nil) else { return }
-        let timing = FocusHeroLayout.rowSpring
-        let position = view.layer.presentation()?.affineTransform().ty ?? view.transform.ty
-        let carriedVelocity: CGFloat
-        if self.view === view, let animator, animator.isRunning, let oldTarget = self.target {
-            carriedVelocity = timing.velocity(
-                target: oldTarget - departure, initialVelocity: velocity,
-                time: animator.duration * Double(animator.fractionComplete)
-            )
-        } else {
-            carriedVelocity = 0
-        }
-        stop()
+        if self.view !== view || !animated { stop() }
         self.view = view
-        self.target = target
-        guard animated && !UIAccessibility.isReduceMotionEnabled else {
-            UIView.performWithoutAnimation { view.transform = CGAffineTransform(translationX: 0, y: target) }
-            return
-        }
-        departure = position
-        velocity = carriedVelocity
-        UIView.performWithoutAnimation { view.transform = CGAffineTransform(translationX: 0, y: position) }
-        let distance = target - position
-        let relativeVelocity = distance == 0 ? 0 : carriedVelocity / distance
-        let animator = UIViewPropertyAnimator(
-            duration: timing.settlingDuration,
-            timingParameters: UISpringTimingParameters(
-                mass: timing.mass, stiffness: timing.stiffness, damping: timing.damping,
-                initialVelocity: CGVector(dx: relativeVelocity, dy: relativeVelocity)
-            )
-        )
-        animator.addAnimations { [weak view] in
-            view?.transform = CGAffineTransform(translationX: 0, y: target)
-        }
-        self.animator = animator
-        animator.addCompletion { [weak self, weak animator] _ in
-            guard let self, self.animator === animator else { return }
-            self.animator = nil
-        }
-        animator.startAnimation()
+        let distance = target - view.transform.ty
+        guard distance != 0 else { return }
+        UIView.performWithoutAnimation { view.transform = CGAffineTransform(translationX: 0, y: target) }
+        guard animated && !UIAccessibility.isReduceMotionEnabled else { return }
+        steps.removeAll { view.layer.animation(forKey: $0) == nil }
+        sequence += 1
+        let key = "plozz.home.tuck.\(sequence)"
+        view.layer.add(FocusHeroLayout.step("transform.translation.y", distance: distance), forKey: key)
+        steps.append(key)
     }
 
     func stop() {
-        animator?.stopAnimation(true)
-        animator = nil
+        for key in steps { view?.layer.removeAnimation(forKey: key) }
+        steps.removeAll()
+    }
+}
+
+private extension FocusHeroLayout {
+    static func step(_ keyPath: String, distance: CGFloat) -> CASpringAnimation {
+        let animation = CASpringAnimation(keyPath: keyPath)
+        animation.mass = rowSpring.mass
+        animation.stiffness = rowSpring.stiffness
+        animation.damping = rowSpring.damping
+        animation.fromValue = -distance
+        animation.toValue = 0
+        animation.isAdditive = true
+        animation.duration = rowSpring.settlingDuration
+        return animation
     }
 }
 
 struct FocusHeroNativeScrollPosition: UIViewRepresentable {
-    let rowID: String?
-    let y: CGFloat
-    var contentOrigin: CGFloat = 0
-    var motion: FocusHeroRowMotion? = nil
-    var height: CGFloat? = nil
-    var heightStops: [FocusHeroHeightStop] = []
-    var rowOffsets: [String: CGFloat] = [:]
+    let model: FocusHeroModel
+    let rows: [FocusHeroRow]
+    let heightStops: [FocusHeroHeightStop]
+    let contentOrigin: CGFloat
     var onReturnToTop: (() -> Void)?
 
     func makeUIView(context: Context) -> PositionView {
@@ -1316,49 +1578,91 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PositionView, context: Context) {
-        let heightChanged = motion?.height != height || motion?.heightStops != heightStops
-        view.rowMotion = motion
-        motion?.height = height
-        motion?.heightStops = heightStops
-        motion?.rowOffsets = rowOffsets
+        if view.rowMotion !== model.motion {
+            if view.rowMotion?.position === view { view.rowMotion?.position = nil }
+            view.rowMotion = model.motion
+            model.motion.position = view
+            view.pinnedID = model.activeRowID
+        }
         view.navigation = context.environment.plozzTopNavigationScroll
+        view.tracksNavigationFrames = context.environment.plozzNavigationStyle == .tabBar
+        view.pacesRowMotion = context.environment.plozzPrefersFlatCompositing
         view.onReturnToTop = onReturnToTop
-        view.move(to: y, rowID: rowID, heightChanged: heightChanged, contentOrigin: contentOrigin)
+        let rowIDs = rows.map(\.id)
+        let changed = view.rowIDs != rowIDs || model.motion.heightStops != heightStops
+        view.rows = rows
+        view.rowIDs = rowIDs
+        model.motion.updateEntrySources(in: rows)
+        model.motion.heightStops = heightStops
+        view.pin(view.pinnedID, geometryChanged: changed, origin: contentOrigin)
         view.bindShowcaseMotion(context.environment.heroShowcaseMotion)
     }
 
     static func dismantleUIView(_ view: PositionView, coordinator: ()) {
+        if view.rowMotion?.position === view { view.rowMotion?.position = nil }
         view.stop()
     }
 
     final class PositionView: UIView {
         weak var rowMotion: FocusHeroRowMotion?
+        var rows: [FocusHeroRow] = []
+        var rowIDs: [String] = []
+        var pinnedID: String?
         weak var navigation: TopNavigationScroll?
+        var tracksNavigationFrames = true
+        var pacesRowMotion = false
         var onReturnToTop: (() -> Void)?
         private weak var registeredNavigation: TopNavigationScroll?
         private let navigationScrollID = UUID()
         private var navigationFrames: CADisplayLink?
         private var navigationDeadline: CFTimeInterval = 0
+        private var preparation: UIUpdateLink?
+
+        func prepareAfterCommit(_ prepare: @escaping @MainActor () -> Void) {
+            guard let scene = window?.windowScene else { return }
+            preparation?.isEnabled = false
+            let link = UIUpdateLink(windowScene: scene)
+            link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+                link.isEnabled = false
+                guard let self, preparation === link else { return }
+                preparation = nil
+                if window != nil { prepare() }
+            }
+            preparation = link
+            link.requiresContinuousUpdates = true
+            link.isEnabled = true
+        }
+
         private struct ScrollStep {
             let key: String
             let distance: CGFloat
+
+            func elapsed(in layer: CALayer, at now: CFTimeInterval) -> CFTimeInterval? {
+                guard let animation = layer.animation(forKey: key) else { return nil }
+                guard animation.beginTime != 0 else { return 0 }
+                let elapsed = max(0, now - animation.beginTime)
+                return elapsed < animation.duration ? elapsed : nil
+            }
         }
         private var scrollSteps: [ScrollStep] = []
         private var scrollSequence = 0
         private var compositorTarget: CGFloat = 0
+        private var pendingViewportPath = false
         private weak var scroller: UIScrollView?
+        var viewport: UIScrollView? { scroller }
         private var wasScrollEnabled = true
         private var rowID: String?
         private var y: CGFloat = 0
         private var contentOrigin: CGFloat = 0
         private var navigationOffset: CGFloat = 0
         private var navigationProgress: CGFloat?
-        private weak var showcaseMotion: HeroShowcaseScrollMotion?
+        fileprivate private(set) weak var showcaseMotion: HeroShowcaseScrollMotion?
         private var offsetObservation: NSKeyValueObservation?
         private var isStepping = false
 
         private var isMoving: Bool {
-            scrollSteps.contains { scroller?.layer.animation(forKey: $0.key) != nil }
+            guard let layer = scroller?.layer, let latest = scrollSteps.last else { return false }
+            return latest.elapsed(in: layer, at: layer.convertTime(CACurrentMediaTime(), from: nil)) != nil
         }
 
         override func didMoveToWindow() {
@@ -1369,6 +1673,22 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             bindScrollView()
+            if pendingViewportPath, let scroller { updateViewportPath(in: scroller) }
+        }
+
+        func pin(_ id: String?, geometryChanged: Bool = false, origin: CGFloat? = nil) {
+            pinnedID = id
+            guard let motion = rowMotion else { return }
+            let index = id.flatMap { rowIDs.firstIndex(of: $0) } ?? 0
+            let stop = motion.heightStops.indices.contains(index) ? motion.heightStops[index] : nil
+            let height = stop?.height ?? 0
+            let changed = geometryChanged || motion.height != height
+            motion.height = height
+            motion.rowOffsets = FocusHeroHeightStop.tuckOffsets(
+                rowIDs: rowIDs, stops: motion.heightStops, active: index
+            )
+            move(to: stop?.offset ?? 0, rowID: stop == nil ? nil : rowIDs[index],
+                 heightChanged: changed, contentOrigin: origin ?? contentOrigin)
         }
 
         func move(to y: CGFloat, rowID: String?, heightChanged: Bool = false, contentOrigin: CGFloat = 0) {
@@ -1379,8 +1699,6 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
             self.rowID = rowID
             self.y = y + contentOrigin
             self.contentOrigin = contentOrigin
-            // Padding and bounds move together; existing additive springs keep
-            // their distance, clock and velocity in row-local coordinates.
             compositorTarget += originDelta
             bindScrollView()
             guard let scroller else { return }
@@ -1391,23 +1709,27 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
             }
         }
 
-        private func moveWithCompositor(in scroller: UIScrollView, animated: Bool, updateViewport: Bool) {
-            let beganAt = CACurrentMediaTime()
+        private func updateViewportPath(in scroller: UIScrollView) {
+            pendingViewportPath = false
+            let now = scroller.layer.convertTime(CACurrentMediaTime(), from: nil)
             let timing = FocusHeroLayout.rowSpring
-            scrollSteps.removeAll { scroller.layer.animation(forKey: $0.key) == nil }
-            let shouldAnimate = (animated || !scrollSteps.isEmpty)
-                && !UIAccessibility.isReduceMotionEnabled
-            var departure = compositorTarget
+            var departure = compositorTarget - contentOrigin
             var velocity: CGFloat = 0
             for step in scrollSteps {
-                guard let animation = scroller.layer.animation(forKey: step.key) else { continue }
-                // Core Animation resolves zero beginTime at commit. A requested
-                // wall-clock start would skip frames when focus/layout runs long.
-                let elapsed = animation.beginTime == 0 ? 0
-                    : max(0, scroller.layer.convertTime(beganAt, from: nil) - animation.beginTime)
+                guard let elapsed = step.elapsed(in: scroller.layer, at: now) else { continue }
                 departure += timing.value(target: step.distance, initialVelocity: 0, time: elapsed) - step.distance
                 velocity += timing.velocity(target: step.distance, initialVelocity: 0, time: elapsed)
             }
+            rowMotion?.followViewport(from: departure, to: y - contentOrigin, velocity: velocity)
+        }
+
+        private func moveWithCompositor(in scroller: UIScrollView, animated: Bool, updateViewport: Bool) {
+            let beganAt = CACurrentMediaTime()
+            let timing = FocusHeroLayout.rowSpring
+            let now = scroller.layer.convertTime(beganAt, from: nil)
+            scrollSteps.removeAll { $0.elapsed(in: scroller.layer, at: now) == nil }
+            let retargeting = !scrollSteps.isEmpty
+            let shouldAnimate = (animated || retargeting) && !UIAccessibility.isReduceMotionEnabled
             isStepping = true
             if shouldAnimate {
                 let distance = y - compositorTarget
@@ -1416,27 +1738,23 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
                 CATransaction.setDisableActions(true)
                 scroller.setContentOffset(CGPoint(x: 0, y: y), animated: false)
                 if distance != 0 {
-                    // The new target and its inverse additive offset cancel at
-                    // t=0. Existing springs keep their position, clock and velocity.
                     scrollSequence += 1
                     let key = "plozz.home.scroll.\(scrollSequence)"
-                    let animation = CASpringAnimation(keyPath: "bounds.origin.y")
-                    animation.mass = timing.mass
-                    animation.stiffness = timing.stiffness
-                    animation.damping = timing.damping
-                    animation.fromValue = -distance
-                    animation.toValue = 0
-                    animation.isAdditive = true
-                    animation.duration = timing.settlingDuration
-                    scroller.layer.add(animation, forKey: key)
+                    scroller.layer.add(FocusHeroLayout.step("bounds.origin.y", distance: distance), forKey: key)
                     scrollSteps.append(ScrollStep(key: key, distance: distance))
                 }
                 CATransaction.commit()
                 if updateViewport {
                     rowMotion?.applyTargets(animated: true)
-                    rowMotion?.followViewport(from: departure - contentOrigin, to: y - contentOrigin, velocity: velocity)
+                    if retargeting {
+                        pendingViewportPath = true
+                        setNeedsLayout()
+                    } else {
+                        updateViewportPath(in: scroller)
+                    }
                 }
             } else {
+                pendingViewportPath = false
                 for step in scrollSteps { scroller.layer.removeAnimation(forKey: step.key) }
                 scrollSteps.removeAll()
                 compositorTarget = y
@@ -1444,19 +1762,26 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
                 rowMotion?.applyTargets()
             }
             isStepping = false
-            if shouldAnimate, navigation != nil {
-                // Follow the actual additive springs, including rapid retargets,
-                // rather than animate the bar toward a clamped row destination.
-                navigationDeadline = beganAt + timing.settlingDuration
-                if navigationFrames == nil {
-                    let frames = CADisplayLink(target: self, selector: #selector(reportNavigationFrame))
-                    navigationFrames = frames
-                    frames.add(to: .main, forMode: .common)
-                }
+            if !tracksNavigationFrames { reportNavigation(offset: y) }
+            if shouldAnimate, pacesRowMotion || (tracksNavigationFrames && navigation != nil) {
+                startNavigationFrames(until: beganAt + timing.settlingDuration)
             } else {
                 stopNavigationFrames()
-                reportNavigation(offset: y)
+                if tracksNavigationFrames { reportNavigation(offset: y) }
             }
+        }
+
+        func paceHorizontalFocus() {
+            guard pacesRowMotion, !tracksNavigationFrames, !UIAccessibility.isReduceMotionEnabled else { return }
+            startNavigationFrames(until: CACurrentMediaTime() + 0.4)
+        }
+
+        private func startNavigationFrames(until deadline: CFTimeInterval) {
+            navigationDeadline = max(deadline, navigationDeadline)
+            guard navigationFrames == nil else { return }
+            let frames = CADisplayLink(target: self, selector: #selector(reportNavigationFrame))
+            navigationFrames = frames
+            frames.add(to: .main, forMode: .common)
         }
 
         @objc private func reportNavigationFrame() {
@@ -1464,14 +1789,20 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
                 stopNavigationFrames()
                 return
             }
-            let finished = !isMoving || CACurrentMediaTime() >= navigationDeadline
-            reportNavigation(offset: finished ? y : scroller.layer.presentation()?.bounds.origin.y ?? y)
-            if finished { stopNavigationFrames() }
+            let finished = CACurrentMediaTime() >= navigationDeadline || (tracksNavigationFrames && !isMoving)
+            if tracksNavigationFrames {
+                reportNavigation(offset: finished ? y : scroller.layer.presentation()?.bounds.origin.y ?? y)
+            }
+            if finished {
+                if pacesRowMotion { rowMotion?.navigationActivity.recordInteraction() }
+                stopNavigationFrames()
+            }
         }
 
         private func stopNavigationFrames() {
             navigationFrames?.invalidate()
             navigationFrames = nil
+            navigationDeadline = 0
         }
 
         func bindShowcaseMotion(_ motion: HeroShowcaseScrollMotion?) {
@@ -1490,7 +1821,7 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
             guard navigationOffset != offset || navigationProgress != progress else { return }
             navigationOffset = offset
             navigationProgress = progress
-            reportNavigation(offset: isMoving ? scroller?.layer.presentation()?.bounds.origin.y ?? y : y)
+            reportNavigation(offset: tracksNavigationFrames && isMoving ? scroller?.layer.presentation()?.bounds.origin.y ?? y : y)
         }
 
         func animateNavigation(from progress: CGFloat, spring: Spring, key: String) {
@@ -1523,7 +1854,6 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
             scroller?.setContentOffset(.zero, animated: false)
             isStepping = false
             onReturnToTop?()
-            // Back admits navigation immediately, rather than waiting for the hero.
             showcaseMotion?.finishNavigation()
         }
 
@@ -1538,11 +1868,14 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
         }
 
         func stop(preservingMotion: Bool = false) {
+            preparation?.isEnabled = false
+            preparation = nil
             showcaseMotion?.unbindNavigation(self)
             if !preservingMotion { showcaseMotion = nil }
             stopNavigationFrames()
             registeredNavigation?.unregister(source: navigationScrollID)
             registeredNavigation = nil
+            pendingViewportPath = false
             for step in scrollSteps { scroller?.layer.removeAnimation(forKey: step.key) }
             scrollSteps.removeAll()
             rowMotion?.stop()
@@ -1551,9 +1884,6 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
             scroller = nil
         }
 
-        /// The focus engine scrolls a focused card into view even with scrolling
-        /// disabled. Entering the pinned row from the sidebar leaves the pinned
-        /// row unchanged, so nothing else would put the rows back.
         private func holdOffset() {
             guard !isStepping, let scroller else { return }
             let target = CGPoint(x: 0, y: y)
@@ -1575,8 +1905,6 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
                         stop(preservingMotion: true)
                         scroller = scrollView
                         wasScrollEnabled = scrollView.isScrollEnabled
-                        // The row owns its exact resting destination, while UIKit
-                        // owns scrolling. Do not disable the nested horizontal rails.
                         scrollView.isScrollEnabled = false
                         scrollView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
                         compositorTarget = y
@@ -1584,7 +1912,7 @@ struct FocusHeroNativeScrollPosition: UIViewRepresentable {
                             MainActor.assumeIsolated { self?.holdOffset() }
                         }
                         rowMotion?.applyTargets()
-                    } else {
+                    } else if scrollView.isScrollEnabled {
                         scrollView.isScrollEnabled = false
                     }
                     bindNavigation()
@@ -1609,9 +1937,6 @@ private struct FocusHeroBackdropLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Two thirds of the screen, top right, at a backdrop's own shape: the
-        // whole picture shows, uncropped, and melts into the page on the left
-        // (under the title) and behind the rows at the bottom.
         let width = FocusHeroLayout.screenWidth * FocusHeroLayout.artWidthFraction
         let height = width / FocusHeroLayout.artAspectRatio
         let topOverscan = reduceMotion ? 0
@@ -1621,7 +1946,7 @@ private struct FocusHeroBackdropLayer: View {
                 references: references(for: subject),
                 asyncFallbackURL: subject.item.flatMap { HomeHeroArtwork.backdropFallback(for: $0, language: artworkPolicy.artworkLanguage) },
                 slideID: subject.id,
-                forward: model.movingForward,
+                forward: true, // Crossfades have no direction.
                 width: width,
                 height: height,
                 topOverscan: topOverscan,
@@ -1677,7 +2002,7 @@ struct FocusHeroColumn: View {
 
     private var focusedRelease: UpcomingRelease? {
         guard let id = model.details?.item?.stablePresentationID,
-              let rowID = model.resolvedActiveRowID(in: rows) else { return nil }
+              let rowID = model.subjectRowID else { return nil }
         return rows.first { $0.id == rowID }?.releases.first { $0.item.stablePresentationID == id }
     }
 
@@ -1703,7 +2028,6 @@ struct FocusHeroColumn: View {
             .task(id: focusedRelease == nil ? schedules.fetchKey(for: model.subject?.item) : nil) {
                 guard focusedRelease == nil, let item = model.subject?.item else { return }
                 await schedules.loadCached([item])
-                // Fetch only the title the viewer settles on.
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled else { return }
                 await schedules.refreshFronted(item)
@@ -1727,11 +2051,6 @@ struct FocusHeroColumn: View {
         let reference = FocusHeroLayout.lowestSlotTop
         let badgeHeadroom: CGFloat = model.details?.item.map(reservesBadge(for:)) == true
             ? 36 * metadataScale + 16 : 0
-        // A block of fixed height just above the pinned row, its content pinned
-        // to the block's top: the logo holds one place from title to title, and a
-        // longer description only reaches further down.
-        // The footprint alone sets the block's size; the details are laid over
-        // it, so no title can move where the logo sits.
         return FocusHeroDetailsFootprint(
             logoHeight: HeroLogoSizing.box(for: .showcase, size: settings.showcaseLogoSize).height,
             textScale: textScale, metadataScale: metadataScale
@@ -1751,12 +2070,9 @@ struct FocusHeroColumn: View {
         .padding(.top, badgeHeadroom)
         .modifier(FocusHeroContentFit(motion: model.motion))
         .padding(.top, -badgeHeadroom)
-        // Keep Home's proposal around the complete block; framing the footprint
-        // before its overlay would move the details into its unused space.
         .frame(height: FocusHeroLayout.detailsFootprintHeight, alignment: .bottomLeading)
         .frame(height: max(0, reference - FocusHeroLayout.columnGap - top), alignment: .bottomLeading)
         .padding(.top, top)
-        // The TV's safe area and the rail's inset, exactly as the classic hero.
         .padding(.leading, PlozzTheme.Metrics.heroLeadingPadding + navigationContentInset)
         .allowsHitTesting(false)
     }
@@ -1809,7 +2125,6 @@ struct FocusHeroColumn: View {
     private func defaultConstrainedColumn(item: MediaItem, box: CGSize) -> some View {
         FocusHeroConstrainedDetailsLayout(logoHeight: box.height) {
             if reservesBadge(for: item) {
-                // Reserve the native badge height before its data arrives.
                 HeroScheduleBadge(text: "Upcoming")
                     .lineLimit(1)
                     .hidden()
@@ -1905,8 +2220,6 @@ struct FocusHeroColumn: View {
                     .frame(height: 0, alignment: .bottomLeading)
             }
         }
-        // Home keeps a stable logo baseline. Custom Recommended fits the
-        // actual artwork height instead of charging for empty box space.
         .frame(height: reservesHeight ? box.height : nil, alignment: .bottomLeading)
     }
 
@@ -1921,7 +2234,6 @@ struct FocusHeroColumn: View {
                 let ratings = ratingsRow(for: item)
                 let showsRatings = ratings.map { !$0.ratings.isEmpty || $0.age != nil } ?? false
                 if descriptionLines > 0, let description = HeroContentPolicy.homeDescription(for: presentation) {
-                    // The ratings row takes the room of two description lines.
                     Text(description.overviewWithoutLinks)
                         .accessibilityIdentifier("showcase-description")
                         .font(.system(size: PlozzTypography.heroDescription.scaled(by: textScale).pointSize))
@@ -1939,7 +2251,6 @@ struct FocusHeroColumn: View {
         }
     }
 
-    /// The ratings the header shows for a title, or `nil` when ratings are off.
     private func ratingsRow(for item: MediaItem) -> (ratings: [ExternalRating], age: Double?)? {
         guard settings.shouldShowRatings(for: item, spoilerSettings: spoilerSettings) else { return nil }
         let presentation = HeroPresentation(item: item, artworkStyle: .landscape, surface: .home)
@@ -1953,7 +2264,6 @@ struct FocusHeroColumn: View {
         )
     }
 
-    /// An episode leads with its show, as the carousel does.
     private func title(for item: MediaItem, hideText: Bool) -> Text {
         if item.kind == .episode,
            let parentTitle = item.parentTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1979,8 +2289,6 @@ struct FocusHeroContentFit: ViewModifier {
     }
 }
 
-/// Reserve badge headroom independently of loading, trim description lines first,
-/// then constrain the logo before it can overlap library navigation.
 private struct FocusHeroConstrainedDetailsLayout: Layout {
     let logoHeight: CGFloat
 
@@ -2019,7 +2327,6 @@ struct FocusHeroColumnMotion<Content: View>: View {
 }
 
 #if DEBUG
-/// Hosted tests opt in per view tree; shipping builds have no recorder or clock reads.
 @MainActor
 final class FocusHeroLayoutMeasurement {
     enum Surface: Equatable { case column, mask, row }
@@ -2065,8 +2372,6 @@ extension EnvironmentValues {
 }
 #endif
 
-/// Reserve first entry on the real row hosts. Once UIKit commits row focus,
-/// the next directional press must not wait for SwiftUI to re-enable every card.
 @MainActor
 final class FeaturedRowEntryGate {
     private let waiting = NSHashTable<UIView>.weakObjects()
@@ -2091,43 +2396,61 @@ final class FeaturedRowEntryGate {
     }
 }
 
-/// Scroll callers expand the leading viewport and reserve matching safe area.
-/// SwiftUI otherwise hides native cards in the visible overscan gutter even
-/// with clipping disabled; expanding only the child hosting view is insufficient.
+private extension EnvironmentValues {
+    var combinesShowcaseFades: Bool {
+        plozzPinnedSidebarActive && layoutDirection == .leftToRight
+    }
+}
+
+/// SwiftUI can hide native cards in the overscan gutter even with clipping disabled. Expand the
+/// scroll viewport, not just the hosted child.
 private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresentable {
     enum Kind: Equatable { case column, mask, row(String) }
     let content: Content
     let motion: FocusHeroRowMotion
     let kind: Kind
     var columnFit: FocusHeroColumnFit? = nil
-    var entrySourceRowIDs: Set<String> = []
     var mount = true
     var stagesPosterPrefetch = false
     var entryGate: FeaturedRowEntryGate?
     var waitsForEntry = false
+    var onVerticalEntry: (() -> Void)?
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeUIViewController(context: Context) -> Controller {
-        let shelf = stagesPosterPrefetch ? StagedPosterShelf() : nil
+        let shelf = stagesPosterPrefetch ? makeShelf(in: context.environment) : nil
         let controller = Controller(content: hostedContent(environment: context.environment, shelf: shelf), motion: motion,
-                   kind: kind, columnFit: columnFit, entrySourceRowIDs: entrySourceRowIDs,
+                   kind: kind, columnFit: columnFit,
                    prefersFlatCompositing: context.environment.plozzPrefersFlatCompositing)
         controller.posterShelf = shelf
+        controller.onVerticalEntry = onVerticalEntry
         controller.configureEntry(entryGate, waiting: waitsForEntry)
         controller.mount = mount
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        if kind == .column { motion.configureColumnFit(columnFit) }
+        if kind == .mask {
+            let environment = context.environment
+            controller.sidebarInset = environment.combinesShowcaseFades ? environment.plozzNavigationContentInset : 0
+        }
+        if kind == .column {
+            motion.configureColumnFit(columnFit)
+            let layer = controller.host.view.layer
+            let cache = context.environment.plozzPrefersFlatCompositing
+            let scale = context.environment.displayScale
+            if cache && layer.rasterizationScale != scale { layer.rasterizationScale = scale }
+            if layer.shouldRasterize != cache { layer.shouldRasterize = cache }
+        }
+        controller.onVerticalEntry = onVerticalEntry
         controller.configureEntry(entryGate, waiting: waitsForEntry)
-        controller.entrySourceRowIDs = entrySourceRowIDs
         if mount { controller.mount = true }
         #if DEBUG
         controller.measurement = context.environment.focusHeroLayoutMeasurement
         if case .row(let id) = kind { controller.measurement?.onShelfUpdate?(id) }
         #endif
         if stagesPosterPrefetch != (controller.posterShelf != nil) {
-            controller.posterShelf = stagesPosterPrefetch ? StagedPosterShelf() : nil
+            controller.posterShelf = stagesPosterPrefetch ? makeShelf(in: context.environment) : nil
         }
         controller.host.rootView = hostedContent(environment: context.environment, shelf: controller.posterShelf)
     }
@@ -2136,11 +2459,23 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         controller.unbind()
     }
 
+    private func makeShelf(in environment: EnvironmentValues) -> StagedPosterShelf {
+        guard environment.plozzPrefersFlatCompositing, case let .row(id) = kind else { return StagedPosterShelf() }
+        return StagedPosterShelf(isDistant: { [weak motion] in
+            guard let motion, let position = motion.position,
+                  let index = position.rowIDs.firstIndex(of: id) else { return false }
+            let current = position.pinnedID.flatMap { position.rowIDs.firstIndex(of: $0) } ?? 0
+            return (index < current || index > current + 1)
+                && !motion.navigationActivity.isIdle(for: HomeNavigationActivity.settleInterval)
+        }, waitForUpgrade: { [weak motion] in
+            try await motion?.navigationActivity.waitUntilSettled(includeInitialDelay: false)
+        })
+    }
+
     private func hostedContent(environment source: EnvironmentValues, shelf: StagedPosterShelf?) -> AnyView {
-        // Preserve public presentation/actions, not another hosting tree's
-        // internal accessibility environment, which hides this tree's children.
-        AnyView(content.transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: source)
+        AnyView(content.transformEnvironment(\.self) { [isEnabled, kind] target in
+            target.copyHostedPresentation(from: source, isEnabled: isEnabled)
+            if case .row = kind { target.plozzViewportFadesSidebar = source.combinesShowcaseFades }
             target.plozzStagedPosterShelf = shelf
             #if DEBUG
             target.focusHeroLayoutMeasurement = source.focusHeroLayoutMeasurement
@@ -2167,39 +2502,60 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         return kind == .mask ? size : uiViewController.host.sizeThatFits(in: size)
     }
 
-    final class Controller: UIViewController {
+    final class Controller: UIViewController, FocusHeroShelfOwner {
         let host: UIHostingController<AnyView>
+        private var hostedView: UIView { host.view }
         private let motion: FocusHeroRowMotion
         private let kind: Kind
-        private let maskView = UIView()
-        private let fade = CAGradientLayer()
-        private let solid = CALayer()
+        var shelfMotion: FocusHeroRowMotion { motion }
+        var shelfID: String? {
+            if case .row(let id) = kind { return id }
+            return nil
+        }
+        private let maskView = FocusHeroRowMask()
+        var sidebarInset: CGFloat = 0 {
+            didSet { if oldValue != sidebarInset { viewIfLoaded?.setNeedsLayout() } }
+        }
         private let columnContainer = UIView()
         private var rowEntryGuides: [RowEntryGuide] = []
-        var entrySourceRowIDs: Set<String>
+        var entrySourceRowIDs: Set<String> = [] {
+            didSet {
+                if oldValue != entrySourceRowIDs { viewIfLoaded?.setNeedsLayout() }
+            }
+        }
         private weak var entryGate: FeaturedRowEntryGate?
         private var waitsForEntry = false
-        /// Legacy hardware replaces the viewport's `layer.mask` (an offscreen
-        /// pass over every row, every frame) with this rectangular clip. A fade
-        /// painted in the page color would show over the hero artwork at rest;
-        /// the hard edge shows only while a row travels through it.
-        private let clipWindow: FocusHeroClipWindow?
+        var onVerticalEntry: (() -> Void)?
+
+        override var parentFocusEnvironment: (any UIFocusEnvironment)? {
+            if onVerticalEntry != nil, let viewport = motion.position?.viewport { return viewport }
+            if usesLegacyViewportFocus, let stage = parent?.parent as? HeroShowcaseStage.Controller { return stage }
+            return super.parentFocusEnvironment
+        }
+
+        private let usesLegacyViewportFocus: Bool
 
         func configureEntry(_ gate: FeaturedRowEntryGate?, waiting: Bool) {
-            if entryGate !== gate, let content = host.viewIfLoaded {
-                entryGate?.update(content, waitsForEntry: false)
+            if entryGate !== gate, isViewLoaded {
+                entryGate?.update(hostedView, waitsForEntry: false)
             }
+            if waitsForEntry != waiting { viewIfLoaded?.setNeedsLayout() }
             entryGate = gate
             waitsForEntry = waiting
-            if let content = host.viewIfLoaded { gate?.update(content, waitsForEntry: waiting) }
+            if isViewLoaded { gate?.update(hostedView, waitsForEntry: waiting) }
         }
 
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
             super.didUpdateFocus(in: context, with: coordinator)
             posterShelf?.record(context.focusHeading, from: context.previouslyFocusedItem,
                                to: context.nextFocusedItem, in: view)
-            if let entryGate, let target = context.nextFocusedItem, view.contains(target) {
-                entryGate.didEnter()
+            guard case .row = kind, let target = context.nextFocusedItem else { return }
+            if let button = target as? UIView {
+                guard button.isDescendant(of: view) else { return }
+            } else if !view.contains(target) { return }
+            entryGate?.didEnter()
+            if context.focusHeading == .up || context.focusHeading == .down || context.focusHeading.isEmpty {
+                onVerticalEntry?()
             }
         }
 
@@ -2207,7 +2563,7 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         var mount = true {
             didSet {
                 guard mount, !oldValue, isViewLoaded else { return }
-                view.addSubview(host.view)
+                view.addSubview(hostedView)
                 view.setNeedsLayout()
             }
         }
@@ -2216,13 +2572,12 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         #endif
 
         init(content: AnyView, motion: FocusHeroRowMotion, kind: Kind, columnFit: FocusHeroColumnFit?,
-             entrySourceRowIDs: Set<String>, prefersFlatCompositing: Bool = false) {
+             prefersFlatCompositing: Bool = false) {
             host = UIHostingController(rootView: content)
             host.safeAreaRegions = []
             self.motion = motion
             self.kind = kind
-            self.entrySourceRowIDs = entrySourceRowIDs
-            clipWindow = kind == .mask && prefersFlatCompositing ? FocusHeroClipWindow() : nil
+            usesLegacyViewportFocus = kind == .mask && prefersFlatCompositing
             super.init(nibName: nil, bundle: nil)
             if kind == .column { motion.configureColumnFit(columnFit) }
         }
@@ -2232,38 +2587,28 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         override func loadView() {
             view = UIView()
             view.backgroundColor = .clear
-            host.view.backgroundColor = .clear
+            hostedView.backgroundColor = .clear
             addChild(host)
             if kind == .column {
                 view.addSubview(columnContainer)
-                columnContainer.addSubview(host.view)
-            } else if let clipWindow {
-                view.addSubview(clipWindow)
-                clipWindow.addSubview(host.view)
+                columnContainer.addSubview(hostedView)
             } else if mount {
-                view.addSubview(host.view)
+                view.addSubview(hostedView)
             }
             host.didMove(toParent: self)
             switch kind {
             case .column:
                 motion.column = columnContainer
-                motion.columnContent = host.view
+                motion.columnContent = hostedView
             case .row(let id):
-                entryGate?.update(host.view, waitsForEntry: waitsForEntry)
-                motion.bindRow(id, view: host.view)
-                // Attach to UIKit's row container; the SwiftUI host can omit its own guides from focus search.
+                entryGate?.update(hostedView, waitsForEntry: waitsForEntry)
+                motion.bindRow(id, view: hostedView, owner: self)
+                // The SwiftUI host can omit its own guides from focus search, so
+                // attach them to UIKit's row container.
                 rowEntryGuides = [RowEntryGuide(in: view), RowEntryGuide(in: view)]
                 return
-            case .mask where clipWindow != nil:
-                motion.mask = clipWindow
             case .mask:
-                fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
-                fade.startPoint = CGPoint(x: 0.5, y: 0)
-                fade.endPoint = CGPoint(x: 0.5, y: 1)
-                solid.backgroundColor = UIColor.black.cgColor
-                maskView.layer.addSublayer(fade)
-                maskView.layer.addSublayer(solid)
-                host.view.layer.mask = maskView.layer
+                hostedView.layer.mask = maskView.layer
                 motion.mask = maskView
             }
             UIView.performWithoutAnimation { motion.applyTargets() }
@@ -2273,19 +2618,19 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             NotificationCenter.default.removeObserver(self)
             rowEntryGuides.forEach { $0.update(target: nil, frame: .zero) }
             if case .row(let id) = kind {
-                motion.unbindRow(id, view: host.view)
+                motion.unbindRow(id, view: hostedView)
             }
         }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard case .row = kind else { return }
+            if case .row = kind { updateRowEntryGuides() }
+            guard kind == .mask else { return }
             NotificationCenter.default.removeObserver(self)
             NotificationCenter.default.addObserver(
-                self, selector: #selector(updateRowEntryGuides),
+                self, selector: #selector(focusDidChange),
                 name: UIFocusSystem.didUpdateNotification, object: nil
             )
-            updateRowEntryGuides()
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -2294,18 +2639,38 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             rowEntryGuides.forEach { $0.update(target: nil, frame: .zero) }
         }
 
-        // Extend only the empty gutters to their edge cards. A row-wide section
-        // can choose its first/remembered card instead of the nearest one.
-        @objc private func updateRowEntryGuides() {
-            guard rowEntryGuides.count == 2, let content = host.viewIfLoaded, let window = content.window,
-                  let focused = UIFocusSystem.focusSystem(for: view)?.focusedItem else {
+        @objc private func focusDidChange(_ notification: Notification) {
+            let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+            let heading = context?.focusHeading
+            motion.updateEntries(
+                from: context?.nextFocusedItem ?? UIFocusSystem.focusSystem(for: view)?.focusedItem,
+                previous: context?.previouslyFocusedItem,
+                vertical: heading == .up || heading == .down
+            )
+        }
+
+        func updateEntry(from rowID: String?, vertical: Bool) {
+            guard let rowID, entrySourceRowIDs.contains(rowID) else {
                 rowEntryGuides.forEach { $0.update(target: nil, frame: .zero) }
                 return
             }
-            var owner = NativeFocusRegion.owningController(of: focused)
-            while let current = owner, !(current is Controller) { owner = current.parent }
-            guard let source = owner as? Controller, source !== self, source.motion === motion,
-                  case .row(let sourceID) = source.kind, entrySourceRowIDs.contains(sourceID) else {
+            if vertical {
+                view.setNeedsLayout()
+            } else {
+                scanGutters()
+            }
+        }
+
+        private func updateRowEntryGuides() {
+            let item = UIFocusSystem.focusSystem(for: view)?.focusedItem
+            updateEntry(from: motion.sourceRow(of: item), vertical: false)
+        }
+
+        // A row-wide focus section can select the first or remembered card instead of the
+        // nearest one, so extend only the empty gutters.
+        private func scanGutters() {
+            let content = hostedView
+            guard rowEntryGuides.count == 2, let window = content.window else {
                 rowEntryGuides.forEach { $0.update(target: nil, frame: .zero) }
                 return
             }
@@ -2328,11 +2693,18 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
                 guard seen.insert(ObjectIdentifier(container)).inserted else { continue }
                 let area = container.coordinateSpace.convert(query, from: content)
                 for item in container.focusItems(in: area) {
-                    if let children = item.focusItemContainer { containers.append(children) }
-                    if let child = item as? UIView { containers.append(child) }
-                    guard !(item is UIScrollView),
-                          let frame = NativeFocusRegion.frame(of: item, in: content),
-                          frame.intersects(query) else { continue }
+                    let frame: CGRect
+                    if let button = item as? UIButton, button.canBecomeFocused,
+                       button.window === window, button.isDescendant(of: content) {
+                        frame = button.convert(button.bounds, to: content)
+                    } else {
+                        if let children = item.focusItemContainer { containers.append(children) }
+                        if let child = item as? UIView { containers.append(child) }
+                        guard !(item is UIScrollView),
+                              let region = NativeFocusRegion.frame(of: item, in: content) else { continue }
+                        frame = region
+                    }
+                    guard !frame.isEmpty, frame.intersects(query) else { continue }
                     if frame.minX < (first?.frame.minX ?? .infinity) { first = (item, frame) }
                     if frame.maxX > (last?.frame.maxX ?? -.infinity) { last = (item, frame) }
                 }
@@ -2365,11 +2737,17 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             }
 
             func update(target: (any UIFocusItem)?, frame: CGRect) {
-                if guide.preferredFocusEnvironments.first !== target {
-                    guide.preferredFocusEnvironments = target.map { [$0] } ?? []
+                guard let target, frame.width > 1, frame.height > 1 else {
+                    if guide.isEnabled {
+                        guide.isEnabled = false
+                        guide.preferredFocusEnvironments = []
+                    }
+                    return
                 }
-                let enabled = target != nil && frame.width > 1 && frame.height > 1
-                if guide.isEnabled != enabled { guide.isEnabled = enabled }
+                if guide.preferredFocusEnvironments.first !== target {
+                    guide.preferredFocusEnvironments = [target]
+                }
+                if !guide.isEnabled { guide.isEnabled = true }
                 if x.constant != frame.minX { x.constant = frame.minX }
                 if y.constant != frame.minY { y.constant = frame.minY }
                 if width.constant != frame.width { width.constant = frame.width }
@@ -2380,124 +2758,67 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             if kind == .column {
-                columnContainer.bounds = CGRect(origin: .zero, size: view.bounds.size)
-                columnContainer.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+                if columnContainer.bounds.size != view.bounds.size { columnContainer.bounds.size = view.bounds.size }
+                let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+                if columnContainer.center != center { columnContainer.center = center }
             }
-            host.view.bounds = CGRect(origin: .zero, size: view.bounds.size)
-            host.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            if hostedView.bounds.size != view.bounds.size { hostedView.bounds.size = view.bounds.size }
+            let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            if hostedView.center != center { hostedView.center = center }
             if kind == .column { motion.applyColumnFit() }
+            if kind == .mask { maskView.fit(to: view.bounds, sidebarInset: sidebarInset) }
             if case .row = kind { updateRowEntryGuides() }
-            guard kind == .mask else { return }
-            if let clipWindow {
-                layoutClipWindow(clipWindow)
-                return
-            }
-            let overhang = FocusHeroLayout.maskHorizontalOverhang
-            let size = CGSize(width: view.bounds.width + overhang * 2,
-                              height: FocusHeroLayout.screenHeight + FocusHeroLayout.fadeBand)
-            guard maskView.bounds.size != size else { return }
-            UIView.performWithoutAnimation {
-                maskView.bounds = CGRect(origin: .zero, size: size)
-                maskView.center = CGPoint(x: view.bounds.midX, y: size.height / 2)
-                fade.frame = CGRect(x: 0, y: 0, width: size.width, height: FocusHeroLayout.fadeBand)
-                solid.frame = CGRect(x: 0, y: FocusHeroLayout.fadeBand,
-                                     width: size.width, height: FocusHeroLayout.screenHeight)
-            }
-        }
-
-        /// Same horizontal reach and bottom as the mask; the hard edge sits at
-        /// the middle of the mask's fade band, where the mask kept half the row.
-        /// The window's own translation is cancelled for its content (see
-        /// ``FocusHeroClipWindow``), so only the edge follows the viewport.
-        private func layoutClipWindow(_ clipWindow: FocusHeroClipWindow) {
-            let geometry = FocusHeroClipWindow.Geometry(viewSize: view.bounds.size)
-            UIView.performWithoutAnimation {
-                if clipWindow.bounds.size != geometry.size { clipWindow.bounds.size = geometry.size }
-                if clipWindow.center != geometry.center { clipWindow.center = geometry.center }
-                host.view.center = geometry.contentCenter(viewSize: view.bounds.size)
-            }
         }
     }
 }
 
-/// A rectangular clip whose top edge follows the Showcase viewport motion
-/// while its content stays where the unclipped host put it.
-///
-/// ``FocusHeroRowMotion`` drives `mask` through `transform` (stationary
-/// targets) and a `transform.translation.y` keyframe animation (viewport
-/// path). The layer mirrors both onto `bounds.origin.y`, which shifts its
-/// sublayers back by the same amount, so the rows never move with the clip.
-/// Clipping to an axis-aligned rectangle needs no offscreen pass.
-final class FocusHeroClipWindow: UIView {
-    struct Geometry: Equatable {
-        let size: CGSize
-        let center: CGPoint
+private final class FocusHeroRowMask: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    private var sidebarInset: CGFloat = 0
 
-        init(viewSize: CGSize) {
-            let overhang = FocusHeroLayout.maskHorizontalOverhang
-            let edgeInset = FocusHeroLayout.fadeBand / 2
-            let height = FocusHeroLayout.screenHeight + FocusHeroLayout.fadeBand - edgeInset
-            size = CGSize(width: viewSize.width + overhang * 2, height: height)
-            center = CGPoint(x: viewSize.width / 2, y: edgeInset + height / 2)
-        }
-
-        /// The untransformed window's origin in its parent's coordinates.
-        var origin: CGPoint { CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2) }
-
-        func contentCenter(viewSize: CGSize) -> CGPoint {
-            CGPoint(x: viewSize.width / 2 - origin.x, y: viewSize.height / 2 - origin.y)
-        }
-    }
-
-    override class var layerClass: AnyClass { Layer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true
-        backgroundColor = .clear
-        isOpaque = false
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    final class Layer: CALayer {
-        static let followSuffix = ".plozz.clip-follow"
-
-        override var transform: CATransform3D {
-            get { super.transform }
-            set {
-                super.transform = newValue
-                follow(newValue.m42)
+    func fit(to viewport: CGRect, sidebarInset: CGFloat) {
+        let size = CGSize(width: viewport.width + FocusHeroLayout.maskHorizontalOverhang * 2,
+                          height: FocusHeroLayout.screenHeight + FocusHeroLayout.fadeBand)
+        guard bounds.size != size || self.sidebarInset != sidebarInset else { return }
+        self.sidebarInset = sidebarInset
+        UIView.performWithoutAnimation {
+            isOpaque = false
+            bounds.size = size
+            center = CGPoint(x: viewport.midX, y: size.height / 2)
+            let gradient = layer as! CAGradientLayer
+            if sidebarInset > 0 {
+                let image = combinedMask(inset: sidebarInset)
+                gradient.colors = nil
+                gradient.contentsScale = 1
+                gradient.contents = image.cgImage
+                gradient.contentsCenter = CGRect(x: 1 - 1 / image.size.width, y: 1 - 1 / image.size.height,
+                                                 width: 1 / image.size.width, height: 1 / image.size.height)
+                return
             }
+            gradient.contents = nil
+            gradient.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor]
+            gradient.locations = [0, NSNumber(value: Double(FocusHeroLayout.fadeBand / size.height)), 1]
         }
+    }
 
-        override func setAffineTransform(_ m: CGAffineTransform) {
-            super.setAffineTransform(m)
-            follow(m.ty)
-        }
-
-        private func follow(_ ty: CGFloat) {
-            guard bounds.origin.y != ty else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            bounds.origin.y = ty
-            CATransaction.commit()
-        }
-
-        override func add(_ animation: CAAnimation, forKey key: String?) {
-            super.add(animation, forKey: key)
-            guard let key, !key.hasSuffix(Self.followSuffix),
-                  let keyframes = animation as? CAKeyframeAnimation,
-                  keyframes.keyPath == "transform.translation.y",
-                  let mirror = keyframes.copy() as? CAKeyframeAnimation else { return }
-            mirror.keyPath = "bounds.origin.y"
-            super.add(mirror, forKey: key + Self.followSuffix)
-        }
-
-        override func removeAnimation(forKey key: String) {
-            super.removeAnimation(forKey: key)
-            if !key.hasSuffix(Self.followSuffix) {
-                super.removeAnimation(forKey: key + Self.followSuffix)
+    private func combinedMask(inset: CGFloat) -> UIImage {
+        let origin = FocusHeroLayout.maskHorizontalOverhang * 2
+        let ramp = PinnedSidebarFeather.ramp(start: inset)
+        let size = CGSize(width: ceil(origin + ramp.upperBound) + 1, height: FocusHeroLayout.fadeBand + 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let context = renderer.cgContext
+            for x in 0..<Int(size.width) {
+                let t = (CGFloat(x) + 0.5 - origin - ramp.lowerBound) / (ramp.upperBound - ramp.lowerBound)
+                context.setFillColor(gray: 0, alpha: 0.1 + 0.9 * PinnedSidebarFeather.opacity(at: min(1, max(0, t))))
+                context.fill(CGRect(x: CGFloat(x), y: 0, width: 1, height: size.height))
+            }
+            context.setBlendMode(.destinationIn)
+            for y in 0..<Int(FocusHeroLayout.fadeBand) {
+                context.setFillColor(gray: 0, alpha: (CGFloat(y) + 0.5) / FocusHeroLayout.fadeBand)
+                context.fill(CGRect(x: 0, y: CGFloat(y), width: size.width, height: 1))
             }
         }
     }

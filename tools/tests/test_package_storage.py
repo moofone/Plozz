@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import os
+import plistlib
 import re
 import select
 import shutil
@@ -62,6 +63,40 @@ class PackageStorageTests(unittest.TestCase):
                     "-skipPackageUpdates",
                 ],
             )
+
+    def test_checkout_missing_a_pinned_commit_is_allowed_to_update(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="plozz-package-storage-", dir=ROOT / ".build") as temp:
+            writer, cache = Path(temp) / "writer", Path(temp) / "cache"
+            repository = writer / "repositories/Engine-1234"
+            repository.mkdir(parents=True)
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(
+                    ["git", "-C", str(repository), "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments],
+                    text=True, capture_output=True, check=True,
+                ).stdout.strip()
+
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "pinned")
+            pinned = git("rev-parse", "HEAD")
+            cases = [(pinned, True, writer), ("0" * 39 + "1", False, writer),
+                     (pinned, True, Path(temp) / "new"), ("0" * 39 + "1", False, Path(temp) / "new")]
+            for revision, expected, checkout in cases:
+                if checkout != writer and not cache.exists():
+                    shutil.copytree(writer, cache)
+                resolved = Path(temp) / "Package.resolved"
+                resolved.write_text(json.dumps({"pins": [
+                    {"location": "https://example.com/o/Engine.git", "state": {"revision": revision}}
+                ]}))
+                arguments = subprocess.run(
+                    ["/bin/bash", "-c", "source tools/lib/swift-package-storage.sh; "
+                     f"configure_plozz_package_resolution {str(checkout)!r}; "
+                     "printf '%s\\n' \"${PACKAGE_RESOLUTION_ARGS[@]}\""],
+                    cwd=ROOT, env=dict(os.environ, PLOZZ_PACKAGE_RESOLVED=str(resolved),
+                                       PLOZZ_PACKAGE_CACHE_PATH=str(cache)),
+                    text=True, capture_output=True, check=True,
+                ).stdout.split()
+                self.assertEqual("-skipPackageUpdates" in arguments, expected)
 
     def test_generated_project_tracks_and_syncs_canonical_lock(self) -> None:
         source = self.source("tools/generate-project.sh")
@@ -178,7 +213,12 @@ class LocalBuildTests(unittest.TestCase):
         build = self.root / "xcodebuild"
         build.write_text("""#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
 print(json.dumps(sys.argv[1:]), flush=True)
+if sys.argv[1] == "build-for-testing":
+    products = Path(sys.argv[sys.argv.index("-derivedDataPath") + 1], "Build/Products")
+    products.mkdir(parents=True, exist_ok=True)
+    (products / (sys.argv[sys.argv.index("-scheme") + 1] + "_fixture.xctestrun")).touch()
 if os.environ.get("HOLD"):
     sys.stdin.readline()
 sys.exit(int(os.environ.get("EXIT_CODE", 0)))
@@ -219,6 +259,44 @@ print(json.dumps(dict(result="Passed", totalTestCount=1, passedTests=1, failedTe
         self.assertNotEqual(phone["-resultBundlePath"], tablet["-resultBundlePath"])
         self.assertNotEqual(self.build("ios", "test").returncode, 0)
         self.assertNotEqual(self.build("macos", "clean").returncode, 0)
+
+    def test_tests_launch_with_the_newest_release_when_the_active_xcode_is_a_beta(self):
+        def install(name, version):
+            contents = self.root / f"Applications/{name}.app/Contents"
+            (contents / "Developer").mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+            return str(contents / "Developer")
+
+        beta, newest = install("Xcode-beta", "27.0"), install("Xcode-27.10", "27.10")
+        older = install("Xcode-27.9", "27.9")
+        install("Xcode-28-Beta", "28.0")
+        env = {k: v for k, v in self.env.items() if k != "DEVELOPER_DIR"}
+
+        def chosen(active, **extra):
+            select = self.root / "xcode-select"
+            select.write_text(f"#!/bin/bash\necho '{active}'\n")
+            select.chmod(0o700)
+            return subprocess.run(
+                ["bash", "-c", "source tools/lib/local-build.sh; plozz_test_developer_dir"], cwd=self.root,
+                env={**env, "PLOZZ_APPLICATIONS": str(self.root / "Applications"), **extra},
+                text=True, capture_output=True, check=True,
+            ).stdout.strip()
+
+        self.assertEqual(chosen(beta), newest)
+        self.assertEqual(chosen(older), older, "A release the developer selected is respected")
+        self.assertEqual(chosen(beta, DEVELOPER_DIR=older), older)
+
+    def test_running_tests_does_not_hold_the_project(self):
+        script = (
+            "source tools/lib/local-build.sh; lock_plozz_build ios-debug read; "
+            "attempt() { /usr/bin/python3 -c 'import fcntl; "
+            "fcntl.flock(open(\".build/local-build-locks/project.lock\", \"a\"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "
+            "4>&- 2>/dev/null && echo free || echo held; }; "
+            "attempt; release_plozz_project_lock; attempt"
+        )
+        result = subprocess.run(["bash", "-c", script], cwd=self.root, env=self.env,
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout.split(), ["held", "free"])
 
     def test_redirected_products_cannot_share_a_different_checkouts_build_database(self):
         parent = self.root / ".build/xcbuild"
@@ -267,6 +345,20 @@ print(json.dumps(dict(result="Passed", totalTestCount=1, passedTests=1, failedTe
             self.assertFalse((self.root / "Plozz.xcodeproj/.regenerated").exists())
         self.assertTrue((self.root / "Plozz.xcodeproj/.regenerated").exists())
 
+    def test_changed_package_pin_refreshes_an_existing_project_once(self):
+        workspace = self.root / "Plozz.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        workspace.parent.mkdir(parents=True)
+        (self.root / "Plozz.xcodeproj/project.pbxproj").touch()
+        workspace.write_text("previous")
+        (self.root / "Package.resolved").write_text("current")
+        generator = self.root / "tools/generate-project.sh"
+        generator.write_text(f'#!/bin/bash\necho generated >> builds\ncp Package.resolved "{workspace}"\n')
+        for platform in ("ios", "tvos"):
+            result = self.build(platform)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(workspace.read_text(), "current")
+        self.assertEqual((self.root / "builds").read_text().splitlines(), ["generated"])
+
     def test_shared_compilation_and_module_caches_default_and_opt_out(self):
         home = self.root / "home"
         default_dd = home / "Library/Developer/Xcode/DerivedData"
@@ -293,7 +385,7 @@ print(json.dumps(dict(result="Passed", totalTestCount=1, passedTests=1, failedTe
         self.assertIn(f"MODULE_CACHE_DIR={expected_mod}", first)
         self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", first)
         self.assertIn("DEBUG_INFORMATION_FORMAT=dwarf", first)
-        self.assertEqual(first[first.index("-jobs") + 1], "5")
+        self.assertEqual(first[first.index("-jobs") + 1], "10")
 
         other = self.root / "second-checkout"
         shutil.copytree(self.root / "tools", other / "tools")
@@ -371,6 +463,34 @@ print(json.dumps(dict(result="Passed", totalTestCount=1, passedTests=1, failedTe
             self.assertEqual(first.returncode, 0)
             self.assertEqual(second.returncode, 0, errors)
             self.assertIn("-derivedDataPath", output)
+
+    def test_host_build_slot_scales_jobs_down_when_second_build_overlaps(self):
+        (self.root / "Plozz.xcodeproj").mkdir()
+        (self.root / "Plozz.xcodeproj/project.pbxproj").touch()
+        slot_env = {**self.env, "PLOZZ_MAX_CONCURRENT_BUILDS": "2"}
+        options = dict(cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with subprocess.Popen(
+            ["bash", "tools/xcbuild.sh", "macos"],
+            stdin=subprocess.PIPE,
+            env={**slot_env, "HOLD": "1"},
+            **options,
+        ) as first:
+            try:
+                self.assertTrue(select.select([first.stdout], [], [], 5)[0])
+                self.assertIn("Incremental Debug", first.stdout.readline())
+                self.assertTrue(select.select([first.stdout], [], [], 5)[0])
+                first_flags = json.loads(first.stdout.readline())
+                self.assertEqual(first_flags[first_flags.index("-jobs") + 1], "10")
+
+                second = self.build("ios", PLOZZ_MAX_CONCURRENT_BUILDS="2")
+                self.assertEqual(second.returncode, 0, second.stderr)
+                second_flags = json.loads(
+                    next(line for line in second.stdout.splitlines() if line.startswith("["))
+                )
+                self.assertEqual(second_flags[second_flags.index("-jobs") + 1], "6")
+            finally:
+                first.communicate(input="\n", timeout=5)
+            self.assertEqual(first.returncode, 0)
 
 
 if __name__ == "__main__":

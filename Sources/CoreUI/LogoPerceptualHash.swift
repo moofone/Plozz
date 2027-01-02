@@ -1,26 +1,17 @@
 import CoreGraphics
 import Foundation
 
-/// An 8×8 average hash of a logo, taken after its transparent margin is trimmed. Tolerant of scale,
-/// compression and small colour shifts; used only to recognise national-flag placeholder images.
 enum LogoPerceptualHash {
-    /// Alpha above which a pixel counts as part of the picture when trimming.
     static let visibleAlpha = 32
     static let sampleSide = 256
-    /// Share of each side ignored after trimming, so an emoji flag's soft edge or a compressed border
-    /// does not move the hash.
     static let edgeInset = 0.08
 
-    /// The hash plus what is needed to tell a flag (a full, wide, opaque rectangle) from a logo on transparency.
     struct Fingerprint: Equatable {
         let hash: UInt64
-        /// Share of the trimmed area that is opaque; 1 for a JPEG or a flattened flag.
         let coverage: Double
-        /// Width over height of the trimmed area.
         let aspect: Double
     }
 
-    /// 64 bits, one per cell of the 8×8 grey image: set when the cell is brighter than the mean.
     static func average(of image: CGImage) -> UInt64? { fingerprint(of: image)?.hash }
 
     static func fingerprint(of image: CGImage) -> Fingerprint? {
@@ -69,7 +60,6 @@ enum LogoPerceptualHash {
         return Fingerprint(hash: hash, coverage: Double(visible) / (boxWidth * boxHeight), aspect: boxWidth / boxHeight)
     }
 
-    /// Bits of the 6×6 interior; the outer ring of cells is where soft edges and corners differ.
     static let interiorMask: UInt64 = {
         var mask: UInt64 = 0
         for row in 1...6 { for column in 1...6 { mask |= 1 << UInt64(row * 8 + column) } }

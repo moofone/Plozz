@@ -2,13 +2,6 @@ import CoreModels
 import Foundation
 import os
 
-/// Where one playlist writes a channel's country, learned from the whole list.
-///
-/// A single row cannot say whether `CA` is Canada or California, or whether `US` ends a title (`THIS IS US`). A list can: each
-/// place a label can stand (`Position`) is trusted only when enough rows use it and independent evidence (the group's country,
-/// `tvg-country`, the guide id's suffix) agrees. No provider, separator or package is named here.
-///
-/// The result is one form for every layout: the name without its label, and the ISO country beside it.
 struct LiveTVCountryConvention {
     enum Position: Hashable, CaseIterable {
         case leadingBracket, leadingSeparated, leadingBare
@@ -35,24 +28,17 @@ struct LiveTVCountryConvention {
         var name: String
     }
 
-    /// All a row says by itself, before the list decides what to trust.
     private struct Facts: Sendable {
         var isTitle = false
-        /// The provider names the row's country itself; nothing learned from other rows overrules it.
         var isStated = false
         var candidates: [Candidate] = []
         var listed: Set<String> = []
         var evidence: Set<String> = []
-        /// `DALLAS TX`: ends in a state that is no country.
         var endsInState = false
-        /// The country the group title settles by itself; prefixed groups are read where they always were.
         var groupCountry: String?
-        /// The label's code when lists disagree about it (`AR`, `SR`), and the countries this row says it could be.
         var reusedCode: String?
         var codeEvidence: Set<String> = []
-        /// The name after that label, when the name rather than the group carries it.
         var nameAfterCode: String?
-        /// Whether nothing on the row outranks the code.
         var codeMayDecide = false
     }
 
@@ -71,7 +57,6 @@ struct LiveTVCountryConvention {
     private static let minimumCodeRows = 3
 
     private var learned: Set<Position> = []
-    /// Reused codes this list writes for the country ISO gives them.
     private var standardCodes: Set<String> = []
 
     private init(_ facts: [Facts]) {
@@ -109,23 +94,18 @@ struct LiveTVCountryConvention {
                 && Double(tally.agreeing) < Double(judged) * Self.minimumAgreement
             let common = Double(tally.rows) >= Double(total) * Self.minimumShare
             let namesStates = tally.otherStateCodes * 4 >= max(tally.stateCodes, 1) && tally.stateCodes * 2 > tally.rows
-            // One code on every row, with nothing to back it, is as likely a word or a state (`SMOOTH FM`, `MACON GA`) as a country.
             let isBare = position == .leadingBare || position == .trailingBare
             let unproven = judged == 0 && tally.countries.count == 1 && (isBare || tally.stateCodes == tally.rows)
             if agrees || (common && !contradicted && !namesStates && !unproven) { learned.insert(position) }
         }
-        // Another provider's own meaning (`SR` for Serbia) needs this list to say so. A region or package reading (`AR|` Arabic) is
-        // common to many providers, so there it is the ISO country that needs the evidence.
         standardCodes = aliased.filter { standard[$0, default: 0] >= other[$0, default: 0] }
         for (code, count) in standard where count >= Self.minimumCodeRows {
             if Double(count) >= Double(count + other[code, default: 0]) * Self.minimumAgreement { standardCodes.insert(code) }
         }
     }
 
-    /// The row's name without its country label, and that country; `nil` when nothing supports reading one.
     private func reading(of name: String, _ facts: Facts) -> Reading? {
         guard !facts.isTitle else { return nil }
-        // `AR: …` with an `.ar` guide id says it twice, whatever the rest of the list means by the code.
         if facts.codeMayDecide, let code = facts.reusedCode, standardCodes.contains(code) || facts.codeEvidence == [code] {
             return Reading(name: facts.nameAfterCode ?? name, country: code)
         }
@@ -133,7 +113,6 @@ struct LiveTVCountryConvention {
         for candidate in facts.candidates {
             let supported = facts.evidence.contains(candidate.country)
             if facts.isStated, !supported { continue }
-            // `CBS ATLANTA GA` in a US group is Georgia, whatever the list does elsewhere.
             if Self.stateCodes.contains(candidate.token), !facts.listed.isEmpty, !supported { continue }
             if learned.contains(candidate.position) { return Reading(name: candidate.name, country: candidate.country) }
             if supported, candidate.position != .leadingBare, candidate.position != .trailingBare, fallback == nil {
@@ -141,12 +120,10 @@ struct LiveTVCountryConvention {
             }
         }
         if let fallback { return fallback }
-        // The title alone says it (`Live: Norway`).
         guard let country = facts.groupCountry else { return nil }
         return Reading(name: name, country: country)
     }
 
-    /// What each row says, in input order. Rows are independent, so a long list is read in chunks side by side.
     private static func facts(of rows: [Row]) -> [Facts] {
         let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, rows.count / 4_096)
         guard workers > 1 else {
@@ -162,9 +139,6 @@ struct LiveTVCountryConvention {
         return chunks.withLock { $0.flatMap(\.self) }
     }
 
-    // MARK: Evidence
-
-    /// Reads rows one by one, remembering the groups and words lists repeat thousands of times.
     private struct Reader {
         private struct GroupLabel {
             var code: String?
@@ -179,7 +153,6 @@ struct LiveTVCountryConvention {
         private var understoodTokens: [Substring: Bool] = [:]
 
         mutating func facts(of row: Row) -> Facts {
-            // A section title (`▬ Norway [NO] ▬`) keeps the drawing it is recognised by.
             if IPTVChannelName.opensLikeSectionMarker(row.name),
                row.groups.contains(where: { IPTVChannelName.isSectionMarker(name: row.name, groupTitle: $0) }) {
                 return Facts(isTitle: true)
@@ -198,13 +171,11 @@ struct LiveTVCountryConvention {
                 facts.endsInState = LiveTVCountryConvention.stateCodes.contains(ending)
                     && LiveTVCountryConvention.country(of: ending) == nil
             }
-            // `UK: ITV 3` is the form every later stage reads already, whatever else the name ends in.
             let isPrefixed = opensWithUnderstoodPrefix(text, plain: plain)
             if !isPrefixed {
                 facts.candidates = LiveTVCountryConvention.candidates(in: text, body: body, quality: quality)
             }
             if !facts.isStated, !facts.listed.isEmpty, !row.groups.contains(where: { isPrefixedGroup($0) }) {
-                // `USA & Canada` leaves two; the guide id settles which.
                 let country = facts.listed.count == 1 ? facts.listed.first
                     : LiveTVCountryConvention.guideCountry(row.guideID).flatMap { facts.listed.contains($0) ? $0 : nil }
                 facts.groupCountry = country
@@ -213,7 +184,6 @@ struct LiveTVCountryConvention {
             return facts
         }
 
-        /// The group's code, or the name's when no group places the row.
         private mutating func readReusedCode(of row: Row, text: String?, into facts: inout Facts) {
             var spelled: Set<String> = []
             var isPlaced = false
@@ -248,7 +218,6 @@ struct LiveTVCountryConvention {
                 if LiveTVLineupPlace.reusedISOCodes.contains(code) {
                     label.code = code
                     label.spelled = LiveTVCountryConvention.countriesNamed(in: rest)
-                    // `CR| CARIBBEAN` says what the code means as plainly as a country would.
                     if label.spelled.isEmpty, let region = LiveTVCountryConvention.regionNamed(in: rest) { label.spelled = [region] }
                 }
             }
@@ -257,13 +226,11 @@ struct LiveTVCountryConvention {
             return label
         }
 
-        /// The provider's own value; empty when it holds no country (`--`, `INT`).
         private func statedCountries(of row: Row) -> Set<String> {
             guard let stated = row.country, !stated.isEmpty else { return [] }
-            return Set(LiveTVPrototypeChannel.metadataValues(stated).compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) })
+            return Set(LiveTVChannel.metadataValues(stated).compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) })
         }
 
-        /// The countries the row's groups name. A guide id's suffix is weaker: lists reuse one id across countries.
         private mutating func groupCountries(of row: Row) -> Set<String> {
             guard let first = row.groups.first else { return [] }
             return row.groups.dropFirst().reduce(into: countriesNamed(in: first)) { $0.formUnion(countriesNamed(in: $1)) }
@@ -295,7 +262,6 @@ struct LiveTVCountryConvention {
             return value
         }
 
-        /// `ITV 3 UK HD` and `ITV 3 HD UK` say the same, so quality words are set aside while the end is read.
         private mutating func settingAsideQuality(_ text: String, plain: Bool) -> (body: Substring, quality: Substring) {
             var end = text.endIndex
             while let space = plain
@@ -309,23 +275,137 @@ struct LiveTVCountryConvention {
         }
 
         private mutating func isQuality(_ word: Substring) -> Bool {
-            guard word.utf8.count <= 24 else { return false }
+            guard word.utf8.count <= 24, !word.isEmpty else { return false }
             if let known = qualityWords[word] { return known }
-            let value = IPTVChannelName.split("X " + word).name == "X"
+            let value = LiveTVCountryConvention.isStandaloneDescriptor(word)
             qualityWords[word] = value
             return value
         }
     }
 
-    /// Every country a group title names: `Live: USA & Canada` is both, `UK| SPORTS` is one, `African Countries` none.
+    private static func isStandaloneDescriptor(_ word: Substring) -> Bool {
+        var isASCII = true
+        for byte in word.utf8 where byte >= 0x80 { isASCII = false; break }
+        guard isASCII else { return IPTVChannelName.split("X " + word).name == "X" }
+        return word.utf8.withContiguousStorageIfAvailable { isASCIIDescriptor($0) }
+            ?? Array(word.utf8).withUnsafeBufferPointer { isASCIIDescriptor($0) }
+    }
+
+    private static let droppedBracketAnnotationsASCII: Set<String> = [
+        "GEO-BLOCKED", "OFFLINE", "OVERLAY-SUB", "DVB-SUB", "MULTI-AUDIO", "MULTI-SUB",
+        "SAT", "KABEL", "CABLE", "MOBILE", "MOBIL", "LOWBIT"
+    ]
+
+    private static func isASCIIDescriptor(_ raw: UnsafeBufferPointer<UInt8>) -> Bool {
+        var lower = 0
+        var upper = raw.count
+        guard upper > 0 else { return false }
+        if (raw[0] == 0x28 && raw[upper - 1] == 0x29) || (raw[0] == 0x5B && raw[upper - 1] == 0x5D) {
+            if upper - 2 >= 3 {
+                var innerUpper = [UInt8]()
+                innerUpper.reserveCapacity(upper - 2)
+                for i in 1..<(upper - 1) {
+                    let b = raw[i]
+                    innerUpper.append(b >= 0x61 && b <= 0x7A ? b - 32 : b)
+                }
+                if droppedBracketAnnotationsASCII.contains(String(decoding: innerUpper, as: UTF8.self)) {
+                    return true
+                }
+            }
+        }
+        if upper - lower >= 7, raw[lower] == 0x2A, raw[upper - 1] == 0x2A {
+            var innerUpper = [UInt8]()
+            innerUpper.reserveCapacity(upper - lower - 2)
+            for i in (lower + 1)..<(upper - 1) {
+                let b = raw[i]
+                innerUpper.append(b >= 0x61 && b <= 0x7A ? b - 32 : b)
+            }
+            let s = String(decoding: innerUpper, as: UTF8.self)
+            return s == "MULTI" || s == "MULTI-SUB" || s == "MULTI-AUDIO"
+        }
+        while lower + 1 < upper {
+            let open = raw[lower], close = raw[upper - 1]
+            if (open == 0x28 && close == 0x29) || (open == 0x5B && close == 0x5D) {
+                lower += 1
+                upper -= 1
+            } else {
+                break
+            }
+        }
+        guard upper > lower, upper - lower <= 24 else { return false }
+        let firstUpper = raw[lower] & 0xDF
+        switch firstUpper {
+        case 0x48, 0x46, 0x55, 0x52, 0x42, 0x53, 0x56, 0x4C: break
+        default: guard raw[lower] >= 0x30 && raw[lower] <= 0x39 else { return false }
+        }
+        var partStart = lower
+        var index = lower
+        while index <= upper {
+            if index == upper || raw[index] == 0x2F {
+                guard isDescriptorPart(raw, partStart, index) else { return false }
+                partStart = index + 1
+            }
+            index += 1
+        }
+        return true
+    }
+
+    private static func isDescriptorPart(_ bytes: UnsafeBufferPointer<UInt8>, _ lower: Int, _ upper: Int) -> Bool {
+        let length = upper - lower
+        guard length > 0, length <= 8 else { return false }
+        var key: UInt64 = 0
+        for index in lower..<upper {
+            var byte = bytes[index]
+            if byte >= 0x61 && byte <= 0x7A { byte -= 0x20 }
+            key = key << 8 | UInt64(byte)
+        }
+        switch key {
+        case 0x4844, 0x464844, 0x554844, 0x344B, 0x384B, 0x484452, 0x4844523130, 0x524157, 0x424B, 0x4241434B5550,
+             0x5344, 0x48455643, 0x48323634, 0x48323635, 0x482E323634, 0x482E323635, 0x564950, 0x4C51:
+            return true
+        default: break
+        }
+        @inline(__always) func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+        @inline(__always) func upperByte(_ idx: Int) -> UInt8 { bytes[idx] & 0xDF }
+        func number(_ from: Int, _ to: Int) -> Int? {
+            guard from < to, to - from <= 4 else { return nil }
+            var value = 0
+            for index in from..<to {
+                guard isDigit(bytes[index]) else { return nil }
+                value = value * 10 + Int(bytes[index] - 0x30)
+            }
+            return value
+        }
+        if length >= 3, bytes[upper - 1] == 0x2B {
+            let baseKey = key >> 8
+            switch baseKey {
+            case 0x4844, 0x464844, 0x554844, 0x344B, 0x384B: return true
+            default: break
+            }
+        }
+        if length == 3, upperByte(lower) == 0x42, upperByte(lower + 1) == 0x4B, isDigit(bytes[lower + 2]) {
+            return true
+        }
+        if length >= 4, upperByte(upper - 1) == 0x53, upperByte(upper - 2) == 0x50, upperByte(upper - 3) == 0x46,
+           let rate = number(lower, upper - 3), (1...240).contains(rate) {
+            return true
+        }
+        if length >= 4, upperByte(upper - 1) == 0x50, let size = number(lower, upper - 1) {
+            switch size {
+            case 240, 360, 380, 480, 540, 576, 720, 1080, 1440, 2160, 3840, 4320, 7680: return true
+            default: return false
+            }
+        }
+        return false
+    }
+
     static func countriesNamed(in group: String) -> Set<String> {
         var found: Set<String> = []
-        let segments = spellingFlags(IPTVChannelName.foldingSuperscripts(group)).split {
+        let segments = joiningHyphenatedCountries(spellingFlags(IPTVChannelName.foldingSuperscripts(group))).split {
             !$0.isLetter && !$0.isNumber && !$0.isWhitespace && $0 != "+"
         }
         for segment in segments {
             let words = segment.split(whereSeparator: \.isWhitespace).map(String.init)
-            // A code counts when labels fill the segment (`UK`, `ENGLISH US`); in a phrase only a spelled-out country does.
             if segment == Substring(segment.uppercased()), !LiveTVLineupPlace.packagePrefixes.contains(words.first ?? ""),
                let code = LiveTVChannelLabelParser.place(in: String(segment))?.country ?? country(of: words.first ?? ""),
                words.count == 1 || LiveTVChannelLabelParser.place(in: String(segment)) != nil {
@@ -351,12 +431,19 @@ struct LiveTVCountryConvention {
         return found
     }
 
-    /// `NEW MEXICO`, `NEW JERSEY`, `LATIN AMERICA` and the state of Georgia are not the country their last word names.
+    private static func joiningHyphenatedCountries(_ text: String) -> String {
+        guard text.utf8.contains(0x2D) else { return text }
+        return text.split(separator: " ", omittingEmptySubsequences: false).map { word -> String in
+            guard word.utf8.contains(0x2D) else { return String(word) }
+            let spaced = word.replacingOccurrences(of: "-", with: " ")
+            return LiveTVLineupPlace.country(named: fold(spaced)) == nil ? String(word) : spaced
+        }.joined(separator: " ")
+    }
+
     private static func isPartOfAnotherPlace(_ phrase: String, before: String?) -> Bool {
         phrase == "GEORGIA" || phrase == "AMERICA" && before != nil || before == "NEW"
     }
 
-    /// The region a group title spells out, when it names no country: `African Countries`, `ex-Yu`.
     static func regionNamed(in group: String) -> String? {
         let words = fold(IPTVChannelName.foldingSuperscripts(group)).split { !$0.isLetter }.map(String.init)
         for (index, word) in words.enumerated() {
@@ -376,15 +463,12 @@ struct LiveTVCountryConvention {
         return nil
     }
 
-    /// `BBCOne.uk` and `BBCOne.uk@SD`: the country a guide id ends in.
     static func guideCountry(_ guideID: String?) -> String? {
         guard let id = guideID?.split(separator: "@").first, let dot = id.lastIndex(of: ".") else { return nil }
         let suffix = id[id.index(after: dot)...]
         guard suffix.count == 2 else { return nil }
         return country(of: suffix.uppercased())
     }
-
-    // MARK: Candidates
 
     private static let closers: [Character: Character] = ["[": "]", "(": ")", "{": "}", "<": ">", "«": "»", "【": "】", "┃": "┃", "|": "|"]
     private static let nameMarks: Set<Character> = ["&", "+", "'", "’", "`", ".", ",", "!", "?", "/", "#", "%", "@", "°", "*", "_"]
@@ -421,7 +505,6 @@ struct LiveTVCountryConvention {
         }
         if let mark = text.prefix(20).firstIndex(where: isSeparator) {
             let token = label(text[..<mark])
-            // A hyphen inside a word (`M-Net`) separates nothing.
             let hyphen = text[mark] == "-" || text[mark] == "–"
             if !hyphen || text[..<mark].last?.isWhitespace == true {
                 return (.leadingSeparated, token, trimmed(text[text.index(after: mark)...]))
@@ -443,15 +526,12 @@ struct LiveTVCountryConvention {
         guard let space = text.lastIndex(where: { $0.isWhitespace || isSeparator($0) && $0 != "-" }) else { return nil }
         let word = String(text[text.index(after: space)...])
         let before = trimmedEnd(text[...space])
-        // What follows a colon is the title (`BRAND: USA`), never its label.
         if before.last == ":" { return nil }
         if before.last.map(isSeparator) == true { return (.trailingSeparated, word, trimmed(before)) }
-        // `JAZZ FM` is a station's name, not Micronesia.
         guard isCode(word), word != "FM", word != "AM" else { return nil }
         return (.trailingBare, word, trimmed(text[..<space]))
     }
 
-    /// The last run of letters and digits when it is written like a code.
     private static func lastCode(of text: Substring, plain: Bool) -> String? {
         if plain {
             let isWord = { (byte: UInt8) in byte >= 0x30 && byte <= 0x39 || byte >= 0x41 && byte <= 0x5A || byte >= 0x61 && byte <= 0x7A }
@@ -472,7 +552,6 @@ struct LiveTVCountryConvention {
         return isCode(word) ? word : nil
     }
 
-    /// Printable ASCII, where a byte is a character and a space the only whitespace: nearly every name, read without Unicode's rules.
     private static func isPlain(_ text: String) -> Bool { text.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F } }
 
     private static func isWordCharacter(_ character: Character) -> Bool { character.isLetter || character.isNumber }
@@ -502,9 +581,6 @@ struct LiveTVCountryConvention {
         text.count(where: { !$0.isWhitespace }) >= 2 && text.contains(where: \.isLetter)
     }
 
-    // MARK: Countries
-
-    /// US states and Canadian provinces: a two-letter ending that may be one of these needs evidence before it is a country.
     static let stateCodes: Set<String> = [
         "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
         "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
@@ -515,7 +591,6 @@ struct LiveTVCountryConvention {
         (2...3).contains(word.utf8.count) && word.utf8.allSatisfy { $0 >= 0x41 && $0 <= 0x5A }
     }
 
-    /// An ISO alpha-2 or alpha-3 code, `UK`, or a country's English name. Codes must be capitals: `Us` and `it` are words.
     static func country(of token: String) -> String? {
         if isCode(token) {
             if token == "UK" { return "GB" }
@@ -526,7 +601,6 @@ struct LiveTVCountryConvention {
         return LiveTVLineupPlace.country(named: fold(token))
     }
 
-    /// The alpha-3 codes playlists write.
     private static let countryByAlpha3: [String: String] = Dictionary(uniqueKeysWithValues: [
         "GB": "GBR", "US": "USA", "CA": "CAN", "DE": "DEU", "FR": "FRA", "ES": "ESP", "IT": "ITA", "PT": "PRT", "NL": "NLD",
         "BE": "BEL", "CH": "CHE", "AT": "AUT", "SE": "SWE", "NO": "NOR", "DK": "DNK", "FI": "FIN", "PL": "POL", "CZ": "CZE",
@@ -541,7 +615,6 @@ struct LiveTVCountryConvention {
         text.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
     }
 
-    /// `🇬🇧 ITV` reads as `[GB] ITV`.
     private static func spellingFlags(_ text: String) -> String {
         let base: UInt32 = 0x1F1E6
         guard !isPlain(text), text.unicodeScalars.contains(where: { (base...(base + 25)).contains($0.value) }) else { return text }
@@ -554,7 +627,6 @@ struct LiveTVCountryConvention {
     }
 }
 
-/// A playlist row or a server's row, as the convention reads and rewrites it.
 protocol LiveTVCountryLabelled {
     var countryRow: LiveTVCountryConvention.Row { get }
     func labelled(_ reading: LiveTVCountryConvention.Reading) -> Self
@@ -562,8 +634,6 @@ protocol LiveTVCountryLabelled {
 }
 
 extension LiveTVCountryConvention {
-    /// `rows` with each country label moved from the name to the country field, and guide ids the list uses as filler dropped
-    /// (`LiveTVGuideIDTrust`). Channel ids and groups are untouched.
     static func normalizing<Labelled: LiveTVCountryLabelled>(_ rows: [Labelled]) -> [Labelled] {
         let values = rows.map(\.countryRow)
         let trust = LiveTVGuideIDTrust(rows: values)
@@ -579,7 +649,7 @@ extension LiveTVCountryConvention {
     }
 }
 
-extension LiveTVPrototypeChannel: LiveTVCountryLabelled {
+extension LiveTVChannel: LiveTVCountryLabelled {
     var countryRow: LiveTVCountryConvention.Row {
         .init(name: name, groups: groups ?? [], country: country, guideID: guideID, guideName: guideName)
     }
@@ -592,7 +662,7 @@ extension ServerLiveTVChannel: LiveTVCountryLabelled {
 
     func labelled(_ reading: LiveTVCountryConvention.Reading) -> Self {
         Self(
-            id: id, name: reading.name, number: number, imageURL: imageURL, isRadio: isRadio, groups: groups,
+            id: id, name: reading.name, number: number, imageURL: imageURL, isRadio: isRadio, isAdult: isAdult, groups: groups,
             currentProgramme: currentProgramme, replayAvailability: replayAvailability, guideID: guideID,
             guideName: guideName, guideCountry: reading.country, guideLogoURL: guideLogoURL
         )
@@ -600,7 +670,7 @@ extension ServerLiveTVChannel: LiveTVCountryLabelled {
 
     func droppingGuideID() -> Self {
         Self(
-            id: id, name: name, number: number, imageURL: imageURL, isRadio: isRadio, groups: groups,
+            id: id, name: name, number: number, imageURL: imageURL, isRadio: isRadio, isAdult: isAdult, groups: groups,
             currentProgramme: currentProgramme, replayAvailability: replayAvailability,
             guideName: guideName, guideCountry: guideCountry, guideLogoURL: guideLogoURL
         )

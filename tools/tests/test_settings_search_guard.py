@@ -64,6 +64,27 @@ class CoverageTests(unittest.TestCase):
         self.root["controls"].extend([missing, copy.deepcopy(missing)])
         self.assertTrue(any("Stale or widened" in error for error in GUARD.check(self.inventory, self.policy)))
 
+    def test_grouped_choices_require_the_visible_input_and_exact_counts(self):
+        row = self.root["controls"][0]
+        choice = control('"Hero option"')
+        self.root["controls"].append(choice)
+        key = GUARD.control_key(self.root, row)
+        self.policy["reviewed_groups"] = [{
+            "reason": "Choice inside the indexed hero menu.",
+            "requires_inputs": [key], "covered_by": ["hero-enabled"],
+            "controls": {GUARD.control_key(self.root, choice): 1},
+        }]
+        self.assertEqual(GUARD.check(self.inventory, self.policy), [])
+        self.root["controls"].append(copy.deepcopy(choice))
+        self.assertTrue(any("Stale or widened" in error for error in GUARD.check(self.inventory, self.policy)))
+        self.root["controls"] = [choice]
+        self.assertIn(f"Expected one independently checked input: {key}", GUARD.check(self.inventory, self.policy))
+        row["anchors"] = []
+        self.root["controls"].append(row)
+        self.assertTrue(any("unregistered" in error for error in GUARD.check(self.inventory, self.policy)))
+        self.policy["exclusions"][key] = {"reason": "Cannot exempt the menu too.", "count": 1}
+        self.assertIn(f"Expected one independently checked input: {key}", GUARD.check(self.inventory, self.policy))
+
     def test_renderer_boundary_changes_fail(self):
         renderer = component("SettingsInput")
         renderer["controls"] = [control()]
@@ -137,11 +158,12 @@ class CoverageTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("PLOZZ_SETTINGS_SEARCH_INVENTORY"), "Run tools/check-settings-search.sh for parser integration")
 class InventoryTests(unittest.TestCase):
-    def parse(self, source, inputs=()):
-        with tempfile.TemporaryDirectory(prefix="plozz-search-inventory-") as directory:
+    def parse(self, source, inputs=(), file="Settings.swift"):
+        with tempfile.TemporaryDirectory(prefix="plozz-search-inventory-", dir=ROOT / ".build") as directory:
             root = Path(directory)
-            (root / "Sources").mkdir()
-            (root / "Sources/Settings.swift").write_text(source)
+            path = root / "Sources" / file
+            path.parent.mkdir(parents=True)
+            path.write_text(source)
             policy = root / "policy.json"
             policy.write_text(json.dumps({"input_types": list(inputs)}))
             result = subprocess.run(
@@ -150,6 +172,35 @@ class InventoryTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
+
+    def test_button_coverage_follows_the_title_not_its_decoration(self):
+        def inventory(label):
+            return self.parse(f'''
+                struct Settings: View {{
+                    var body: some View {{
+                        Button {{ open() }} label: {{ {label} }}
+                    }}
+                }}
+            ''')
+        policy = {"roots": ["Settings"], "directories": [], "traversable_directories": [],
+                  "exclusions": {'Sources/Settings.swift|Settings|body|Button|account.name':
+                                 {"reason": "Open account details", "count": 1}}}
+        for label in ('Text(verbatim: account.name)',
+                      'SettingsRowLabel(title: account.name, secondary: { Text("Online") })',
+                      'HStack { Text(account.name).bold(); if connected { Image(systemName: "checkmark") } }'):
+            self.assertEqual(GUARD.check(inventory(label), policy), [])
+        for label in ('Text("Delete account")', 'Text(account.name); Toggle("Sync", isOn: $sync)'):
+            self.assertTrue(any("unregistered" in e for e in GUARD.check(inventory(label), policy)))
+
+    def test_same_title_cannot_move_from_confirmation_to_direct_action(self):
+        def buttons(content):
+            item, = self.parse('struct Settings: View { var body: some View { ' + content + ' } }')
+            return [GUARD.control_key(item, c) for c in item["controls"]]
+        trigger = 'Button("Remove") { confirm = true }'
+        action = 'Button("Remove") { remove() }'
+        keys = buttons(trigger + '.confirmationDialog("Remove?", isPresented: $confirm) { ' + action + ' }')
+        self.assertEqual(len(set(keys)), 2)
+        self.assertNotEqual(keys, buttons(trigger + '; ' + action))
 
     def test_nested_menu_preferences_are_not_skipped(self):
         inventory = self.parse('''
@@ -163,6 +214,76 @@ class InventoryTests(unittest.TestCase):
         controls = inventory[0]["controls"]
         self.assertEqual([item["kind"] for item in controls], ["Menu", "Toggle"])
         self.assertEqual(controls[1]["anchors"], [])
+
+    def test_only_a_single_visible_group_child_inherits_the_anchor(self):
+        inventory = self.parse('''
+            struct Settings: View {
+                var body: some View {
+                    Group {
+                        #if os(tvOS)
+                        Menu("Format") { Toggle("Inner", isOn: $other) }
+                        #else
+                        SettingsControlMenu("Format") { choices }
+                        #endif
+                    }.settingsSearchAnchor("format")
+                    Group {
+                        Toggle("First", isOn: $first)
+                        Toggle("Second", isOn: $second)
+                    }.settingsSearchAnchor("section")
+                    Toggle("Preview", isOn: $preview)
+                        #if os(tvOS)
+                        .settingsSearchAnchor("preview-tv")
+                        #else
+                        .settingsSearchAnchor("preview")
+                        #endif
+                }
+            }
+        ''', inputs=["SettingsControlMenu"])
+        self.assertEqual([row["anchors"] for row in inventory[0]["controls"]], [
+            ['"format"'], [], ['"format"'], [], [], ['"preview-tv"', '"preview"'],
+        ])
+
+    def test_native_mac_controls_need_a_route_and_cannot_cover_shared_destinations(self):
+        inventory = self.parse('''
+            struct MacSettingsCatalog {
+                func build() {
+                    add(.general, ["mac-choice", "shared"])
+                    nativeEntries.append(.init("mac-choice", page: .general, title: "Choice"))
+                }
+            }
+            struct MacSettings: View {
+                var body: some View {
+                    Toggle("Choice", isOn: $choice).macSetting("mac-choice")
+                    Toggle("Shared", isOn: $shared).macSetting("shared")
+                }
+            }
+        ''', file="AppShellMac/MacSettings.swift")
+        catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearch.swift")
+        catalog["registrations"] = [{"id": '"shared"', "anchor": '"shared"', "page": ".general"}]
+        catalog["anchors"] = ['"shared"']
+        inventory.append(catalog)
+        policy = {"roots": ["MacSettings"], "directories": [], "traversable_directories": []}
+        self.assertEqual(GUARD.check(inventory, policy), [])
+        catalog["anchors"] = []
+        self.assertIn('Catalog destination has no source anchor: "shared"', GUARD.check(inventory, policy))
+        catalog["anchors"] = ['"shared"']
+        native = next(item for item in inventory if item["name"] == "MacSettingsCatalog")
+        native["macRoutes"] = []
+        errors = GUARD.check(inventory, policy)
+        for label in ("Choice", "Shared"):
+            self.assertTrue(any(f'unregistered MacSettings.body Toggle "{label}"' in e for e in errors))
+
+    def test_native_mac_anchor_belongs_to_its_own_row(self):
+        inventory = self.parse('''
+            struct Settings: View {
+                var body: some View {
+                    Toggle("Replace logos with plain text titles", isOn: $plain).macSetting("plain-text-titles")
+                    Toggle("Other", isOn: $other)
+                }
+            }
+        ''', file="AppShellMac/Settings.swift")
+        self.assertEqual(inventory[0]["anchors"], ['"plain-text-titles"'])
+        self.assertEqual([row["anchors"] for row in inventory[0]["controls"]], [['"plain-text-titles"'], []])
 
     def test_reusable_inputs_are_discovered_at_call_sites(self):
         inventory = self.parse('''
@@ -217,7 +338,10 @@ class RepositoryCoverageTests(unittest.TestCase):
         cls.inventory = json.loads(result.stdout)
 
     def test_current_settings_controls_have_reviewed_coverage(self):
-        self.assertEqual(GUARD.check(self.inventory, self.policy), [])
+        errors = GUARD.check(self.inventory, self.policy)
+        if errors:
+            self.fail("\n".join(errors))
+        print(f"Settings search coverage: {len(GUARD.discover(self.inventory, self.policy))} source components checked")
 
     def test_tracker_preferences_require_account_row_anchors(self):
         account = next(item for item in self.inventory if item["name"] == "TrackerActivationRow")
@@ -317,7 +441,10 @@ class RepositoryCoverageTests(unittest.TestCase):
         names = {
             "PlozziOSAppearanceSettingsView", "TrailersAndMusicSettingsView",
             "PlozziOSMyLibrariesContent", "MyLibrariesContentView",
-            "HomeEditorAutosavingNameInput", "HomeEditorSaveAction", "HomeRowFieldsEditor", "HomeRowNameField",
+            "HomeEditorAutosavingNameInput", "HomeEditorSaveAction", "HomeRowNameField",
+            "HomeRowFieldsEditor", "HomeRowLayoutFields", "UpcomingRowFilters",
+            "MacAudioPreferences", "MacHomeHeroSettings", "MacPlaybackSection",
+            "TrackerActivationRow", "TrackerTwoWaySyncRows", "SubtitleLanguagePicker",
             "HomeRowRemoveAction", "NavigationNameEditor", "ServerProviderChoices",
             "CollectionSectionSettingsView", "CardCaptionCustomizationContent",
             "ProfileSourcesView", "ProfileSourceDetail", "SMBProfileLibrarySection",

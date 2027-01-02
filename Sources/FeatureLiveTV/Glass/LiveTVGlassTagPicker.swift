@@ -4,24 +4,15 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// The tag picker, as the mockup's Plozz-like `tagSheet` draws it: one dark glass sheet over the whole screen (40 pt margin all round).
-/// The title says what you are doing with the note beside it; "…", Delete (when editing) and Save end that line. Under it the filter's
-/// name, which you can type (grey while it is only the tags' own name), and, at the right, a search that narrows every section to the
-/// tags containing what you typed. Then Suggested and the tag sections, each a row: its name in a column at the left, its tags as bare
-/// words flowing beside it. Tags of one section widen, sections narrow. Nothing is saved until Save; Back drops the draft. Laid out in
-/// 1080p units; the host draws it scaled.
 struct LiveTVGlassTagPicker: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
     enum Control: Hashable { case save, delete, more, name, search }
 
-    let model: LiveTVPrototypeModel
-    /// Size in units.
+    let model: LiveTVModel
     let size: CGSize
     let editingID: String?
-    /// Saves the picked tags and typed name; true when they were saved (the host then goes back).
     let onSave: (_ tagIDs: [String], _ name: String?) -> Bool
-    /// Present when editing: deletes the filter (the host then goes back).
     let onDelete: (() -> Void)?
     let onBack: () -> Void
 
@@ -36,7 +27,7 @@ struct LiveTVGlassTagPicker: View {
     @Environment(\.locale) private var locale
 
     init(
-        model: LiveTVPrototypeModel, size: CGSize, editingID: String?,
+        model: LiveTVModel, size: CGSize, editingID: String?,
         onSave: @escaping ([String], String?) -> Bool, onDelete: (() -> Void)?, onBack: @escaping () -> Void
     ) {
         self.model = model
@@ -82,7 +73,9 @@ struct LiveTVGlassTagPicker: View {
         .liveTVGlassSurface(cornerRadius: Metrics.cornerRadius)
         .focusSection()
         .onExitCommand {
-            if isMoreOpen { isMoreOpen = false; focus = .more } else { TVBackConsumption.closePanel("tagPicker") { onBack() } }
+            TVBackConsumption.closePanel("tagPicker") {
+                if isMoreOpen { isMoreOpen = false; focus = .more } else { onBack() }
+            }
         }
         .alert("Name", isPresented: $isAskingForName) {
             TextField("Name", text: $alertText)
@@ -98,17 +91,16 @@ struct LiveTVGlassTagPicker: View {
         }
     }
 
-    /// The title and note on the left; "…", Delete and Save at the line's end (the mockup's `fixed` row, `y = padding − 2`).
     private func titleRow(note: LiveTVGlassTagPickerNote, canSave: Bool) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 20) {
                 Text(draft.title)
-                    .font(.system(size: Metrics.titleSize, weight: .bold))
+                    .font(PlozzTypography.font(size: Metrics.titleSize, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Text(note.resource(locale: locale))
-                    .font(.system(size: Metrics.noteSize).monospacedDigit())
+                    .font(PlozzTypography.font(size: Metrics.noteSize, weight: .regular).monospacedDigit())
                     .foregroundStyle(LiveTVGlassInk.menuSecondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -140,8 +132,6 @@ struct LiveTVGlassTagPicker: View {
         .focusSection()
     }
 
-    /// Select opens the tvOS keyboard in a text-input alert (a `TextField` brings its own chrome, which cannot be restyled to the
-    /// 56 pt capsule); it starts with the name in it, as the mockup's does. Up goes to Save, never Delete or "…".
     private var nameField: some View {
         Button {
             alertText = draft.displayName
@@ -158,7 +148,6 @@ struct LiveTVGlassTagPicker: View {
         .accessibilityValue(draft.displayName)
     }
 
-    /// "Search tags": what you typed; below, the letters that match stand out in each tag.
     private var searchField: some View {
         Button {
             alertText = query
@@ -174,7 +163,6 @@ struct LiveTVGlassTagPicker: View {
         .accessibilityValue(query)
     }
 
-    /// The "…" menu under its button: one solid card (no glass on the glass), rows as in Plozz's menus.
     private var moreMenu: some View {
         let rows = LiveTVGlassTagMoreMenu.rows(draft: draft, model: model, locale: locale)
         return VStack(spacing: 0) {
@@ -205,7 +193,6 @@ struct LiveTVGlassTagPicker: View {
     }
 }
 
-/// The "…" menu's row: title, then what it would do in a quieter size under it; off (36% ink) when it would do nothing.
 private struct LiveTVGlassTagMoreRowLabel: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
@@ -214,8 +201,8 @@ private struct LiveTVGlassTagMoreRowLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.title).font(.system(size: Metrics.fontSize, weight: .semibold))
-            Text(row.subtitle).font(.system(size: 21)).lineLimit(1)
+            Text(row.title).font(PlozzTypography.font(size: Metrics.fontSize, weight: .semibold))
+            Text(row.subtitle).font(PlozzTypography.font(size: 21, weight: .regular)).lineLimit(1)
                 .foregroundStyle(isFocused ? Color.black.opacity(0.5) : Color.white.opacity(row.isEnabled ? 0.6 : 0.36))
         }
         .foregroundStyle(isFocused ? Color.black.opacity(row.isEnabled ? 1 : 0.4) : Color.white.opacity(row.isEnabled ? 1 : 0.36))
@@ -225,8 +212,6 @@ private struct LiveTVGlassTagMoreRowLabel: View {
     }
 }
 
-/// A title-row button: a quiet 11% capsule; Save is solid white with dark ink once it can save, and 36% on 6% while it can't. Focus is a
-/// white card with dark ink and does not lift.
 struct LiveTVGlassSheetButtonLabel: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
@@ -238,7 +223,7 @@ struct LiveTVGlassSheetButtonLabel: View {
 
     var body: some View {
         title
-            .font(.system(size: Metrics.fontSize, weight: isRound ? .heavy : .semibold))
+            .font(PlozzTypography.font(size: Metrics.fontSize, weight: isRound ? .heavy : .semibold))
             .tracking(isRound ? Metrics.fontSize * 0.06 : 0)
             .foregroundStyle(ink)
             .lineLimit(1)
@@ -264,7 +249,6 @@ struct LiveTVGlassSheetButtonLabel: View {
     }
 }
 
-/// The name and search fields: an icon and the text on an 11% capsule; focus is a white card with dark ink.
 struct LiveTVGlassSheetFieldLabel: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
@@ -280,7 +264,7 @@ struct LiveTVGlassSheetFieldLabel: View {
                 .stroke(style: StrokeStyle(lineWidth: Metrics.fontSize * 1.7 / 24, lineCap: .round, lineJoin: .round))
                 .frame(width: Metrics.fontSize, height: Metrics.fontSize)
             (text.isEmpty ? Text(placeholder) : Text(verbatim: text))
-                .font(.system(size: Metrics.fontSize, weight: .semibold))
+                .font(PlozzTypography.font(size: Metrics.fontSize, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(textInk)
         }
@@ -299,114 +283,6 @@ struct LiveTVGlassSheetFieldLabel: View {
     }
 }
 
-/// "Find a tag", Save and (editing) Delete.
-struct LiveTVGlassTagPickerControls: View {
-    typealias Metrics = LiveTVGlassTagPickerMetrics
-
-    @Binding var query: String
-    let canSave: Bool
-    let offersDelete: Bool
-    let save: () -> Void
-    let delete: () -> Void
-    /// What the field says while empty, and the primary button's title: Set Up My Channels reuses this row as "Find a country" and "Apply".
-    var placeholder: LocalizedStringResource = "Find a tag"
-    var primaryTitle: LocalizedStringResource = "Save"
-
-    @FocusState private var focus: String?
-    @State private var isAskingForText = false
-    @State private var alertText = ""
-
-    var body: some View {
-        HStack(spacing: 0) {
-            field
-                .frame(width: Metrics.fieldWidth, height: Metrics.chipHeight)
-            Button(action: { if canSave { save() } }) {
-                LiveTVGlassTagChipLabel(title: primaryTitle, isOn: canSave, isDimmed: !canSave)
-            }
-            .buttonStyle(LiveTVGlassButtonStyle())
-            .focusEffectDisabled()
-            .focused($focus, equals: "save")
-            .padding(.leading, 2 * Metrics.spacing)
-            if offersDelete {
-                Button(action: delete) { LiveTVGlassTagChipLabel(title: "Delete") }
-                    .buttonStyle(LiveTVGlassButtonStyle())
-                    .focusEffectDisabled()
-                    .focused($focus, equals: "delete")
-                    .padding(.leading, Metrics.spacing)
-            }
-        }
-        .frame(height: Metrics.chipHeight)
-    }
-
-    /// "Find a tag": Select opens the tvOS keyboard in a text-input alert (a `TextField` brings its own 70 pt chrome, which cannot
-    /// be restyled to the reference's 56 pt capsule). The typed text narrows the sections as soon as the alert is confirmed.
-    private var field: some View {
-        Button {
-            alertText = query
-            isAskingForText = true
-        } label: {
-            LiveTVGlassTagFieldLabel(query: query, placeholder: placeholder)
-        }
-        .buttonStyle(LiveTVGlassButtonStyle())
-        .focusEffectDisabled()
-        .focused($focus, equals: "search")
-        .alert(placeholder, isPresented: $isAskingForText) {
-            TextField(text: $alertText) { Text(placeholder) }
-            Button("Find") { query = alertText }
-            Button("Clear", role: .destructive) { query = "" }
-            Button("Cancel", role: .cancel) {}
-        }
-        .accessibilityLabel(Text(placeholder))
-        .accessibilityValue(query)
-    }
-}
-
-struct LiveTVGlassTagFieldLabel: View {
-    typealias Metrics = LiveTVGlassTagPickerMetrics
-
-    /// What the field holds, or the placeholder while `isPlaceholder` (the picker's name shows the tags' own name in grey).
-    let text: String
-    var isPlaceholder = false
-    var placeholder: LocalizedStringResource
-    var symbol: LiveTVGlassQuickMenuGlyph = .search
-    @Environment(\.isFocused) private var isFocused
-
-    /// The Set Up My Channels search field: its query, or the placeholder while empty.
-    init(query: String, placeholder: LocalizedStringResource) {
-        text = query
-        isPlaceholder = query.isEmpty
-        self.placeholder = placeholder
-    }
-
-    init(text: String, isPlaceholder: Bool, placeholder: LocalizedStringResource, symbol: LiveTVGlassQuickMenuGlyph) {
-        self.text = text
-        self.isPlaceholder = isPlaceholder
-        self.placeholder = placeholder
-        self.symbol = symbol
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            LiveTVGlassMockupShape(glyph: symbol)
-                .stroke(style: StrokeStyle(lineWidth: Metrics.fontSize * 1.7 / 24, lineCap: .round, lineJoin: .round))
-                .frame(width: Metrics.fontSize, height: Metrics.fontSize)
-                .foregroundStyle(.white.opacity(0.9))
-            (text.isEmpty ? Text(placeholder) : Text(verbatim: text))
-                .font(.system(size: Metrics.fontSize, weight: .semibold))
-                .foregroundStyle(isPlaceholder ? Color.white.opacity(0.45) : .white)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, Metrics.fontSize * 0.9)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(Capsule().fill(.white.opacity(isFocused ? 0.26 : 0.1)))
-        .scaleEffect(isFocused ? 1.08 : 1)
-        .shadow(color: .black.opacity(isFocused ? 0.7 : 0), radius: 14, x: 0, y: 14)
-        .animation(.easeOut(duration: 0.15), value: isFocused)
-    }
-}
-
-/// Suggested and the tag sections, each a row: its name in a column at the left (secondary ink), its tags flowing beside it as bare words,
-/// and a hairline between sections.
 private struct LiveTVGlassTagSections: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
@@ -423,7 +299,7 @@ private struct LiveTVGlassTagSections: View {
                 ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                     HStack(alignment: .top, spacing: 0) {
                         Text(section.title)
-                            .font(.system(size: Metrics.labelSize, weight: .semibold))
+                            .font(PlozzTypography.font(size: Metrics.labelSize, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(2)
                             .frame(width: Metrics.labelColumn - Metrics.tagPadding, height: Metrics.chipHeight, alignment: .leading)
@@ -438,7 +314,6 @@ private struct LiveTVGlassTagSections: View {
                                 .accessibilityAddTraits(picked.contains(choice.tag.id) ? .isSelected : [])
                             }
                         }
-                        // The last word may reach the sheet's matching right edge: the chip's own padding is outside the column.
                         .padding(.trailing, -Metrics.tagPadding)
                     }
                     .padding(.top, index == 0 ? 0 : Metrics.sectionGap)
@@ -450,7 +325,7 @@ private struct LiveTVGlassTagSections: View {
                 }
                 if sections.isEmpty {
                     Text("No tags match “\(query)”")
-                        .font(.system(size: Metrics.noteSize))
+                        .font(PlozzTypography.font(size: Metrics.noteSize, weight: .regular))
                         .foregroundStyle(.white.opacity(0.36))
                         .frame(height: Metrics.chipHeight, alignment: .leading)
                 }
@@ -472,23 +347,18 @@ private struct LiveTVGlassTagSections: View {
         }
     }
 
-    /// The mockup's `tg:<section>:<tag>`: a tag in Suggested and in its own section is two words.
     private static func key(_ section: LiveTVFilterTagSection, _ choice: LiveTVFilterTagChoice) -> String {
         "\(section.id):\(choice.tag.id)"
     }
 }
 
-/// One tag as a bare word: 82% white; picked, an accent checkmark before it and white semibold text. While searching, the letters typed
-/// stand out and the rest steps back. Focus is a white card with dark ink (radius .55 em) and does not lift.
 struct LiveTVGlassTagWordLabel: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
     let title: String
     let query: String
     let isPicked: Bool
-    /// Set Up My Channels: the channel count after the word, in the secondary ink.
     var count: String? = nil
-    /// Adult's lock, after the count.
     var trailingSymbol: String? = nil
     @Environment(\.isFocused) private var isFocused
 
@@ -496,22 +366,22 @@ struct LiveTVGlassTagWordLabel: View {
         HStack(spacing: Metrics.fontSize * 0.4) {
             if isPicked {
                 Image(systemName: "checkmark")
-                    .font(.system(size: Metrics.fontSize * 0.75, weight: .bold))
+                    .font(PlozzTypography.font(size: Metrics.fontSize * 0.75, weight: .bold))
                     .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk : LiveTVGlassInk.selectedCheck)
             }
             text
             if let count {
                 Text(count)
-                    .font(.system(size: Metrics.fontSize, weight: .medium).monospacedDigit())
+                    .font(PlozzTypography.font(size: Metrics.fontSize, weight: .medium).monospacedDigit())
                     .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk.opacity(0.55) : Color.white.opacity(0.45))
             }
             if let trailingSymbol {
                 Image(systemName: trailingSymbol)
-                    .font(.system(size: Metrics.fontSize * 0.7))
+                    .font(PlozzTypography.font(size: Metrics.fontSize * 0.7, weight: .regular))
                     .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk.opacity(0.55) : Color.white.opacity(0.45))
             }
         }
-        .font(.system(size: Metrics.fontSize, weight: .semibold))
+        .font(PlozzTypography.font(size: Metrics.fontSize, weight: .semibold))
         .lineLimit(1)
         .padding(.horizontal, Metrics.tagPadding)
         .frame(height: Metrics.chipHeight)
@@ -531,48 +401,10 @@ struct LiveTVGlassTagWordLabel: View {
     }
 }
 
-struct LiveTVGlassTagChipLabel: View {
-    typealias Metrics = LiveTVGlassTagPickerMetrics
-
-    let title: LocalizedStringResource
-    /// A count after the title (Set Up My Channels' chips), in the secondary ink.
-    var count: String?
-    /// An SF Symbol before the title (Adult's lock).
-    var leadingSymbol: String?
-    var isOn = false
-    var isDimmed = false
-    @Environment(\.isFocused) private var isFocused
-
-    var body: some View {
-        // Weight is fixed: the layout measures chips at 600, as the mockup does, so focus never reflows a line.
-        HStack(spacing: 12) {
-            if let leadingSymbol { Image(systemName: leadingSymbol).font(.system(size: Metrics.fontSize * 0.85)) }
-            Text(title).foregroundStyle(isOn ? Color.black : Color.white)
-            if let count {
-                Text(count)
-                    .font(.system(size: Metrics.fontSize, weight: .medium).monospacedDigit())
-                    .foregroundStyle(isOn ? Color.black.opacity(0.5) : Color.white.opacity(0.5))
-            }
-        }
-            .font(.system(size: Metrics.fontSize, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, Metrics.chipPadding)
-            .frame(height: Metrics.chipHeight)
-            .background(Capsule().fill(isOn ? Color.white : Color.white.opacity(isFocused ? 0.26 : 0.1)))
-            .scaleEffect(isFocused ? 1.08 : 1)
-            .shadow(color: .black.opacity(isFocused ? 0.7 : 0), radius: 14, x: 0, y: 14)
-            .opacity(isDimmed ? 0.4 : 1)
-            .animation(.easeOut(duration: 0.15), value: isFocused)
-    }
-}
-
-/// Chips left to right, wrapping to the next line when the next does not fit; every line is as tall as the chips.
 struct LiveTVGlassFlowLayout: Layout {
     var spacing: CGFloat
-    /// Between lines; `spacing` when nil.
     var lineSpacing: CGFloat? = nil
 
-    /// Frames for `sizes` in a line of `width`; also the total height.
     static func frames(
         for sizes: [CGSize], width: CGFloat, spacing: CGFloat, lineSpacing: CGFloat? = nil
     ) -> (frames: [CGRect], height: CGFloat) {

@@ -542,13 +542,15 @@ final class JellyfinPlaybackNegotiationTests: XCTestCase {
         }
     }
 
-    func testNoCompatibleStreamReportDistinguishesServerDecisionFromSourceConversionLimit() async throws {
+    func testNegotiationReportDistinguishesRefusalMissingSelectionAndConversionLimit() async throws {
         let directOnly = """
         {"PlaySessionId":"refused","MediaSources":[{"Id":"version","Container":"mp4","Bitrate":30000000,
         "SupportsDirectPlay":true,"SupportsTranscoding":false}]}
         """
         for (response, reason, expected) in [
             (#"{"PlaySessionId":"refused","ErrorCode":"NoCompatibleStream"}"#, "serverRejected", StreamingQualityError.noCompatibleStream),
+            (#"{"PlaySessionId":"refused","MediaSources":[{"Id":"other","SupportsDirectPlay":true}]}"#,
+             "requestedSourceMissing", .sourceUnavailable),
             (directOnly, "conversionNotSupported", .conversionUnavailable(originalSourceID: "version")),
             (directOnly.replacingOccurrences(of: "\"SupportsDirectPlay\":true", with: "\"SupportsDirectPlay\":false"),
              "conversionNotSupported", .conversionUnavailable(originalSourceID: nil))
@@ -556,7 +558,7 @@ final class JellyfinPlaybackNegotiationTests: XCTestCase {
             let http = fixtureHTTP(decisions: [response])
             do {
                 _ = try await request(provider(.jellyfin, http: http), streaming: true)
-                XCTFail("Neither refusal should become a playable request.")
+                XCTFail("A refused or missing selection should not become a playable request.")
             } catch {
                 XCTAssertEqual(error as? StreamingQualityError, expected)
             }
@@ -652,7 +654,6 @@ final class JellyfinPlaybackNegotiationTests: XCTestCase {
                 let task = Task { try await self.request(provider, streaming: streaming) }
                 await fulfillment(of: [http.decisionRequested, http.detailRequested], timeout: 2)
                 task.cancel()
-                // Model a transport/cache that still delivers its completed response.
                 await http.detailGate.release()
                 do {
                     _ = try await task.value
@@ -817,8 +818,8 @@ final class JellyfinPlaybackNegotiationTests: XCTestCase {
     }
 }
 
-/// Replays the bitrate decision observed on Emby 4.10.2.0: null/omitted limits
-/// reject even a compatible 1.17 Mbps original. The 200 Mbps case guards the old cap.
+/// Emby 4.10.2.0 rejects even a compatible 1.17 Mbps original if the bitrate limit is null or
+/// absent.
 private actor EmbyBitrateNegotiationHTTP: HTTPClient {
     private let sourceBitrate: Int
 

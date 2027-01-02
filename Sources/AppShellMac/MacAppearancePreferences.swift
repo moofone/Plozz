@@ -31,7 +31,22 @@ extension View {
     }
 }
 
-private struct MacCardSurface: View {
+struct MacPromptPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.themePalette) private var palette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(MacHeroButtonMetrics.font)
+            .foregroundStyle(palette.isLight ? Color.white : Color.black)
+            .padding(.horizontal, 18)
+            .frame(minHeight: MacHeroButtonMetrics.height)
+            .background(palette.accent, in: .capsule)
+            .contentShape(.capsule)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+struct MacCardSurface: View {
     @Environment(\.macReduceTransparency) private var opaque
     @Environment(\.themePalette) private var palette
 
@@ -53,7 +68,6 @@ private struct MacCircadianTint: View {
     var body: some View {
         let channels = model.channelScalars
         if channels != .identity {
-            // Multiply inside the scene: a source-over wash would lift black pixels.
             Color(.sRGB, red: channels.red, green: channels.green, blue: channels.blue)
                 .blendMode(.multiply)
                 .ignoresSafeArea()
@@ -131,8 +145,6 @@ private struct MacCircadianSchedule: View {
     }
 }
 
-// These are wall-clock times, not instants. A fixed reference day and zone keep
-// every minute selectable, including times skipped on a daylight-saving boundary.
 extension NightShiftSettings {
     var macManualOnTime: Date {
         get { Date(timeIntervalSinceReferenceDate: Double(manualOnMinutes) * 60) }
@@ -219,8 +231,6 @@ private struct MacCircadianPreview: View {
         }
     }
 
-    // The shared timer-based preview has no stop operation. Scope the simulated
-    // clock to this pane so closing Settings immediately restores the live tint.
     private func previewDay() async {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = model.activeTimeZone

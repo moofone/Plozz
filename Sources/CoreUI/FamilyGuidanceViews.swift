@@ -8,8 +8,7 @@ import UIKit
 struct FamilyGuidanceTile: View {
     let item: MediaItem
     let summary: FamilyGuidanceSummary
-    @State private var isPresented = false
-    @State private var authorizationID: String?
+    @State private var presentation: Presentation?
     @Environment(\.familyGuidanceProvider) private var provider
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -17,10 +16,14 @@ struct FamilyGuidanceTile: View {
     @ScaledMetric(relativeTo: .body) private var expandedMinimumWidth: CGFloat = 280
     #endif
 
+    private struct Presentation: Identifiable {
+        let id = UUID()
+        let authorizationID: String?
+    }
+
     var body: some View {
         Button {
-            authorizationID = provider?.contextID
-            isPresented = true
+            presentation = Presentation(authorizationID: provider?.contextID)
         } label: {
             ViewThatFits(in: .horizontal) {
                 horizontalContent
@@ -35,15 +38,9 @@ struct FamilyGuidanceTile: View {
                         focusedScale: PlozzTheme.Metrics.readOnlyFocusedCardScale)
         .accessibilityIdentifier("family-guidance-tile")
         .accessibilityHint("Open family guidance")
-        #if os(tvOS)
-        .plozzSheet(isPresented: $isPresented, style: .floatingCard) {
-            FamilyGuidanceSheet(item: item, summary: summary, authorizationID: authorizationID)
+        .plozzSheet(item: $presentation, style: .detailReader) { request in
+            FamilyGuidanceSheet(item: item, summary: summary, authorizationID: request.authorizationID)
         }
-        #else
-        .plozzSheet(isPresented: $isPresented) {
-            FamilyGuidanceSheet(item: item, summary: summary, authorizationID: authorizationID)
-        }
-        #endif
     }
 
     private var horizontalContent: some View {
@@ -192,7 +189,6 @@ struct TVFamilyGuidanceDialog: View {
     @State private var selection: FamilyGuidancePage = .overview
     @FocusState private var focusedPage: FamilyGuidancePage?
     @State private var readerFocused = false
-    // Keep the return target exclusive until the menu actually regains focus.
     @State private var returnsToSelection = false
     @Environment(\.themePalette) private var palette
 
@@ -439,7 +435,6 @@ struct TVFamilyGuidanceReader: UIViewRepresentable {
         let view = Reader()
         view.onFocus = { [weak coordinator = context.coordinator] in coordinator?.onFocus($0) }
         view.backgroundColor = .clear
-        // The enclosing card owns rounding; keep the scrolling text viewport rectangular.
         view.layer.cornerRadius = 0
         view.isSelectable = true
         view.isScrollEnabled = true
@@ -488,7 +483,6 @@ struct TVFamilyGuidanceReader: UIViewRepresentable {
             return super.shouldUpdateFocus(in: context)
         }
 
-        // UITextView handles remote swipes; physical arrows need bounded page scrolling.
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             let vertical = presses.filter {
                 $0.type == .downArrow || ($0.type == .upArrow && !isAtTop)
@@ -508,7 +502,6 @@ struct TVFamilyGuidanceReader: UIViewRepresentable {
 
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
             super.didUpdateFocus(in: context, with: coordinator)
-            // UITextView can focus a paragraph item rather than a UIView.
             ownsFocus = context.nextFocusedItem.map { $0 === self || self.contains($0) } ?? false
             onFocus?(ownsFocus)
         }

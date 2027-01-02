@@ -4,8 +4,8 @@ import CoreModels
 import FeatureLiveTVCore
 import SwiftUI
 
-struct PrototypeBrowseToolbar: View {
-    @Bindable var model: LiveTVPrototypeModel
+struct LiveTVBrowseToolbar: View {
+    @Bindable var model: LiveTVModel
     @Binding var active: Bool
     let focusRequest: Int
     let compact: Bool
@@ -19,21 +19,19 @@ struct PrototypeBrowseToolbar: View {
     private enum Control: Hashable { case search, filters }
 
     var body: some View {
-        HStack(spacing: PrototypeLayout.gap) {
-            HStack(spacing: PrototypeLayout.smallGap) {
+        HStack(spacing: LiveTVLayout.gap) {
+            HStack(spacing: LiveTVLayout.smallGap) {
                 Button(action: search) {
                     Label(isSearching ? "Back to guide" : "Search", systemImage: isSearching ? "chevron.backward" : "magnifyingglass")
-                        .labelStyle(PrototypeToolbarLabelStyle(compact: compact))
+                        .labelStyle(LiveTVToolbarLabelStyle(compact: compact))
                         .padding(.horizontal, compact ? 12 : Self.labelPadding)
                         .frame(minWidth: Self.controlHeight, minHeight: Self.controlHeight)
                 }
                 .focused($focused, equals: .search)
-                .buttonStyle(PrototypeButtonStyle(padded: false, surface: .control))
+                .buttonStyle(LiveTVButtonStyle(padded: false, surface: .control))
                 .accessibilityValue(model.query)
                 .accessibilityIdentifier("live-tv-search")
                 #if os(iOS)
-                // Touch picks a category in one step; the rest of the filters
-                // stay one item away rather than fronting every choice.
                 Menu {
                     Picker("Category", selection: $model.category) {
                         Text("All categories").tag(String?.none)
@@ -48,17 +46,17 @@ struct PrototypeBrowseToolbar: View {
                     categoryLabel
                 }
                 .menuOrder(.fixed)
-                .buttonStyle(PrototypeButtonStyle(selected: hasActiveFilters, padded: false, surface: .control))
+                .buttonStyle(LiveTVButtonStyle(selected: hasActiveFilters, padded: false, surface: .control))
                 .accessibilityIdentifier("live-tv-category")
                 #else
                 Button(action: filters) { categoryLabel }
                     .focused($focused, equals: .filters)
-                    .buttonStyle(PrototypeButtonStyle(selected: hasActiveFilters, padded: false, surface: .control))
+                    .buttonStyle(LiveTVButtonStyle(selected: hasActiveFilters, padded: false, surface: .control))
                     .accessibilityIdentifier("live-tv-category")
                 #endif
             }
             .padding(Self.controlInset)
-            .background { PrototypeControlSurface() }
+            .background { LiveTVControlSurface() }
             if let multiviews {
                 #if os(iOS)
                 Button(action: multiviews) {
@@ -66,13 +64,13 @@ struct PrototypeBrowseToolbar: View {
                         .padding(.horizontal, Self.labelPadding)
                         .frame(minHeight: Self.controlHeight)
                 }
-                .buttonStyle(PrototypeButtonStyle(padded: false, surface: .control))
+                .buttonStyle(LiveTVButtonStyle(padded: false, surface: .control))
                 .padding(Self.controlInset)
-                .background { PrototypeControlSurface() }
+                .background { LiveTVControlSurface() }
                 .accessibilityIdentifier("live-tv-multiview-favorites")
                 #else
                 Button("Multiviews", systemImage: "rectangle.split.2x2", action: multiviews)
-                    .buttonStyle(PrototypeButtonStyle(surface: .control))
+                    .buttonStyle(LiveTVButtonStyle(surface: .control))
                     .accessibilityIdentifier("live-tv-multiview-favorites")
                 #endif
             }
@@ -92,7 +90,7 @@ struct PrototypeBrowseToolbar: View {
         .font(.subheadline.weight(.medium))
         #endif
         .lineLimit(1)
-        .buttonStyle(PrototypeButtonStyle(padded: false, surface: .control))
+        .buttonStyle(LiveTVButtonStyle(padded: false, surface: .control))
         .focusEffectDisabled()
         #if os(tvOS)
         .focusSection()
@@ -116,15 +114,14 @@ struct PrototypeBrowseToolbar: View {
         #endif
     }
 
-    // Touch controls are a size down from the TV's: the guide wants the room.
     #if os(iOS)
     static let controlHeight: CGFloat = 32
     private static let labelPadding: CGFloat = 12
     private static let controlInset: CGFloat = 3
     #else
-    static let controlHeight = PrototypeLayout.controlHeight
+    static let controlHeight = LiveTVLayout.controlHeight
     private static let labelPadding: CGFloat = 20
-    private static let controlInset = PrototypeLayout.controlInset
+    private static let controlInset = LiveTVLayout.controlInset
     #endif
 
     private var hasActiveFilters: Bool {
@@ -133,7 +130,7 @@ struct PrototypeBrowseToolbar: View {
     }
 }
 
-struct PrototypeBrowseSourceMenu: View {
+struct LiveTVBrowseSourceMenu: View {
     let configuration: LiveTVSourcesConfiguration
     var serverChoices: [LiveTVServerChoice] = []
     let selectedSourceID: String?
@@ -238,8 +235,8 @@ struct PrototypeBrowseSourceMenu: View {
 #if os(iOS)
 import UIKit
 
-struct PrototypeTouchBrowseToolbar: ToolbarContent {
-    @Bindable var model: LiveTVPrototypeModel
+struct LiveTVTouchBrowseToolbar: ToolbarContent {
+    @Bindable var model: LiveTVModel
     let configuration: LiveTVSourcesConfiguration
     let isSearching: Bool
     let showsDirectory: Bool
@@ -271,7 +268,7 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
         }
         ToolbarItemGroup(placement: .topBarLeading) {
             if (showsDirectory || hasSidebar) && !isSearching {
-                PrototypeBrowseSourceMenu(
+                LiveTVBrowseSourceMenu(
                     configuration: configuration, selectedSourceID: model.configuredSourceID,
                     includesLibraryChannels: model.includesLibraryChannels,
                     selectSource: selectSource, addSource: addSource
@@ -349,20 +346,20 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
     }
 }
 
-struct PrototypeToolbarBottomReader: UIViewControllerRepresentable {
+struct LiveTVToolbarBottomReader: UIViewControllerRepresentable {
     let onChange: (CGFloat) -> Void
 
-    func makeUIViewController(context: Context) -> PrototypeToolbarBottomController {
-        PrototypeToolbarBottomController()
+    func makeUIViewController(context: Context) -> LiveTVToolbarBottomController {
+        LiveTVToolbarBottomController()
     }
 
-    func updateUIViewController(_ controller: PrototypeToolbarBottomController, context: Context) {
+    func updateUIViewController(_ controller: LiveTVToolbarBottomController, context: Context) {
         controller.onChange = onChange
         controller.reportControlsBottom()
     }
 }
 
-final class PrototypeToolbarBottomController: UIViewController {
+final class LiveTVToolbarBottomController: UIViewController {
     var onChange: ((CGFloat) -> Void)?
     private var lastBottom: CGFloat?
     private var updatePending = false
@@ -386,8 +383,6 @@ final class PrototypeToolbarBottomController: UIViewController {
             updatePending = false
             guard let bar = navigationController?.navigationBar,
                   let window = view.window else { return }
-            // Native toolbar buttons discard SwiftUI background geometry readers.
-            // Read their public accessibility bounds in the shared window instead.
             func bottoms(in container: UIView) -> [CGFloat] {
                 guard !container.isHidden, container.alpha > 0 else { return [] }
                 if container is UIControl, container.isAccessibilityElement {
@@ -412,7 +407,7 @@ final class PrototypeToolbarBottomController: UIViewController {
 }
 #endif
 
-private struct PrototypeToolbarLabelStyle: LabelStyle {
+private struct LiveTVToolbarLabelStyle: LabelStyle {
     let compact: Bool
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
@@ -422,10 +417,10 @@ private struct PrototypeToolbarLabelStyle: LabelStyle {
     }
 }
 
-struct PrototypeSheetPresentation<SheetContent: View>: ViewModifier {
-    @Binding var selection: PrototypeSheet?
+struct LiveTVSheetPresentation<SheetContent: View>: ViewModifier {
+    @Binding var selection: LiveTVSheet?
     let onDismiss: () -> Void
-    @ViewBuilder let sheetContent: (PrototypeSheet) -> SheetContent
+    @ViewBuilder let sheetContent: (LiveTVSheet) -> SheetContent
 
     func body(content: Content) -> some View {
         #if os(tvOS)
@@ -437,7 +432,7 @@ struct PrototypeSheetPresentation<SheetContent: View>: ViewModifier {
         #endif
     }
 
-    private func binding(forManagement management: Bool) -> Binding<PrototypeSheet?> {
+    private func binding(forManagement management: Bool) -> Binding<LiveTVSheet?> {
         Binding(
             get: {
                 guard let selection, selection.usesManagementPage == management else { return nil }
@@ -451,7 +446,7 @@ struct PrototypeSheetPresentation<SheetContent: View>: ViewModifier {
     }
 }
 
-extension PrototypeSheet {
+extension LiveTVSheet {
     var usesManagementPage: Bool {
         switch self {
         case .sources, .addSource, .addPlaylist, .serverSetup, .organization: true
@@ -460,21 +455,21 @@ extension PrototypeSheet {
     }
 }
 
-struct PrototypeSheetContent: View {
-    @Bindable var model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
-    let destination: PrototypeSheet
+struct LiveTVSheetContent: View {
+    @Bindable var model: LiveTVModel
+    let imports: LiveTVImportModel
+    let destination: LiveTVSheet
     let reload: () -> Void
     let showGuide: () -> Void
     @Binding var guideOffset: TimeInterval
     let goToNow: () -> Void
     let guideStart: Date
     let tune: (String) -> Void
-    var replay: ((LiveTVPrototypeProgram) -> Void)? = nil
+    var replay: ((LiveTVProgram) -> Void)? = nil
     let openMultiview: (LiveTVMultiviewFavorite) -> Void
     var isPortrait = false
     var channelActionTitle: LocalizedStringResource?
-    var sourceManagement: ((PrototypeSheet) -> AnyView)? = nil
+    var sourceManagement: ((LiveTVSheet) -> AnyView)? = nil
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var canMutate: () -> Bool = { true }
     @Environment(\.dismiss) private var dismiss
@@ -520,21 +515,21 @@ struct PrototypeSheetContent: View {
                 case .multiviewFavorites:
                     LiveTVMultiviewFavoritesView(model: model, open: openMultiview, isPortrait: isPortrait)
                 case .filters:
-                    PrototypeFilterForm(model: model, imports: imports, canMutate: canMutate)
+                    LiveTVFilterForm(model: model, imports: imports, canMutate: canMutate)
                         #if os(iOS)
                         .navigationTitle("Filters")
                         #else
                         .navigationTitle("Categories")
                         #endif
                 case .guideTime:
-                    PrototypeGuideTimeForm(guideOffset: $guideOffset, goToNow: goToNow, guideStart: guideStart,
+                    LiveTVGuideTimeForm(guideOffset: $guideOffset, goToNow: goToNow, guideStart: guideStart,
                                            lookbackDays: guideLookbackDays)
                         .navigationTitle("Guide time")
                 case .sources, .addSource, .addPlaylist, .serverSetup:
                     if let sourceManagement {
                         sourceManagement(destination)
                     } else {
-                        PrototypeSourcesForm(model: model, imports: imports, reload: reload) {
+                        LiveTVSourcesForm(model: model, imports: imports, reload: reload) {
                             showGuide()
                             dismiss()
                         }
@@ -594,7 +589,7 @@ struct PrototypeSheetContent: View {
     }
 }
 
-private struct PrototypeGuideTimeForm: View {
+private struct LiveTVGuideTimeForm: View {
     @Binding var guideOffset: TimeInterval
     let goToNow: () -> Void
     let guideStart: Date
@@ -628,9 +623,9 @@ private struct PrototypeGuideTimeForm: View {
     }
 }
 
-private struct PrototypeFilterForm: View {
-    @Bindable var model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+private struct LiveTVFilterForm: View {
+    @Bindable var model: LiveTVModel
+    let imports: LiveTVImportModel
     let canMutate: () -> Bool
 
     var body: some View {
@@ -644,21 +639,21 @@ private struct PrototypeFilterForm: View {
                 .buttonStyle(SettingsFormButtonStyle())
             }
             SettingsSectionGroup("Browse filters") {
-                PrototypeSelectionLink(
+                LiveTVSelectionLink(
                     title: "Category", selection: $model.category,
                     options: [nil] + model.categories.map(Optional.some)
                 ) { category in
                     if let category { Text(category) }
                     else { Text("All categories") }
                 }
-                PrototypeSelectionLink(
+                LiveTVSelectionLink(
                     title: "Language", selection: $model.language,
                     options: [nil] + model.languages.map(Optional.some)
                 ) { language in
                     if let language { Text(language) }
                     else { Text("All languages") }
                 }
-                PrototypeSelectionLink(
+                LiveTVSelectionLink(
                     title: "Country", selection: $model.country,
                     options: [nil] + model.countries.map(Optional.some)
                 ) { country in
@@ -667,7 +662,7 @@ private struct PrototypeFilterForm: View {
                 }
                 Toggle("Favorites only", isOn: $model.favoritesOnly)
                 Toggle("Channels with a guide", isOn: $model.guideOnly)
-                PrototypeSelectionLink(title: "Sort", selection: $model.sort, options: LiveTVPrototypeSort.allCases) {
+                LiveTVSelectionLink(title: "Sort", selection: $model.sort, options: LiveTVSort.allCases) {
                     if $0 == .channelNumber { Text("Channel number") }
                     else { Text("Name") }
                 }
@@ -686,7 +681,7 @@ private struct PrototypeFilterForm: View {
     }
 }
 
-struct PrototypeSelectionLink<Option: Hashable, OptionLabel: View>: View {
+struct LiveTVSelectionLink<Option: Hashable, OptionLabel: View>: View {
     let title: LocalizedStringKey
     @Binding var selection: Option
     let options: [Option]
@@ -694,7 +689,7 @@ struct PrototypeSelectionLink<Option: Hashable, OptionLabel: View>: View {
 
     var body: some View {
         NavigationLink {
-            PrototypeSelectionList(title: title, selection: $selection, options: options, optionLabel: optionLabel)
+            LiveTVSelectionList(title: title, selection: $selection, options: options, optionLabel: optionLabel)
                 .navigationTitle(title)
         } label: {
             SettingsRowLabel(icon: nil, title: Text(title), trailing: {
@@ -705,7 +700,7 @@ struct PrototypeSelectionLink<Option: Hashable, OptionLabel: View>: View {
     }
 }
 
-struct PrototypeSelectionList<Option: Hashable, OptionLabel: View>: View {
+struct LiveTVSelectionList<Option: Hashable, OptionLabel: View>: View {
     let title: LocalizedStringKey
     @Binding var selection: Option
     let options: [Option]
@@ -738,9 +733,9 @@ struct PrototypeSelectionList<Option: Hashable, OptionLabel: View>: View {
     }
 }
 
-private struct PrototypeSourcesForm: View {
-    @Bindable var model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+private struct LiveTVSourcesForm: View {
+    @Bindable var model: LiveTVModel
+    let imports: LiveTVImportModel
     let reload: () -> Void
     let showGuide: () -> Void
     @State private var selectionFailed = false
@@ -750,11 +745,11 @@ private struct PrototypeSourcesForm: View {
             Section {
                 ForEach(imports.playlistSources) { status in
                     Text(status.source.name).font(.headline)
-                    PrototypeSourceAddress(url: status.source.playlistURL).font(.caption)
+                    LiveTVSourceAddress(url: status.source.playlistURL).font(.caption)
                 }
                 if imports.playlistSources.isEmpty, let url = imports.playlistURL {
                     Text("IPTV playlist").font(.headline)
-                    PrototypeSourceAddress(url: url).font(.caption)
+                    LiveTVSourceAddress(url: url).font(.caption)
                 }
                 Text("\(imports.entryCount) playlist entries")
                 Text("\(imports.skippedEntryCount) unsupported or duplicate entries skipped")
@@ -795,14 +790,14 @@ private struct PrototypeSourcesForm: View {
                         Text(status.source.name).font(.headline)
                     }
                     .accessibilityIdentifier("live-tv-guide-source-\(status.id)")
-                    PrototypeSourceAddress(url: status.source.url).font(.caption)
-                    PrototypeGuideSourceStatus(
+                    LiveTVSourceAddress(url: status.source.url).font(.caption)
+                    LiveTVGuideSourceStatusView(
                         status: status, enabled: imports.enabledSourceIDs.contains(status.id)
                     )
                 }
             }
             Section {
-                PrototypeImportStatus(imports: imports, listedChannels: model.guideChannelCount)
+                LiveTVImportStatus(imports: imports, listedChannels: model.guideChannelCount)
                 if imports.playlistPhase == .failed {
                     if let failure = imports.playlistFailure { Text(failure.userDescription) }
                     Text("The playlist could not be loaded. Check your connection and retry. Any previously loaded channels remain available.")
@@ -838,7 +833,7 @@ private struct PrototypeSourcesForm: View {
     }
 }
 
-struct PrototypeSourceAddress: View {
+struct LiveTVSourceAddress: View {
     let url: URL
 
     var body: some View {
@@ -850,7 +845,7 @@ struct PrototypeSourceAddress: View {
     }
 }
 
-struct PrototypeGuideSourceStatus: View {
+struct LiveTVGuideSourceStatusView: View {
     let status: LiveTVGuideSourceStatus
     let enabled: Bool
 

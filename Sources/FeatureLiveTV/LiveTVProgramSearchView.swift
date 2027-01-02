@@ -4,28 +4,25 @@ import CoreModels
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Programme matches are a separate result section, never disguised as channel-name matches.
 public struct LiveTVProgramSearchView: View {
-    private let imports: LiveTVPrototypeImportModel
-    private let model: LiveTVPrototypeModel
+    private let imports: LiveTVImportModel
+    private let model: LiveTVModel
     private let query: String
-    private let watch: @MainActor (LiveTVPrototypeChannel) -> Void
-    private let showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)?
+    private let watch: @MainActor (LiveTVChannel) -> Void
+    private let showDetails: (@MainActor (LiveTVProgram) -> Void)?
     private let excludedChannelIDs: Set<String>
-    /// The time the search covers (the search page's time menu). Nil keeps the whole retained guide and shows no header.
     private let window: Binding<LiveTVSearchWindow>?
-    /// Whether 24/7 channels (`LiveTVPrototypeChannel.loopTitle`) are listed (the search page's 24/7 menu).
     private let includesLoopChannels: Bool
-    @State private var programs: [LiveTVPrototypeProgram] = []
+    @State private var programs: [LiveTVProgram] = []
     @State private var completedRequest: LiveTVProgramSearchRequest?
-    @State private var fallbackDetails: LiveTVPrototypeProgram?
+    @State private var fallbackDetails: LiveTVProgram?
     @State private var loading = false
     @State private var failed = false
 
     public init(
-        imports: LiveTVPrototypeImportModel, model: LiveTVPrototypeModel,
-        query: String, watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
-        showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)? = nil,
+        imports: LiveTVImportModel, model: LiveTVModel,
+        query: String, watch: @escaping @MainActor (LiveTVChannel) -> Void,
+        showDetails: (@MainActor (LiveTVProgram) -> Void)? = nil,
         excludedChannelIDs: Set<String> = [],
         window: Binding<LiveTVSearchWindow>? = nil,
         includesLoopChannels: Bool = true
@@ -43,13 +40,9 @@ public struct LiveTVProgramSearchView: View {
     public var body: some View {
         let request = searchRequest
         let displayedPrograms = visiblePrograms(for: request)
-        // Programmes named by the search first; those that only mention it in their details below every name match.
-        // Channels airing a programme the search names come first (one per channel: selecting it tunes there), then
-        // later airings, then programmes that only mention the search in their details.
         let sections = LiveTVProgramSearchSections(programs: displayedPrograms, query: request.query, now: model.now)
-        VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+        VStack(alignment: .leading, spacing: LiveTVLayout.sectionGap) {
             if let window {
-                // What it covers (Now, Next 3 hours, Tonight, Any time) and what it found ("12 channels air “news” until 8:23 PM").
                 let answered = completedRequest?.answers(request) == true
                 let span = window.wrappedValue.interval(at: model.now)
                 PrototypeSearchGuideHeader(
@@ -60,12 +53,10 @@ public struct LiveTVProgramSearchView: View {
             }
             if !sections.onNow.isEmpty {
                 SettingsSectionGroup("On now") {
-                    // One row per channel, kept by channel, so the focused row survives its programme changing.
                     ForEach(sections.onNow, id: \.channelID) { program in onNowButton(program) }
                 }
             }
             SettingsSectionGroup("Programs") {
-                // Only the first search for these words shows progress; a refresh keeps the rows (and focus) in place.
                 let answered = completedRequest?.answers(request) == true
                 if loading, !answered { ProgressView("Searching programs") }
                 ForEach(sections.named) { program in programButton(program) }
@@ -84,10 +75,6 @@ public struct LiveTVProgramSearchView: View {
             }
         }
         .task(id: request) {
-            // The channel scan, guide refreshes and the clock change the request while the viewer is in the results. For the
-            // same words those refresh the shown rows in place (each is still checked against the live catalogue as it is
-            // drawn and selected); only new words, or another model or importer, start over. Clearing the rows here would
-            // take focus from the row the viewer is on and throw it elsewhere in the results.
             let refreshing = completedRequest?.answers(request) == true
             if !refreshing {
                 programs = []
@@ -104,11 +91,8 @@ public struct LiveTVProgramSearchView: View {
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                // New words search at once: a newer request cancels this task, and matching runs off the main actor. A
-                // refresh waits a moment, so a burst of catalogue changes searches once.
                 if refreshing { try await Task.sleep(for: .milliseconds(500)) }
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
-                // Do not use the channel-name query to narrow schedule-title results.
                 let range = request.window?.interval(at: model.now)
                     ?? DateInterval(start: model.now, duration: 28 * 86_400)
                 let matches = try await imports.searchPrograms(
@@ -122,7 +106,6 @@ public struct LiveTVProgramSearchView: View {
                 failed = false
             } catch {
                 guard !Task.isCancelled, request == searchRequest else { return }
-                // A refresh that fails keeps the rows it had (still checked against the catalogue); the next change retries.
                 guard !refreshing else { return }
                 completedRequest = request
                 failed = true
@@ -154,7 +137,7 @@ public struct LiveTVProgramSearchView: View {
     }
 
     @ViewBuilder
-    private func programButton(_ program: LiveTVPrototypeProgram) -> some View {
+    private func programButton(_ program: LiveTVProgram) -> some View {
         if let channel = model.channel(id: program.channelID) {
             Button {
                 guard completedRequest?.answers(searchRequest) == true,
@@ -164,18 +147,14 @@ public struct LiveTVProgramSearchView: View {
                 else { fallbackDetails = program }
             } label: {
                 LiveTVProgramSearchRow(program: program, channelName: channel.name, now: model.now)
-                    #if os(iOS)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    #endif
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
             .accessibilityIdentifier("live-tv-search-program-\(program.id)")
         }
     }
 
-    /// A channel airing what was searched for: selecting it tunes there, as a channel result does.
     @ViewBuilder
-    private func onNowButton(_ program: LiveTVPrototypeProgram) -> some View {
+    private func onNowButton(_ program: LiveTVProgram) -> some View {
         if let channel = model.channel(id: program.channelID) {
             Button {
                 guard completedRequest?.answers(searchRequest) == true,
@@ -183,8 +162,8 @@ public struct LiveTVProgramSearchView: View {
                       imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
                 watch(channel)
             } label: {
-                HStack(spacing: PrototypeLayout.gap) {
-                    PrototypeStationMark(channel: channel, size: 44)
+                HStack(spacing: LiveTVLayout.gap) {
+                    LiveTVStationMark(channel: channel, size: 44)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(channel.name).font(.headline)
@@ -207,11 +186,9 @@ public struct LiveTVProgramSearchView: View {
             window: window?.wrappedValue)
     }
 
-    /// A programme search for `query` among the channels `model` lets the search look in, as the catalogue, guide and
-    /// clock stand now.
     @MainActor
     static func request(
-        query: String, model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel,
+        query: String, model: LiveTVModel, imports: LiveTVImportModel,
         excludedChannelIDs: Set<String> = [], window: LiveTVSearchWindow? = nil
     ) -> LiveTVProgramSearchRequest {
         let seconds = model.now.timeIntervalSince1970
@@ -227,7 +204,7 @@ public struct LiveTVProgramSearchView: View {
         )
     }
 
-    private func visiblePrograms(for request: LiveTVProgramSearchRequest) -> [LiveTVPrototypeProgram] {
+    private func visiblePrograms(for request: LiveTVProgramSearchRequest) -> [LiveTVProgram] {
         request.filtering(programs, completedRequest: completedRequest, model: model, imports: imports)
             .filter { includesLoopChannels || model.channel(id: $0.channelID)?.loopTitle == nil }
     }
@@ -243,20 +220,17 @@ struct LiveTVProgramSearchRequest: Hashable {
     let importRevision: Int
     let guideRefresh: Date?
     let clockMinute: TimeInterval
-    /// The time the search covers; nil searches the whole retained guide.
     var window: LiveTVSearchWindow? = nil
 
-    /// Whether results found for this request still answer `other`: the same words and time, against the same model and importer.
-    /// Catalogue, guide and clock changes only refresh them; every shown result is filtered against the live catalogue.
     func answers(_ other: Self) -> Bool {
         query == other.query && window == other.window && modelIdentity == other.modelIdentity && importerIdentity == other.importerIdentity
     }
 
     @MainActor
     func filtering(
-        _ programs: [LiveTVPrototypeProgram], completedRequest: Self?,
-        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel
-    ) -> [LiveTVPrototypeProgram] {
+        _ programs: [LiveTVProgram], completedRequest: Self?,
+        model: LiveTVModel, imports: LiveTVImportModel
+    ) -> [LiveTVProgram] {
         guard completedRequest?.answers(self) == true, modelIdentity == ObjectIdentifier(model),
               importerIdentity == ObjectIdentifier(imports) else { return [] }
         let allowed = channelIDs.intersection(model.programmeSearchChannelIDs)
@@ -268,7 +242,7 @@ struct LiveTVProgramSearchRequest: Hashable {
 }
 
 private struct LiveTVProgramSearchRow: View {
-    let program: LiveTVPrototypeProgram
+    let program: LiveTVProgram
     let channelName: String
     let now: Date
 
@@ -290,7 +264,7 @@ private struct LiveTVProgramSearchRow: View {
 }
 
 public struct LiveTVProgramDetailsView: View {
-    private let program: LiveTVPrototypeProgram
+    private let program: LiveTVProgram
     private let channelName: String
     private let now: Date
     private let watch: () -> Void
@@ -304,7 +278,7 @@ public struct LiveTVProgramDetailsView: View {
     private let remind: (() -> Void)?
 
     public init(
-        program: LiveTVPrototypeProgram, channelName: String, now: Date,
+        program: LiveTVProgram, channelName: String, now: Date,
         guideSourceName: String? = nil, isFavorite: Bool = false,
         toggleFavorite: (() -> Void)? = nil,
         watchTitle: LocalizedStringResource = "Watch channel",
@@ -368,7 +342,6 @@ public struct LiveTVProgramDetailsView: View {
                     LibraryChannelNavigationButton(item: item, action: openLibraryItem)
                         .buttonStyle(SettingsFormButtonStyle())
                 }
-                // A later programme can be reminded, as from the guide (G7) and the tvOS search.
                 if let remind, program.start > now {
                     Button(action: remind) {
                         Label(isReminded ? LocalizedStringKey("Remove Reminder") : "Remind Me",

@@ -3,7 +3,6 @@ import CoreModels
 import Foundation
 import MetadataKit
 
-/// Presentation context that must not change a media item's provider or playback identity.
 public enum CardArtworkPolicy: Hashable, Sendable {
     case standard
     case extra
@@ -12,6 +11,13 @@ public enum CardArtworkPolicy: Hashable, Sendable {
 
     func posterFallback(for item: MediaItem) -> (@Sendable () async -> URL?)? {
         artworkFallback(for: item, style: .poster)
+    }
+
+    func limitedArtworkFallback(
+        for item: MediaItem, style: PosterCardView.Style, policy: ArtworkPresentationPolicy
+    ) -> (@Sendable () async -> URL?)? {
+        guard let resolve = artworkFallback(for: item, style: style, policy: policy) else { return nil }
+        return { await ArtworkSession.resolveArtwork(background: false, resolve) }
     }
 
     func artworkFallback(
@@ -69,8 +75,6 @@ public enum CardArtworkPolicy: Hashable, Sendable {
             }
             return identity
         case .extra:
-            // A generic card may have pinned an online winner for the same item
-            // and references. Extras must never inherit that title-level image.
             return "\(identity)|extra-artwork"
         }
     }
@@ -100,13 +104,11 @@ public enum CardArtworkPolicy: Hashable, Sendable {
         policy: ArtworkPresentationPolicy = .init()
     ) -> [ArtworkReference] {
         if self == .extra || item.isPersonalVideo {
-            // Primary belongs to this clip; detail/backdrop art can belong to its
-            // parent movie. Keep every native fallback, but only after primary.
             let primary = explicit(.poster, for: item)
                 + remote([item.posterURL])
             let fallback = explicit(.detailBackdrop, for: item)
                 + remote([item.backdropURL, item.fallbackArtworkURL])
-            return unique(item.libraryArtworkReferences(primary + fallback))
+            return policy.settings.allowedArtwork(unique(item.libraryArtworkReferences(primary + fallback)))
         }
         switch style {
         case .poster:

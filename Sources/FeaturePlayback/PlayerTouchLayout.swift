@@ -80,7 +80,6 @@ private struct PlayerTouchChromeVisibility: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        // Opacity alone leaves native glass controls in the accessibility tree.
         if hidden {
             content.hidden()
         } else {
@@ -113,7 +112,6 @@ private struct PlayerTouchPanelActionStyle: PrimitiveButtonStyle {
     }
 }
 
-/// Keep native edge margins without adding them to the window's safe area.
 public struct PlayerTouchChromePadding: ViewModifier {
     private let isEnabled: Bool
     private let clearsCameraByRow: Bool
@@ -139,7 +137,6 @@ extension EnvironmentValues {
 }
 
 public extension View {
-    /// Apply to a horizontal control row, not the video or its full-screen overlay.
     func playerCameraSafeRow(minimumHitHeight: CGFloat = 0) -> some View {
         modifier(PlayerCameraSafeRow(minimumHitHeight: minimumHitHeight))
     }
@@ -177,8 +174,6 @@ private struct PlayerCameraSafeTimeline: ViewModifier {
             .padding(.bottom, lift)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 guard !corners.isEmpty else { return 0 }
-                // The tabs anchor the bottom of this slot. Measure the unlifted
-                // hit band from that edge so padding cannot feed back into itself.
                 let slot = proxy.frame(in: .global)
                 let hitBottom = slot.maxY + (hitHeight - PlayerTouchLayout.timelineRowHeight) / 2
                 let band = CGRect(x: slot.minX, y: hitBottom - hitHeight, width: slot.width, height: hitHeight)
@@ -204,7 +199,6 @@ private struct PlayerCameraSafeRow: ViewModifier {
             .opacity(waitsForInsets && !corners.isEmpty && row == .zero ? 0 : 1)
             .padding(.leading, direction == .rightToLeft ? right : left)
             .padding(.trailing, direction == .rightToLeft ? left : right)
-            // Measure the row's OUTER allocation, never the child moved by the padding.
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGRect.self) { proxy in
                 corners.isEmpty ? .zero : proxy.frame(in: .global)
@@ -214,6 +208,7 @@ private struct PlayerCameraSafeRow: ViewModifier {
 #endif
 
 public struct PlayerGlassControlGroup<Content: View>: View {
+    @Environment(\.playerTabletopControls) private var tabletop
     private let content: Content
     @Environment(\.playerUsesNativeGlass) private var nativeGlass
 
@@ -223,7 +218,9 @@ public struct PlayerGlassControlGroup<Content: View>: View {
 
     public var body: some View {
         Group {
-            if nativeGlass, #available(iOS 26.0, tvOS 26.0, *) {
+            if tabletop {
+                HStack(spacing: 8) { content }
+            } else if nativeGlass, #available(iOS 26.0, tvOS 26.0, *) {
                 #if os(iOS)
                 controls.glassEffect(.clear, in: Capsule())
                 #else
@@ -249,6 +246,8 @@ private struct PlayerControlsGroupedKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry public var playerTabletopControls = false
+    @Entry var playerTabletopScrubbing = false
     var playerControlsGrouped: Bool {
         get { self[PlayerControlsGroupedKey.self] }
         set { self[PlayerControlsGroupedKey.self] = newValue }
@@ -265,9 +264,25 @@ extension View {
 
 private struct PlayerTouchTabModifier: ViewModifier {
     let selected: Bool
+    @Environment(\.playerTabletopScrubbing) private var scrubbing
     @Environment(\.playerUsesNativeGlass) private var nativeGlass
+    @Environment(\.playerTabletopControls) private var tabletop
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        if tabletop {
+            content.buttonStyle(PlayerTabletopButtonStyle())
+                .font(.headline)
+                .frame(height: scrubbing ? 44 : 54)
+        } else {
+            standardTab(content)
+        }
+        #else
+        standardTab(content)
+        #endif
+    }
+
+    @ViewBuilder private func standardTab(_ content: Content) -> some View {
         if nativeGlass, #available(iOS 26.0, tvOS 26.0, *) {
             content
                 .buttonStyle(PlayerNativeTouchTabStyle())

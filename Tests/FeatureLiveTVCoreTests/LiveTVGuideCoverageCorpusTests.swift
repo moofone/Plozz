@@ -214,8 +214,8 @@ final class LiveTVGuideCoverageCorpusTests: XCTestCase {
         let language: String?
         let streamURL: URL?
 
-        var channel: LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        var channel: LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: 0, name: name, category: "Audit", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", streamURL: streamURL, guideID: guideID,
                 guideName: guideName, language: language, country: country
@@ -257,7 +257,7 @@ final class LiveTVGuideCoverageCorpusTests: XCTestCase {
                 remainingBytes -= snapshot.bytes
             }
             let data = try verified(manifest.lineup.snapshot, root: root, maximum: LiveTVPlaylistParser.maximumBytes)
-            let channels: [LiveTVPrototypeChannel]
+            let channels: [LiveTVChannel]
             let entryCount: Int, skipped: Int
             switch manifest.lineup.kind {
             case .playlist:

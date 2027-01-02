@@ -1,13 +1,10 @@
 #if os(tvOS)
+import CoreModels
 import FeatureLiveTVCore
 import Observation
 import SwiftUI
 import UIKit
 
-/// Runs `LiveTVGuideIdleFade` for the Live TV screen: the wait, and the answer to each remote input.
-///
-/// Only `isFaded` is observed. Inputs and the wait update ignored state, so the remote's presses never re-render the screen
-/// except when the guide actually fades or returns.
 @MainActor
 @Observable
 final class LiveTVGuideIdleFadeController {
@@ -26,7 +23,6 @@ final class LiveTVGuideIdleFadeController {
         scheduleIfNeeded()
     }
 
-    /// A remote press or touch anywhere in the window. True: it only brought the guide back and must be swallowed.
     func input() -> Bool {
         let swallow = state.input(at: now())
         publish()
@@ -39,13 +35,12 @@ final class LiveTVGuideIdleFadeController {
         isFaded = state.isFaded
     }
 
-    /// One sleeping task at a time: an input only moves the deadline, and the task sleeps again for what remains.
     private func scheduleIfNeeded() {
         guard timer == nil, state.fadeDeadline() != nil else { return }
         timer = Task { @MainActor [weak self] in
             while let wait = self?.remainingWait() {
                 if wait > 0 {
-                    do { try await Task.sleep(for: .seconds(wait)) } catch { break }
+                    do { try await LiveTVTimer.sleep(for: .seconds(wait)) } catch { break }
                 }
                 self?.fadeIfIdle()
             }
@@ -62,10 +57,6 @@ final class LiveTVGuideIdleFadeController {
     }
 }
 
-/// The guide's fade for inactivity: slow out so the picture eases forward, quick back so the waking press feels answered.
-/// Reduce Motion changes it at once.
-/// Fully transparent: UIKit takes focus from the invisible guide's cells (anything under about 1% opacity), and its glass still
-/// shows through at any opacity that would keep it. The screen gives focus back when the guide wakes.
 struct LiveTVGuideIdleFadeOpacity: ViewModifier {
     let isFaded: Bool
     let reduceMotion: Bool
@@ -77,10 +68,6 @@ struct LiveTVGuideIdleFadeOpacity: ViewModifier {
     }
 }
 
-/// Watches every remote press and touch in the window for `LiveTVGuideIdleFadeController`. While the guide is faded the first
-/// input, and anything pressed or touched before it is released (a click under a resting thumb), is claimed here: it never
-/// reaches the focused guide, SwiftUI's move/exit/play-pause commands or the focus engine, so focus stays where it was.
-/// Otherwise nothing is consumed.
 struct LiveTVGuideRemoteInput: UIViewRepresentable {
     let isEnabled: Bool
     let input: @MainActor () -> Bool
@@ -135,7 +122,6 @@ struct LiveTVGuideRemoteInput: UIViewRepresentable {
             claims()
         }
 
-        /// Every input counts as activity; only the one that wakes the guide, and what joins it, is claimed.
         private func claims() -> Bool {
             if recognizer?.isClaiming == true { return true }
             guard isEnabled, let input else { return false }
@@ -143,9 +129,6 @@ struct LiveTVGuideRemoteInput: UIViewRepresentable {
         }
     }
 
-    /// Begins on the claimed input and ends once every claimed press and touch is released. Beginning cancels what it
-    /// holds for views (as the guide's `GuideHorizontalPressRecognizer` consumes Left/Right), touches are held back from views,
-    /// and it prevents any other recognizer from acting.
     final class WakeRecognizer: UIGestureRecognizer {
         private var held = Set<ObjectIdentifier>()
 

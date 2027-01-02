@@ -4,8 +4,6 @@ import FeatureAuthCore
 import Foundation
 
 extension MacSession {
-    /// Freeze the old Mac fallback before another sign-in can expand it. A missing
-    /// selection in a protected household was never permission to use that fallback.
     func prepareHouseholdMemberships(using store: AccountStore) throws {
         guard !cloud.enabled, try !requiresExplicitMembership(roster) else { return }
         let model = try ProfilesModel(preparingForLaunch: profiles)
@@ -16,8 +14,6 @@ extension MacSession {
         }
     }
 
-    /// This capability must not authorize managing the household, opening files,
-    /// adding accounts, or replacing the Plex identity with the owner's login.
     var canEditOwnPlexAppearance: Bool {
         guard !switchingProfile, let profile = activeProfile, viewer?.profileID == profile.id,
               let library, library.active else { return false }
@@ -51,8 +47,8 @@ extension MacSession {
     }
 }
 
-/// A sheet is scoped to one activation, not just a profile ID. Returning to
-/// the same viewer after a switch must not revive a prior editor's PIN proof.
+/// PIN proof belongs to one activation. Switching away and back to the same profile must not
+/// restore an editor's authorization.
 @MainActor
 final class MacHousehold {
     let viewer: MacViewer
@@ -139,8 +135,6 @@ final class MacHousehold {
             return authorized
         }
 
-        /// A mapped source represents a different server user. Do not lend the
-        /// owner’s library list or let removing the source strip a Plex PIN.
         func isMapped(_ account: Account) -> Bool {
             profile.homeUserBinding(forPlexAccount: account.id) != nil ||
                 (account.server.provider == .plex && profile.plexHomeImportIdentity?.ownerUserID == account.userID)
@@ -162,11 +156,9 @@ final class MacHousehold {
                   changed.isSubset(of: Set(editable.map(\.id))),
                   !kids || profile.isKids || hasOtherManager else { throw AppError.accessRestricted }
             let available = Set(editable.filter { selected.contains($0.id) && canEditLibraries(of: $0) }.flatMap {
-                session.library?.source($0.id)?.accountLibraries.map(\.key) ?? []
+                session.library?.source($0.id)?.sourceChoices.map(\.key) ?? []
             })
             guard Set(libraryChanges.keys).isSubset(of: available) else { throw AppError.accessRestricted }
-            // Server photos are available only through the active viewer's
-            // dedicated editor, which verifies the source and cached photo.
             if case .photo = avatar { throw AppError.accessRestricted }
             var updated = profile
             updated.name = trimmed
@@ -178,17 +170,16 @@ final class MacHousehold {
             ) {
                 updated.noteAccountAwaitingIdentity(account.id)
             }
-            // The identity gate must be durable before enabling a new Plex
-            // account. An interrupted write must never expose the owner.
+            // Persist the identity gate before enabling the Plex account so an
+            // interrupted write cannot expose the owner.
             do {
                 if updated != profile {
                     model.update(updated)
                     try model.confirmPersistedProfile(updated)
                 }
                 if !changed.isEmpty {
-                    let ids = previous.filter(selected.contains) + added.map(\.id)
-                    model.setActiveAccountIDs(ids, for: profile.id)
-                    guard try model.confirmedSourceMembership(for: profile.id) == ids else { throw AppError.invalidResponse }
+                    try model.editSourceMemberships(adding: added.map(\.id), removing: Set(previous).subtracting(selected),
+                                                    for: updated, expected: previous)
                 }
             } catch {
                 if profile.id == session.profileID && accessChanged { session.suspendCloudViewer() }

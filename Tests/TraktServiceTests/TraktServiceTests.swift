@@ -69,6 +69,12 @@ final class TraktScrobblerMappingTests: XCTestCase {
         XCTAssertNil(ids.imdb, "IMDb ids must start with tt")
         XCTAssertNil(ids.tmdb)
         XCTAssertTrue(ids.isEmpty)
+
+        let zeroAndUppercase = TraktScrobbler.traktIDs(from: ["Imdb": "TT0111161", "Tmdb": "0", "Tvdb": "-5", "Trakt": "0"])
+        XCTAssertEqual(zeroAndUppercase.imdb, "tt0111161")
+        XCTAssertNil(zeroAndUppercase.tmdb)
+        XCTAssertNil(zeroAndUppercase.tvdb)
+        XCTAssertNil(zeroAndUppercase.trakt)
     }
 
     func testMovieBodyClampsProgress() {
@@ -97,7 +103,8 @@ final class TraktScrobblerMappingTests: XCTestCase {
             episodeNumber: 5,
             productionYear: 2024,
             providerIDs: [
-                // Plex supplied these show-level values in the plain namespace too.
+                // Plex can put show IDs in the plain `Imdb` and `Tmdb` fields as
+                // well.
                 "Imdb": "tt9018736",
                 "Tmdb": "82452",
                 "Tvdb": "385925",
@@ -294,13 +301,37 @@ final class TraktScrobbleReceiptDiagnosticsTests: XCTestCase {
     }
 
     func testInvalidIMDbCannotInjectRequestOrResponseLogText() async throws {
-        let entry = try await responseLog(
+        XCTAssertNil(
+            TraktScrobbler.scrobbleBody(for: movie(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN"), progress: 50),
+            "Malformed non-numeric IMDb IDs must be rejected before scrobbling"
+        )
+        let wasEnabled = HandoffDiagnostics.isEnabled
+        HandoffDiagnostics.setEnabled(true)
+        defer { HandoffDiagnostics.setEnabled(wasEnabled) }
+        let previousIDs = Set(PlozzLog.recentEntries(limit: 500).map(\.id))
+        let http = RecordingHTTPClient()
+        http.stub(
+            pathSuffix: "/scrobble/pause",
             json: """
             {"action":"pause","progress":50,
              "movie":{"ids":{"trakt":10,"imdb":"ttDO_NOT_LOG_RESPONSE_TOKEN"}}}
             """,
-            item: movie(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN"), progress: 50
+            status: 201
         )
+        let body = TraktScrobbleBody(
+            movie: TraktMovieRef(
+                title: "The Shawshank Redemption",
+                year: 1994,
+                ids: TraktIDs(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN")
+            ),
+            progress: 50
+        )
+        try await TraktClient(config: configured(), http: http).scrobble(
+            action: "pause", body: body, accessToken: "DO_NOT_LOG_TOKEN"
+        )
+        let entry = try XCTUnwrap(PlozzLog.recentEntries(limit: 500).last {
+            !previousIDs.contains($0.id) && $0.message.hasPrefix("TRAKT_SCROBBLE ")
+        })
 
         XCTAssertTrue(entry.message.contains("responseAction=pause"))
         XCTAssertEqual(entry.message.components(separatedBy: "imdb=invalid").count, 3)
@@ -344,10 +375,8 @@ final class TraktScrobbleReceiptDiagnosticsTests: XCTestCase {
 
 // MARK: - 409 = success
 
-/// A Trakt `/scrobble` 409 means "already scrobbled within the cooldown" — a
-/// duplicate, which is exactly the convergent outcome we want. It must be treated
-/// as confirmed success: no thrown error from the durable path, no retry, and the
-/// non-throwing path must stay silent too.
+/// Trakt returns 409 for a duplicate scrobble within its cooldown, meaning the play is already
+/// recorded.
 final class TraktScrobble409SuccessTests: XCTestCase {
     private func validTokens() -> TraktTokens {
         TraktTokens(accessToken: "acc", refreshToken: "ref", expiresAt: .distantFuture)
@@ -359,7 +388,6 @@ final class TraktScrobble409SuccessTests: XCTestCase {
         let store = InMemoryTraktTokenStore(tokens: validTokens())
         let scrobbler = TraktScrobbler(config: configured(), http: http, tokenStore: store)
 
-        // Must NOT throw — 409 is success.
         try await scrobbler.scrobbleResult(item: movie(), progress: 100, event: .stop)
 
         XCTAssertEqual(http.sentPaths, ["/scrobble/stop"], "One scrobble attempt, no retry")
@@ -386,7 +414,6 @@ final class TraktScrobble409SuccessTests: XCTestCase {
             try await scrobbler.scrobbleResult(item: movie(), progress: 100, event: .stop)
             XCTFail("A 500 must surface so the outbox retries")
         } catch {
-            // expected — a real failure is retryable.
         }
     }
 }
@@ -433,6 +460,35 @@ final class TraktWatchlistDestinationTests: XCTestCase {
             "/sync/watchlist/movies/added/desc",
             "/sync/watchlist/shows/added/desc",
         ]))
+    }
+
+    func testDroppedShowsUseTheHiddenDroppedSection() async throws {
+        let http = RecordingHTTPClient()
+        http.stub(pathSuffix: "/users/hidden/dropped", json: """
+        [{"hidden_at":"\(newer)","type":"show","show":{"title":"Silo","year":2023,"ids":{"trakt":9,"tvdb":403245}}}]
+        """)
+        http.stub(pathSuffix: "/users/hidden/dropped/remove", json: "{}")
+        let destination = makeDestination(http: http)
+
+        let dropped = try await destination.fetchDroppedShows()
+        XCTAssertEqual(dropped.map(\.title), ["Silo"])
+        XCTAssertEqual(dropped.first?.droppedAt, Date(timeIntervalSince1970: 1_769_904_000))
+        XCTAssertTrue(dropped.first?.identities.contains(DroppedShowIdentity(namespace: "tvdb", value: "403245")!) == true)
+        XCTAssertEqual(http.sent.first?.queryItems.first { $0.name == "type" }?.value, "show")
+
+        let target = try XCTUnwrap(WatchlistMutationTarget(
+            aliasID: MediaAliasID(), kind: .series, externalIDs: [WatchlistExternalID(namespace: .tvdb, value: "403245")!]
+        ))
+        let resolved = try await destination.resolve(target)
+        let binding = try XCTUnwrap(resolved)
+        try await destination.applyDropped(true, to: binding, expectedReconciliationScope: destination.reconciliationScope)
+        try await destination.applyDropped(false, to: binding, expectedReconciliationScope: destination.reconciliationScope)
+        let writes = http.sent.dropFirst()
+        XCTAssertEqual(writes.map(\.path), ["/users/hidden/dropped", "/users/hidden/dropped/remove"])
+        XCTAssertEqual(
+            ((writes.first?.json?["shows"] as? [[String: Any]])?.first?["ids"] as? [String: Any])?["tvdb"] as? Int,
+            403245
+        )
     }
 
     func testListReadsEveryTraktPaginationPage() async throws {
@@ -834,7 +890,6 @@ private actor ConcurrentTraktWatchlistHTTPClient: HTTPClient {
 final class TraktAuthServiceTests: XCTestCase {
     func testAwaitTokenPollsUntilApproved() async throws {
         let http = RecordingHTTPClient()
-        // Pending twice (HTTP 400), then approved.
         http.stub(pathSuffix: "/oauth/device/token", json: "{}", status: 400)
         http.stub(pathSuffix: "/oauth/device/token", json: "{}", status: 400)
         http.stub(pathSuffix: "/oauth/device/token", json: tokenJSON(access: "live"))
@@ -852,7 +907,6 @@ final class TraktAuthServiceTests: XCTestCase {
         let http = RecordingHTTPClient()
         http.stub(pathSuffix: "/oauth/device/token", json: "{}", status: 400)
         let auth = TraktAuthService(config: configured(), http: http, sleep: { _ in })
-        // expiresIn 0 → deadline already passed, loop body never succeeds.
         let code = TraktDeviceCode(deviceCode: "dev", userCode: "ABCD", verificationURL: "https://trakt.tv/activate", expiresIn: 0, interval: 1)
 
         do {

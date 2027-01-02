@@ -6,16 +6,84 @@ final class ProfileSettingsTransferTests: XCTestCase {
         let suite = "ProfileSettingsTransferTests.\(UUID().uuidString)"
         let d = UserDefaults(suiteName: suite)!
         d.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         return d
+    }
+
+    func testCloudNavigationAndWatchlistTitleFollowFamilyWhileOtherHomeRowsFollowProfile() throws {
+        let phone = makeDefaults()
+        let pad = makeDefaults()
+        let peer = makeDefaults()
+        func capture(_ source: UserDefaults, _ device: ClientDevice) -> [String: Data] {
+            var result: [String: Data] = [:]
+            ProfileSettingsTransfer.captureCloud(profileID: "viewer", namespace: nil, defaults: source,
+                                                 device: device, fallback: [:], into: &result)
+            return result
+        }
+        let layout = NavigationLibraryLayout(order: ["server:movies", NavigationLibraryLayout.homeKey],
+                                             hiddenKeys: ["one", "two"], shownKeys: ["three", "four"])
+        NavigationLibraryLayoutStore(defaults: phone).save(layout)
+        var home = HomeLibraryVisibility.default
+        home.setHomeRowName("Phone queue", for: .global(.watchlist))
+        home.setHomeRowName("Next", for: .global(.upcoming))
+        HomeLibraryVisibilityStore(defaults: phone).save(home)
+        let padHome = HomeLibraryVisibilityStore(defaults: pad)
+        var tablet = HomeLibraryVisibility.default
+        tablet.setHomeRowName("Tablet queue", for: .global(.watchlist))
+        padHome.save(tablet)
+        let records = capture(phone, .iPhone)
+        for (name, data) in records {
+            let key = try XCTUnwrap(SyncRecordKey.parse(name))
+            XCTAssertTrue(ProfileSettingsTransfer.applyCloud(key, value: data, namespace: nil, defaults: peer, device: .iPhone))
+            XCTAssertEqual(ProfileSettingsTransfer.applyCloud(key, value: data, namespace: nil, defaults: pad, device: .iPad),
+                           key.deviceFamily == nil)
+        }
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: peer).load(), layout)
+        XCTAssertEqual(HomeLibraryVisibilityStore(defaults: peer).load(), home)
+        XCTAssertEqual(capture(peer, .iPhone), records)
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: pad).load(), .default)
+        XCTAssertEqual(padHome.load().homeRowName(for: .global(.watchlist)), "Tablet queue")
+        XCTAssertEqual(padHome.load().homeRowName(for: .global(.upcoming)), "Next")
+
+        let shared = try XCTUnwrap(records.keys.compactMap(SyncRecordKey.parse).first { $0.deviceFamily == nil })
+        XCTAssertTrue(ProfileSettingsTransfer.applyCloud(shared, value: nil, namespace: nil, defaults: peer, device: .iPhone))
+        XCTAssertEqual(HomeLibraryVisibilityStore(defaults: peer).load().homeRowName(for: .global(.watchlist)), "Phone queue")
+        XCTAssertNil(capture(peer, .iPhone)[shared.recordName])
+        let title = try XCTUnwrap(records.keys.compactMap(SyncRecordKey.parse).first { $0.subkey == "watchlistName" })
+        XCTAssertTrue(ProfileSettingsTransfer.applyCloud(title, value: nil, namespace: nil, defaults: peer, device: .iPhone))
+        XCTAssertEqual(HomeLibraryVisibilityStore(defaults: peer).load(), .default)
+        XCTAssertFalse(ProfileSettingsTransfer.applyCloud(title, value: nil, namespace: nil, defaults: pad, device: .iPad))
+        XCTAssertEqual(padHome.load().homeRowName(for: .global(.watchlist)), "Tablet queue")
+    }
+
+    func testSeparatingWatchlistNameDoesNotRepublishUnchangedLegacyHome() throws {
+        let defaults = makeDefaults()
+        let store = HomeLibraryVisibilityStore(defaults: defaults)
+        var home = HomeLibraryVisibility.default
+        home.setHomeRowName("Saved", for: .global(.watchlist))
+        store.save(home)
+        let base = HomeLibraryVisibilityStore.storageKey
+        let legacy = try XCTUnwrap(ProfileSettingsTransfer.capture(namespace: nil, defaults: defaults)[base])
+        let name = SyncRecordKey(kind: .setting, id: "viewer", subkey: base).recordName
+        func capture() -> Data? {
+            var result: [String: Data] = [:]
+            ProfileSettingsTransfer.captureCloud(profileID: "viewer", namespace: nil, defaults: defaults,
+                device: .appleTV, fallback: [name: legacy], into: &result)
+            return result[name]
+        }
+        XCTAssertEqual(capture(), legacy)
+        home.setHomeRowName("Queue", for: .global(.watchlist))
+        store.save(home)
+        XCTAssertEqual(capture(), legacy)
+        home.setHomeRowName("Soon", for: .global(.upcoming))
+        store.save(home)
+        XCTAssertNotEqual(try XCTUnwrap(capture()), legacy)
     }
 
     func testCaptureThenApplyRoundTripsAcrossStores() {
         let source = makeDefaults()
-        // Seed a couple of transferable settings for the default profile (nil ns)
-        // using representative value types (Data + primitives).
         source.set(Data([1, 2, 3]), forKey: "com.plozz.playbackSettings")
         source.set(true, forKey: "musicLyricsEnabled")
-        // Non-transferable, device-local keys that must NOT travel.
         source.set("sidebar", forKey: "navigationStyle")
         source.set(true, forKey: "preventsAccidentalExit")
         source.set(true, forKey: "detailZoomEnabled")
@@ -23,7 +91,7 @@ final class ProfileSettingsTransferTests: XCTestCase {
         let entries = ProfileSettingsTransfer.capture(namespace: nil, defaults: source)
         XCTAssertNotNil(entries["com.plozz.playbackSettings"])
         XCTAssertNotNil(entries["musicLyricsEnabled"])
-        XCTAssertNil(entries["navigationStyle"], "device-local settings must not be captured")
+        XCTAssertNil(entries["navigationStyle"], "One-time setup is not scoped to a device family")
         XCTAssertNil(entries["preventsAccidentalExit"], "tvOS-only settings must not be captured")
         XCTAssertNil(entries["detailZoomEnabled"], "Retired preferences must not be captured.")
 
@@ -48,7 +116,6 @@ final class ProfileSettingsTransferTests: XCTestCase {
         let target = makeDefaults()
         ProfileSettingsTransfer.apply(entries, namespace: "kid", defaults: target)
         XCTAssertEqual(target.data(forKey: SettingsKey.scoped("com.plozz.appTheme", namespace: "kid")), Data([9]))
-        // The default-namespace key stays untouched.
         XCTAssertNil(target.data(forKey: "com.plozz.appTheme"))
     }
 
@@ -88,12 +155,7 @@ final class ProfileSettingsTransferTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ProfileSettingsSnapshot.self, from: data), snap)
     }
 
-    /// The regression that caused the endless republish storm: a JSON `Data` blob
-    /// whose object key order differs (as `JSONEncoder` emits `Dictionary`
-    /// properties in non-deterministic order on each re-encode) MUST capture to the
-    /// SAME bytes, or the sync mirror sees a phantom change and re-stamps forever.
     func testCaptureIsByteStableAcrossJSONKeyOrder() {
-        // Two encodings of the same logical object, keys in different order.
         let orderA = Data(#"{"b":2,"a":1,"c":3}"#.utf8)
         let orderB = Data(#"{"c":3,"a":1,"b":2}"#.utf8)
 
@@ -108,9 +170,6 @@ final class ProfileSettingsTransferTests: XCTestCase {
                        "capture must be byte-stable regardless of JSON key ordering")
     }
 
-    /// Capturing the SAME value twice is idempotent (no phantom changes), and a
-    /// non-JSON `Data` blob is preserved verbatim (canonicalization only touches
-    /// values that actually parse as JSON).
     func testCaptureIdempotentAndPreservesNonJSONData() {
         let d = makeDefaults()
         d.set(Data(#"{"z":1,"a":2}"#.utf8), forKey: "com.plozz.subtitleStyle")
@@ -120,7 +179,6 @@ final class ProfileSettingsTransferTests: XCTestCase {
         let second = ProfileSettingsTransfer.capture(namespace: nil, defaults: d)
         XCTAssertEqual(first, second, "capture must be deterministic for unchanged input")
 
-        // Non-JSON blob round-trips byte-for-byte through apply.
         let target = makeDefaults()
         ProfileSettingsTransfer.apply(first, namespace: nil, defaults: target)
         XCTAssertEqual(target.data(forKey: "com.plozz.appTheme"), Data([0xFF, 0x00, 0x42]))

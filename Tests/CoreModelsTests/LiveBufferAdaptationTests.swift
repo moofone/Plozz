@@ -58,6 +58,14 @@ final class LiveBufferAdaptationTests: XCTestCase {
         }
     }
 
+    func testSteadyPlaybackWithNothingSavedWritesNothing() throws {
+        try withDefaults { defaults in
+            LiveBufferAdaptationStore(defaults: defaults)
+                .recordStablePlayback(namespace: nil, sourceID: "a", seconds: 60, at: start)
+            XCTAssertNil(defaults.data(forKey: LiveBufferAdaptationStore.storageKey))
+        }
+    }
+
     func testDecayToTheHoldbackForgetsTheSourceAndTheStoreIsBounded() throws {
         try withDefaults { defaults in
             let store = LiveBufferAdaptationStore(defaults: defaults)

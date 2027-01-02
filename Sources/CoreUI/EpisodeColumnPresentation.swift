@@ -2,8 +2,6 @@ import Foundation
 import SwiftUI
 import CoreModels
 
-/// Spoiler-safe, decision-first text and state for the series episode browser.
-/// Hidden episode text is replaced before it reaches accessibility or debug output.
 public struct EpisodeColumnPresentation: Equatable, Sendable, CustomDebugStringConvertible {
     public enum ArtworkTreatment: Equatable, Sendable {
         case visible
@@ -26,29 +24,29 @@ public struct EpisodeColumnPresentation: Equatable, Sendable, CustomDebugStringC
         case missing
     }
 
-    public static let hiddenOverviewLabel = "Overview hidden to avoid spoilers"
+    /// VoiceOver gets one joined label, so each part resolves in the profile's language here.
+    private static func spoken(_ copy: LocalizedStringResource, _ locale: Locale) -> String {
+        var copy = copy
+        copy.locale = locale
+        return String(localized: copy)  // l10n:content — resolved in the viewer's locale
+    }
 
-    /// The title row shown on the card. `Text`, not `String`: the spoiler-hidden
-    /// case composes `SpoilerSettings.maskedTitle` (copy) while the normal case
-    /// keeps the pre-existing, unmigrated plain-title/"E# ·" composition
-    /// verbatim (unchanged behaviour — out of scope for this pass).
+    static func hiddenOverviewLabel(locale: Locale) -> String {  // l10n:content — joins localized parts
+        "\(spoken("Overview", locale)): \(spoken("Hidden", locale)) (\(spoken("Spoiler Protection", locale)))"
+    }
+
     public let titleLine: Text
-    /// A plain-string mirror of `titleLine`'s wording, used only by the flat,
-    /// already-unlocalized `accessibilityLabel`/`debugDescription` strings below
-    /// (pre-existing gap, not part of this pass — computed independently here
-    /// rather than by eagerly resolving `titleLine`'s resource, so it can't drift
-    /// out of sync with the real (English) wording without both call sites
-    /// changing together).
-    private let titleLinePlain: String
-    public let metadataText: String?
+    private let episodeLabel: LocalizedStringResource
+    private let visibleTitle: String?
+    private let runtime: String?
+    private let isRemaining: Bool
+    public var metadataText: String? { metadataText(locale: .current) }
     public let progress: Double?
     public let isWatched: Bool
     public let artworkTreatment: ArtworkTreatment
     public let overviewTreatment: OverviewTreatment
     public let visibleOverview: String?
-    public let accessibilityLabel: String
-    /// Whether this entry is a not-yet-aired episode, which the card renders dimmed
-    /// so it reads as unavailable rather than merely unwatched.
+    public var accessibilityLabel: String { accessibilityLabel(locale: .current) }
     public let isUpcoming: Bool
 
     public init(item: MediaItem, spoilerSettings: SpoilerSettings) {
@@ -56,40 +54,16 @@ public struct EpisodeColumnPresentation: Equatable, Sendable, CustomDebugStringC
         let hidesText = spoilerSettings.shouldHideText(for: item)
         let trimmedOverview = Self.compactOverview(item.overview)
 
-        if hidesText {
-            titleLine = Text(spoilerSettings.maskedTitle(for: item))
-            // Inlined (not a separate `-> String` helper) to match the existing,
-            // pre-existing, out-of-scope shape of the non-masked branch below —
-            // this mirrors `SpoilerSettings.maskedTitle`'s English wording for
-            // `titleLinePlain`'s already-unlocalized accessibility/debug pipeline.
-            if let number = item.episodeNumber {
-                titleLinePlain = "Episode \(number)"
-            } else {
-                titleLinePlain = "Episode"
-            }
+        episodeLabel = spoilerSettings.maskedTitle(for: item)
+        visibleTitle = hidesText ? nil : item.title.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        if let visibleTitle {
+            titleLine = Text(verbatim: item.episodeNumber.map { "E\($0) · \(visibleTitle)" } ?? visibleTitle)
         } else {
-            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let plain: String
-            if let number = item.episodeNumber {
-                plain = title.isEmpty ? "Episode \(number)" : "E\(number) · \(title)"
-            } else {
-                plain = title.isEmpty ? "Episode" : title
-            }
-            titleLinePlain = plain
-            titleLine = Text(verbatim: plain)
+            titleLine = Text(episodeLabel)
         }
 
-        if let runtime = item.cardRuntimeText?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !runtime.isEmpty {
-            // `cardRuntimeText` is bare ("20m"); this struct is a plain String-based
-            // presentation model (not a View), so the "left" suffix is composed
-            // here as plain interpolation, matching this file's existing
-            // not-yet-localized `String`-based accessibility text below.
-            metadataText = item.cardRuntimeIsRemaining ? "\(runtime) left" : runtime
-        } else {
-            metadataText = nil
-        }
+        runtime = item.cardRuntimeText?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        isRemaining = item.cardRuntimeIsRemaining
         progress = item.resumeProgressFraction
         isWatched = item.isPlayed && progress == nil
 
@@ -107,29 +81,36 @@ public struct EpisodeColumnPresentation: Equatable, Sendable, CustomDebugStringC
             overviewTreatment = .missing
             visibleOverview = nil
         }
+    }
 
-        var accessibilityParts = [titleLinePlain]
-        if let metadataText { accessibilityParts.append(metadataText) }
+    private func metadataText(locale: Locale) -> String? {  // l10n:content — localized by spoken
+        guard let runtime, isRemaining else { return runtime }
+        return Self.spoken("\(runtime) left", locale)
+    }
+
+    func accessibilityLabel(locale: Locale) -> String {  // l10n:content — localized by spoken
+        var accessibilityParts = [Self.spoken(episodeLabel, locale)]
+        if let visibleTitle { accessibilityParts.append(visibleTitle) }
+        if let metadataText = metadataText(locale: locale) { accessibilityParts.append(metadataText) }
         if let progress {
-            accessibilityParts.append("\(Int((progress * 100).rounded())) percent watched")
-        } else if isWatched {
-            accessibilityParts.append("Watched")
+            let percent = progress.formatted(.percent.precision(.fractionLength(0)).locale(locale))
+            accessibilityParts.append(Self.spoken("\(percent) watched", locale))
         } else {
-            accessibilityParts.append("Unwatched")
+            accessibilityParts.append(Self.spoken(isWatched ? "Watched" : "Unwatched", locale))
         }
         switch overviewTreatment {
         case .visible:
             if let visibleOverview { accessibilityParts.append(visibleOverview) }
         case .blurred, .placeholder:
-            accessibilityParts.append(Self.hiddenOverviewLabel)
+            accessibilityParts.append(Self.hiddenOverviewLabel(locale: locale))
         case .missing:
             break
         }
-        accessibilityLabel = accessibilityParts.joined(separator: ", ")
+        return accessibilityParts.joined(separator: ", ")
     }
 
     public var debugDescription: String {   // l10n:content — debug description
-        "EpisodeColumnPresentation(titleLine: \(titleLinePlain.debugDescription), metadataText: \(metadataText.debugDescription), progress: \(progress.debugDescription), isWatched: \(isWatched), artworkTreatment: \(artworkTreatment), overviewTreatment: \(overviewTreatment), visibleOverview: \(visibleOverview.debugDescription), accessibilityLabel: \(accessibilityLabel.debugDescription))"
+        "EpisodeColumnPresentation(visibleTitle: \(visibleTitle.debugDescription), metadataText: \(metadataText.debugDescription), progress: \(progress.debugDescription), isWatched: \(isWatched), artworkTreatment: \(artworkTreatment), overviewTreatment: \(overviewTreatment), visibleOverview: \(visibleOverview.debugDescription), accessibilityLabel: \(accessibilityLabel.debugDescription))"
     }
 
     static func compactOverview(_ overview: String?) -> String? {

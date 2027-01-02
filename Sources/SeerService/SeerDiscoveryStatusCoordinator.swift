@@ -2,8 +2,6 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// Separates a carousel's response lifetime from native HTTP work. The shared
-/// limiter keeps its permits until HTTP actually returns, even after retirement.
 @MainActor
 final class SeerDiscoveryStatusCoordinator {
     private struct Reply: Sendable {
@@ -13,7 +11,7 @@ final class SeerDiscoveryStatusCoordinator {
 
     private final class Batch {
         let candidates: [MediaItem]
-        let client: SeerClient
+        let coverage: RequestCoverage
         let expiresAt: ContinuousClock.Instant
         let continuation: AsyncStream<Reply>.Continuation
         var nextIndex = 0
@@ -23,12 +21,12 @@ final class SeerDiscoveryStatusCoordinator {
 
         init(
             candidates: [MediaItem],
-            client: SeerClient,
+            coverage: RequestCoverage,
             expiresAt: ContinuousClock.Instant,
             continuation: AsyncStream<Reply>.Continuation
         ) {
             self.candidates = candidates
-            self.client = client
+            self.coverage = coverage
             self.expiresAt = expiresAt
             self.continuation = continuation
         }
@@ -36,20 +34,17 @@ final class SeerDiscoveryStatusCoordinator {
 
     private let limiter = ConcurrencyLimiter(limit: 4)
     private let responseBudget: Duration
-    private var client: SeerClient
     private var batches: [UUID: Batch] = [:]
 
-    init(client: SeerClient, responseBudget: Duration) {
-        self.client = client
+    init(responseBudget: Duration) {
         self.responseBudget = max(.zero, responseBudget)
     }
 
-    func replaceClient(with client: SeerClient) {
-        self.client = client
+    func cancelAll() {
         for id in Array(batches.keys) { finish(id) }
     }
 
-    func updates(for candidates: [MediaItem]) async -> [MediaItem] {
+    func updates(for candidates: [MediaItem], coverage: RequestCoverage) async -> [MediaItem] {
         guard !candidates.isEmpty, !Task.isCancelled else { return [] }
         let id = UUID()
         let expiresAt = ContinuousClock.now.advanced(by: responseBudget)
@@ -57,7 +52,8 @@ final class SeerDiscoveryStatusCoordinator {
             bufferingPolicy: .bufferingNewest(candidates.count)
         )
         let batch = Batch(
-            candidates: candidates, client: client, expiresAt: expiresAt,
+            candidates: candidates, coverage: coverage,
+            expiresAt: expiresAt,
             continuation: channel.continuation
         )
         batches[id] = batch
@@ -75,8 +71,6 @@ final class SeerDiscoveryStatusCoordinator {
         }
         batch.workers = workers
         channel.continuation.onTermination = { [weak self] _ in
-            // AsyncStream invokes this synchronously on caller cancellation;
-            // cancel queued workers before scheduling actor-owned bookkeeping.
             workers.forEach { $0.cancel() }
             Task { @MainActor in self?.finish(id) }
         }
@@ -95,36 +89,22 @@ final class SeerDiscoveryStatusCoordinator {
         return candidates.indices.compactMap { replies[$0] }
     }
 
-    /// Called only while holding a permit, so admission is rechecked after any
-    /// wait behind another batch's cancelled-but-still-running transport.
     private func loadNext(in id: UUID) async -> Bool {
         guard !Task.isCancelled, let batch = liveBatch(id),
               batch.nextIndex < batch.candidates.count else { return false }
         let index = batch.nextIndex
         batch.nextIndex += 1
         let item = batch.candidates[index]
-        guard let mediaType = SeerMapper.requestMediaType(for: item),
-              let tmdbID = SeerMapper.tmdbID(for: item), tmdbID > 0 else {
-            complete(id, batch: batch)
-            return true
-        }
-
-        do {
-            let details = try await batch.client.mediaDetails(
-                mediaType: mediaType, tmdbID: tmdbID
-            )
-            guard !Task.isCancelled, liveBatch(id) === batch else { return false }
-            let availability = SeerMapper.requestAvailability(from: details)
+        let response = await batch.coverage.availability(for: item)
+        guard !Task.isCancelled, liveBatch(id) === batch else { return false }
+        if let availability = response {
             var updated = item
             updated.availability = availability.status
             updated.downloadProgress = availability.downloadProgress
             updated.hasRequestDownloadActivity = availability.hasDownloadActivity
             batch.continuation.yield(Reply(index: index, item: updated))
-        } catch {
-            guard !Task.isCancelled, liveBatch(id) === batch else { return false }
-            PlozzLog.discovery.error(
-                "Featured Seerr status lookup failed; keeping completed statuses"
-            )
+        } else {
+            PlozzLog.discovery.error("Featured request status lookup failed; keeping completed statuses")
         }
         complete(id, batch: batch)
         return batch.nextIndex < batch.candidates.count

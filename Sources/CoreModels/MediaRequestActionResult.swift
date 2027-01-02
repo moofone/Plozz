@@ -1,7 +1,6 @@
 import Foundation
 
 public extension MediaItem {
-    /// Catalog identity for requests, including titles opened from a legacy Seerr discovery ID.
     var requestTMDbID: Int? {
         if let id = providerID(.tmdb).flatMap(Int.init) { return id > 0 ? id : nil }
         guard self.id.hasPrefix("seer:"), let raw = self.id.split(separator: ":").last,
@@ -10,8 +9,6 @@ public extension MediaItem {
     }
 }
 
-/// Explicit Seerr request workflow, separate from library coverage. A season can
-/// be partially available while its request remains pending or processing.
 public enum MediaSeasonRequestStatus: Sendable, Equatable {
     case pending
     case processing
@@ -20,7 +17,6 @@ public enum MediaSeasonRequestStatus: Sendable, Equatable {
     case completed
 }
 
-/// Seerr's request state for one numbered TV season.
 public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
     public var id: Int { number }
     public let number: Int
@@ -29,12 +25,13 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
     public var requestFailed: Bool
     public var requestStatus: MediaSeasonRequestStatus?
     public var isPresentInLibrary: Bool
+    /// The request server, rather than an inferred local season, confirmed missing episodes.
+    public var hasConfirmedGaps: Bool
     public var posterURL: URL?
-    /// Numbered episodes through the last broadcast, or the whole catalog season when unknown.
     public var episodesToCover: Int?
-    /// Season premiere calendar day, stored at midnight UTC like MediaItem.releaseDate.
     public var premiereDate: Date?
     public var hasDownloadActivity: Bool
+    fileprivate var isProvisional = false
 
     public init(
         number: Int,
@@ -43,6 +40,7 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
         requestFailed: Bool = false,
         requestStatus: MediaSeasonRequestStatus? = nil,
         isPresentInLibrary: Bool = false,
+        hasConfirmedGaps: Bool = false,
         posterURL: URL? = nil,
         episodesToCover: Int? = nil,
         premiereDate: Date? = nil,
@@ -54,16 +52,15 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
         self.requestFailed = requestFailed
         self.requestStatus = requestStatus
         self.isPresentInLibrary = isPresentInLibrary
+        self.hasConfirmedGaps = hasConfirmedGaps
         self.posterURL = posterURL
         self.episodesToCover = episodesToCover
         self.premiereDate = premiereDate
         self.hasDownloadActivity = hasDownloadActivity
     }
 
-    /// Request-service state stays authoritative for eligibility. Local episodes
-    /// add coverage evidence without turning an untracked season into a managed one.
     public var coverageStatus: MediaAvailabilityStatus {
-        isPresentInLibrary && status != .available ? .partiallyAvailable : status
+        (isPresentInLibrary || hasConfirmedGaps) && status != .available ? .partiallyAvailable : status
     }
 
     public var isRequestable: Bool {
@@ -72,10 +69,8 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
             && (status == .unknown || status == .deleted)
     }
 
-    /// Bulk missing-season actions must not guess that a locally present season
-    /// has gaps. Its episode roster can establish that inside the season screen.
     public var isMissingSeasonRequestable: Bool {
-        isRequestable && !isPresentInLibrary
+        isRequestable && !isPresentInLibrary && !hasConfirmedGaps
     }
 
     public func ownsReleasedEpisodes(in episodes: [MediaItem], for series: MediaItem) -> Bool {
@@ -112,6 +107,10 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
         statusTitle()
     }
 
+    public var isAwaitingApproval: Bool {
+        effectiveRequestStatus == .pending && !isProvisional
+    }
+
     public func isAwaitingRelease(now: Date = Date(), calendar: Calendar = .current) -> Bool {
         effectiveRequestStatus == .processing
             && coverageStatus != .partiallyAvailable
@@ -135,25 +134,15 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
                 : "Request Declined"
         }
         if coverage == .partiallyAvailable {
-            switch effectiveRequestStatus {
-            case .pending: return "Partially Available · Requested"
-            case .processing: return "Partially Available · Processing"
-            case .failed, .declined, .completed, nil: return "Partially Available"
-            }
+            if isAwaitingApproval { return "Partially Available · Requested · Awaiting Approval" }
+            return isInFlight ? "Partially Available · Requested" : "Partially Available"
         }
         if requestStatus == .completed { return "Request Completed" }
-        if effectiveRequestStatus == .pending { return "Requested" }
+        if isAwaitingApproval { return HeroCTA.awaitingApproval.requestStatusTitle }
         if isAwaitingRelease(now: now, calendar: calendar) {
-            return "Requested · Unreleased"
+            return HeroCTA.awaitingRelease.requestStatusTitle
         }
-        if effectiveRequestStatus == .processing { return "Processing" }
-        return switch coverage {
-        case .pending: "Requested"
-        case .processing: "Processing"
-        case .available: "Available"
-        case .partiallyAvailable: "Partially Available"
-        case .unknown, .deleted: "Request"
-        }
+        return isInFlight ? HeroCTA.requested.requestStatusTitle : "Request"
     }
 
     public var statusSystemImage: String {
@@ -163,25 +152,20 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
         }
         if isAwaitingRelease() { return "calendar" }
         switch effectiveRequestStatus {
-        case .pending: return "clock"
-        case .processing: return "arrow.triangle.2.circlepath"
+        case .pending, .processing: return HeroCTA.requested.requestStatusSystemImage
         case .completed: return "checkmark.circle"
         case .failed, .declined: return "exclamationmark.triangle.fill"
         case nil: break
         }
-        return switch coverageStatus {
-        case .pending: "clock"
-        case .processing: "arrow.triangle.2.circlepath"
-        case .available: "checkmark.circle.fill"
-        case .partiallyAvailable: "circle.lefthalf.filled"
-        case .unknown, .deleted: "plus.circle"
-        }
+        return coverageStatus == .partiallyAvailable ? "circle.lefthalf.filled" : "plus.circle"
     }
 
-    /// Only missing or in-flight seasons belong in request UI. Available and
-    /// partially available seasons remain represented by the real library tabs.
+    public var canRequestIndividually: Bool {
+        isMissingSeasonRequestable || (hasConfirmedGaps && isRequestable)
+    }
+
     public var belongsInRequestPicker: Bool {
-        hasRequestFailure || requestStatus == .declined || isMissingSeasonRequestable || isInFlight
+        hasRequestFailure || requestStatus == .declined || canRequestIndividually || isInFlight
     }
 
     var effectiveRequestStatus: MediaSeasonRequestStatus? {
@@ -200,7 +184,6 @@ public struct MediaSeasonRequestState: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Provider-agnostic request coverage for a movie or series.
 public struct MediaRequestAvailability: Sendable, Equatable {
     public var status: MediaAvailabilityStatus
     public var downloadProgress: Double?
@@ -261,6 +244,7 @@ public struct MediaRequestAvailability: Sendable, Equatable {
             updated.status = .pending
             updated.requestFailed = false
             updated.requestStatus = .pending
+            updated.isProvisional = true
             return updated
         }
         return copy
@@ -281,9 +265,6 @@ public struct MediaRequestAvailability: Sendable, Equatable {
         return copy
     }
 
-    /// Adds conservative local-library evidence without overwriting Seerr's
-    /// authoritative request state. Seeing one or more owned episodes proves only
-    /// partial season availability, not that the whole season is complete.
     public func markingPresentInLibrary(_ seasonNumbers: [Int]) -> Self {
         let present = Set(seasonNumbers.filter { $0 > 0 })
         var copy = self
@@ -295,10 +276,8 @@ public struct MediaRequestAvailability: Sendable, Equatable {
         return copy
     }
 
-    /// Keeps successful submissions visible across Seerr's eventually consistent
-    /// detail reads. Only seasons explicitly accepted by the just-completed request
-    /// may borrow state from `previous`; every other season comes solely from this
-    /// fetched snapshot.
+    /// Seerr detail reads can lag a successful submission. Carry forward only the seasons this
+    /// request explicitly accepted.
     public func reconcilingAccepted(
         _ acceptedSeasonNumbers: Set<Int>,
         previous: MediaRequestAvailability?
@@ -352,17 +331,20 @@ public struct MediaRequestAvailability: Sendable, Equatable {
         number: Int,
         preferred: MediaSeasonRequestState?
     ) -> MediaSeasonRequestState {
-        MediaSeasonRequestState(
+        var pending = MediaSeasonRequestState(
             number: number,
             title: preferred?.title ?? "Season \(number)",
             status: .pending,
             requestStatus: .pending,
             isPresentInLibrary: preferred?.isPresentInLibrary ?? false,
+            hasConfirmedGaps: preferred?.hasConfirmedGaps ?? false,
             posterURL: preferred?.posterURL,
             episodesToCover: preferred?.episodesToCover,
             premiereDate: preferred?.premiereDate,
             hasDownloadActivity: preferred?.hasDownloadActivity ?? false
         )
+        pending.isProvisional = true
+        return pending
     }
 
     private static func preferred(
@@ -382,18 +364,21 @@ public struct MediaRequestAvailability: Sendable, Equatable {
             title = lhs.title
         }
         let effectiveWorkflow = coverage == .available ? nil : workflow
-        return MediaSeasonRequestState(
+        var merged = MediaSeasonRequestState(
             number: lhs.number,
             title: title,
             status: coverage,
             requestFailed: effectiveWorkflow == .failed,
             requestStatus: effectiveWorkflow,
             isPresentInLibrary: lhs.isPresentInLibrary || rhs.isPresentInLibrary,
+            hasConfirmedGaps: lhs.hasConfirmedGaps || rhs.hasConfirmedGaps,
             posterURL: lhs.posterURL ?? rhs.posterURL,
             episodesToCover: [lhs.episodesToCover, rhs.episodesToCover].compactMap { $0 }.max(),
             premiereDate: [lhs.premiereDate, rhs.premiereDate].compactMap { $0 }.min(),
             hasDownloadActivity: lhs.hasDownloadActivity || rhs.hasDownloadActivity
         )
+        merged.isProvisional = effectiveWorkflow == .pending && !lhs.isAwaitingApproval && !rhs.isAwaitingApproval
+        return merged
     }
 
     private static func precedence(of season: MediaSeasonRequestState) -> Int {
@@ -426,29 +411,11 @@ public struct MediaRequestAvailability: Sendable, Equatable {
     }
 }
 
-/// The result of a one-tap "Request" action (Seerr/Overseerr), in a
-/// provider-agnostic shape so `FeatureHome` can surface success + typed failures
-/// without importing the Seerr module. `AppShell` maps the concrete
-/// `SeerRequestOutcome` onto this (translating failure reasons into user-facing
-/// copy, including the acting user's name where relevant).
 public struct MediaRequestActionResult: Sendable, Equatable {
-    /// The browsing destination's resulting availability. Absent for failures,
-    /// cancellation, and confirmations about another destination.
     public var status: MediaAvailabilityStatus?
-    /// A short, user-facing failure title (e.g. "Request Limit Reached"). `nil`
-    /// on success. Non-nil signals the UI to present a failure alert.
     public var failureTitle: LocalizedStringResource?
-    /// An optional longer explanation shown under `failureTitle`.
-    ///
-    /// Modelled rather than typed `String` because it is BOTH: most failures
-    /// carry our own wording, and one carries whatever Seerr sent back. It was a
-    /// String marked as server text, which was true for exactly one of five
-    /// cases — the other four rendered our copy verbatim and never reached the
-    /// catalog. An enum makes each caller say which it is.
     public enum FailureMessage: Equatable, Sendable {
-        /// Plozz's own wording — translatable.
         case copy(LocalizedStringResource)
-        /// Text the Seerr server sent us — rendered verbatim, never translated.
         case serverText(String)
     }
 
@@ -462,7 +429,6 @@ public struct MediaRequestActionResult: Sendable, Equatable {
         self.confirmation = confirmation
     }
 
-    /// Whether the request succeeded (a status is present and no failure title).
     public var isSuccess: Bool { status != nil && failureTitle == nil }
 
     public static func success(_ status: MediaAvailabilityStatus) -> MediaRequestActionResult {

@@ -121,7 +121,6 @@ final class PlayerMoreMenuPresentationTests: XCTestCase {
         try await waitUntil { checked() == ["300%"] }
         state.controls.volumeBoost = .off
         try await waitUntil { checked() == ["Off"] }
-        // A late track selection can change the action's guard without changing the level.
         func halfBoost() -> UIAction? {
             audio.presentedMenu?.children.compactMap { $0 as? UIMenu }
                 .first { $0.title == "Volume Boost" }?.children.compactMap { $0 as? UIAction }
@@ -154,29 +153,30 @@ final class PlayerMoreMenuPresentationTests: XCTestCase {
     func testFELOverrideAppearsOnlyWhenAvailableAndHonorsStaleMenuGuard() throws {
         let model = controls()
         let availability = PlayerMoreMenuAvailability(video: false)
-        XCTAssertFalse(PlayerMoreMenu.sections(model, availability: availability).contains(.fel))
-        model.felConversion.isAvailable = true
-        var choices: [Bool] = []
+        XCTAssertFalse(PlayerMoreMenu.sections(model, availability: availability).contains(.profile7))
+        model.profile7.isAvailable = true
+        var choices: [DolbyVisionProfile7Mode] = []
         var current = true
         var actions = PlayerMoreMenuActions()
         actions.isCurrent = { current }
-        actions.setDolbyVisionFELConversion = { choices.append($0) }
+        actions.setDolbyVisionProfile7 = { choices.append($0) }
         let menu = PlayerMoreMenu.make(
             model: model, availability: availability, locale: .init(identifier: "en"),
-            section: .fel, actions: actions
+            section: .profile7, actions: actions
         )
-        let toggle = try XCTUnwrap(menu.children.first as? UIAction)
-        XCTAssertEqual(toggle.title, "P7 FEL → P8.1 conversion")
-        XCTAssertEqual(toggle.state, .on)
-        perform(toggle)
-        XCTAssertEqual(choices, [false])
+        XCTAssertEqual(menu.title, "Dolby Vision Profile 7")
+        let modes = try XCTUnwrap(menu.children as? [UIAction])
+        XCTAssertEqual(modes.map(\.title), ["FEL Curves", "Standard", "HDR10"])
+        XCTAssertEqual(modes.map(\.state), [.on, .off, .off])
+        perform(modes[1])
+        XCTAssertEqual(choices, [.standard])
         current = false
-        perform(toggle)
-        XCTAssertEqual(choices, [false])
-        model.felConversion.isEnabled = false
+        perform(modes[2])
+        XCTAssertEqual(choices, [.standard])
+        model.profile7.selection = .standard
         let disabled = PlayerMoreMenu.make(
             model: model, availability: availability, locale: .init(identifier: "en"),
-            section: .fel, actions: actions
+            section: .profile7, actions: actions
         )
         XCTAssertEqual((disabled.children.first as? UIAction)?.state, .off)
     }
@@ -455,7 +455,6 @@ final class PlayerMoreMenuPresentationTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(menu.children.first as? UIMenu).title.isEmpty)
         XCTAssertEqual(visible(menu).map(\.title), ["English (Opus 5.1)", "French (AAC Stereo)"])
         let stale = try XCTUnwrap(visible(menu).first as? UIAction)
-        // The first audio tap can overlap capability discovery for the separate More button.
         state.qualityAvailable = true
         state.controls.upscaling.isAvailable = true
         state.controls.currentSeconds += 1
@@ -473,6 +472,37 @@ final class PlayerMoreMenuPresentationTests: XCTestCase {
             self.buttons(in: host.view).count == 1
                 && self.buttons(in: host.view).first?.accessibilityIdentifier == "player-playback-options"
         }
+    }
+
+    func testTabletopMenuOpensFromTheVisibleTileAndRestoresAfterDismissal() async throws {
+        let state = FixtureState(controls: controls())
+        state.layout = .separate
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: Fixture(state: state).environment(\.playerTabletopControls, true))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            state.presentation.reset()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        try await waitUntil { self.buttons(in: host.view).count == 3 }
+        let tiles = buttons(in: host.view)
+        for tile in tiles {
+            XCTAssertNotNil(tile.configuration?.image)
+            XCTAssertTrue(tile.showsMenuAsPrimaryAction)
+            XCTAssertTrue(tile.presentationInteraction === tile.contextMenuInteraction)
+        }
+        let more = try XCTUnwrap(tiles.first { $0.accessibilityIdentifier == "player-settings" })
+        more.performPrimaryAction()
+        try await waitUntil { more.presentedMenu != nil && state.presentation.isPresented }
+        more.contextMenuInteraction?.dismissMenu()
+        try await waitUntil { more.presentedMenu == nil && !state.presentation.isBusy }
+        XCTAssertTrue(more.isEnabled && !more.isHidden && more.alpha > 0)
     }
 
     func testNativeButtonTeardownReleasesOnlyItsOwnOverlappingPresentation() async throws {

@@ -6,6 +6,71 @@ import XCTest
 
 @MainActor
 final class WatchMutationServerScopeDeliveryTests: XCTestCase {
+    func testMetadataRefreshUsesLibraryKeyAndDiscardsRevokedViewerResponse() async throws {
+        let fixture = try fixture()
+        try await fixture.activate("a")
+        let session = try XCTUnwrap(fixture.accounts.provider(forAccountID: "plex")?.session)
+        let original = MediaItem(id: "global", title: "Original", kind: .movie,
+                                 locallyValidatedPlayableSource: false, sourceAccountID: "plex")
+        let source = MediaSourceRef(accountID: "plex", itemID: "local", libraryID: "movies", kind: .movie)
+        for revoked in [false, true] {
+            let gate = ServerViewerResolutionGate()
+            let provider = ServerViewerProvider(session: session, receipts: fixture.receipts,
+                series: MediaItem(id: "local", title: "Current", kind: .movie), refreshGate: gate)
+            var generation: Int? = 1
+            let coordinator = MediaItemActionCoordinator(
+                providerResolver: { _ in provider }, providerCapabilityResolver: { _ in (true, true, true) },
+                additionalSources: { _ in [source] }, primaryAccountID: { "plex" },
+                crossServerWatchSyncEnabled: { false },
+                refreshGeneration: { account, library in account == "plex" && library == "movies" ? generation : nil },
+                enqueueWatchMutation: { _ in XCTFail("Refresh wrote history") })
+            let received = expectation(description: "Only an authorized viewer receives metadata")
+            received.isInverted = revoked
+            let observer = NotificationCenter.default.addObserver(forName: .mediaItemDidMutate, object: nil, queue: nil) { note in
+                guard let mutation = MediaItemMutation.from(note), mutation.refreshedMetadata?.id == "local" else { return }
+                XCTAssertEqual(mutation.applied(to: original).title, "Current")
+                received.fulfill()
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            coordinator.perform(.refreshMetadata, on: original, context: .none)
+            await gate.waitUntilPaused()
+            if revoked { generation = nil }
+            await gate.open()
+            await fulfillment(of: [received], timeout: revoked ? 0.2 : 3)
+            generation = nil
+            XCTAssertFalse(coordinator.actions(for: original, context: .none).contains(.refreshMetadata))
+        }
+    }
+
+    func testTrackerOnlySeasonSeriesAndThroughWriteOnlySelectedEpisodes() async throws {
+        let fixture = try fixture()
+        try await fixture.activate("a")
+        let scope = fixture.accounts.watchMutationServerScope
+        let session = try XCTUnwrap(fixture.accounts.provider(forAccountID: "plex")?.session)
+        let show = MediaItem(id: "show", title: "Show", kind: .series, providerIDs: ["Tmdb": "20"])
+        let seasons = [1, 2].map { MediaItem(id: "s\($0)", title: "Season", kind: .season, seriesID: "show") }
+        func episode(_ season: Int, _ number: Int) -> MediaItem {
+            MediaItem(id: "\(season)-\(number)", title: "Episode", kind: .episode,
+                      seasonNumber: season, episodeNumber: number, seriesID: "show", seasonID: "s\(season)")
+        }
+        let siblings = [episode(2, 1), episode(2, 2)]
+        let provider = ServerViewerProvider(session: session, receipts: fixture.receipts,
+            trackerWatchHistory: TrackerWatchHistory(enabled: true), series: show,
+            rows: ["show": seasons, "s1": [episode(1, 1), episode(1, 1)], "s2": siblings])
+        let through = MediaItemActionContext(orderedSiblings: siblings, precedingContainerIDs: ["s1"])
+        for (item, context, expected) in [(show, .none, ["1-1", "2-1", "2-2"]),
+                                         (seasons[1], .none, ["2-1", "2-2"]), (siblings[0], through, ["1-1", "2-1"])] {
+            let applier = EpisodeTrackerRecorder(scope: scope)
+            let queue = WatchStateReconciler(store: InMemoryWatchMutationStore(), applier: applier)
+            try await WatchMutationFactory.markTrackerEpisodes(
+                item: item, context: context, accountID: "plex", provider: provider,
+                destination: (scope, queue), trackerEdits: { _, _, _ in [] }, validate: {}
+            )
+            let recorded = await applier.recorded
+            XCTAssertEqual(recorded.sorted(), expected)
+        }
+    }
+
     func testResolvedHomeAccountsCarrySelectedViewerAndEffectiveCredentialRevision() async throws {
         let fixture = try fixture()
         for viewer in ["a", "b"] {
@@ -50,8 +115,6 @@ final class WatchMutationServerScopeDeliveryTests: XCTestCase {
         let reconciler = WatchStateReconciler(store: store, applier: first.applier())
         await reconciler.beginLiveSession(accountID: "plex", itemID: "item", serverScope: scope)
 
-        // Engine teardown completes only after Watching as has changed within
-        // the same Plozz profile and the replacement credential is installed.
         try await first.activate("b")
         let delayedStop = try stop(scope: scope)
         await reconciler.finishLiveSession(
@@ -63,8 +126,6 @@ final class WatchMutationServerScopeDeliveryTests: XCTestCase {
         XCTAssertEqual(pending.pending.count, 1)
         XCTAssertEqual(pending.pending.first?.attempts, 0)
 
-        // A real Codable round-trip drops all runtime objects/credential
-        // revisions, unlike handing the same in-memory mutation to another actor.
         let persisted = try JSONEncoder().encode(pending)
         let restored = try JSONDecoder().decode(WatchOutboxState.self, from: persisted)
         let relaunched = try fixture()
@@ -262,10 +323,35 @@ private actor ServerViewerReceipts {
     func record(_ value: String) { writes.append(value) }
 }
 
-private struct ServerViewerProvider: MediaProvider, WatchStateProviding, ResumeStateWriting {
+private actor EpisodeTrackerRecorder: WatchMutationAuthorizationEnforcing {
+    let scope: WatchMutationServerScope
+    nonisolated var trackerPlaybackAdmissions: [String: String]? { ["trakt": "fixture"] }
+    var recorded: [String] = []
+    init(scope: WatchMutationServerScope) { self.scope = scope }
+    func requireServerScope(_ scope: WatchMutationServerScope) async throws {
+        guard scope == self.scope else { throw AppError.accessRestricted }
+    }
+    func setPlayed(_ played: Bool, on target: WatchMutationTarget) async throws { XCTFail("Server write") }
+    func setResumePosition(_ seconds: TimeInterval, on target: WatchMutationTarget, capturedAt: Date) async throws {
+        XCTFail("Server resume reset")
+    }
+    func scrobbleTrakt(_ intent: TraktScrobbleIntent) async throws {
+        try await WatchMutationDeliveryAuthorization.check()
+        XCTAssertEqual(intent.kind, .episode)
+        XCTAssertEqual(intent.providerIDs.providerID(.seriesTmdb), "20")
+        XCTAssertEqual(intent.progress, 100)
+        recorded.append("\(try XCTUnwrap(intent.seasonNumber))-\(try XCTUnwrap(intent.episodeNumber))")
+    }
+}
+
+private struct ServerViewerProvider: MetadataRefreshing, WatchStateProviding, ResumeStateWriting {
     let kind = ProviderKind.plex
     let session: UserSession
     let receipts: ServerViewerReceipts
+    var trackerWatchHistory: TrackerWatchHistory?
+    var series: MediaItem?
+    var rows: [String: [MediaItem]] = [:]
+    var refreshGate: ServerViewerResolutionGate?
     func setPlayed(_ played: Bool, itemID: String) async throws {
         await receipts.record("\(session.accessToken):played")
     }
@@ -275,8 +361,12 @@ private struct ServerViewerProvider: MediaProvider, WatchStateProviding, ResumeS
     func libraries() async throws -> [MediaLibrary] { [] }
     func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
     func latest(limit: Int) async throws -> [MediaItem] { [] }
-    func item(id: String) async throws -> MediaItem { throw AppError.notFound }
-    func children(of itemID: String) async throws -> [MediaItem] { [] }
+    func item(id: String) async throws -> MediaItem {
+        await refreshGate?.pauseOnce()
+        guard let series, series.id == id else { throw AppError.notFound }
+        return series
+    }
+    func children(of itemID: String) async throws -> [MediaItem] { rows[itemID] ?? [] }
     func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage { throw AppError.notFound }
     func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
     func playbackInfo(for itemID: String) async throws -> PlaybackRequest { throw AppError.notFound }

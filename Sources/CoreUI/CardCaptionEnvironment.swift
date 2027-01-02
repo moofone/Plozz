@@ -38,8 +38,6 @@ public extension EnvironmentValues {
         set { self[PlozzCardCaptionShowcaseKey.self] = newValue }
     }
 
-    /// Explicit values are reserved for non-media navigation tiles and fixtures.
-    /// Media surfaces resolve their shared default and per-view exception here.
     var plozzCardCaptionsHidden: Bool {
         get {
             hidesCardCaptions(hasArtworkTitle: false)
@@ -74,15 +72,11 @@ public extension EnvironmentValues {
             )
     }
 
-    /// How much closer a row's title sits to its cards than usual. Set by a
-    /// surface that reads one row at a time, where the title belongs tightly to
-    /// its row.
     var plozzRowTitleTightening: CGFloat {
         get { self[PlozzRowTitleTighteningKey.self] }
         set { self[PlozzRowTitleTighteningKey.self] = newValue }
     }
 
-    /// Read by the title alone, so a focus change never invalidates the media rail.
     var plozzRowTitleOffset: @MainActor @Sendable () -> CGFloat {
         get { self[PlozzRowTitleOffsetKey.self] }
         set { self[PlozzRowTitleOffsetKey.self] = newValue }
@@ -90,12 +84,16 @@ public extension EnvironmentValues {
 }
 
 public struct PlozzRowTitlePosition: ViewModifier {
+    package nonisolated static let spring = Spring(duration: 0.4, bounce: 0)
+
     @Environment(\.plozzRowTitleOffset) private var offset
 
     public init() {}
 
     public func body(content: Content) -> some View {
-        content.offset(y: offset())
+        let lift = offset()
+        return content.offset(y: lift)
+            .animation(.interpolatingSpring(Self.spring), value: lift)
     }
 }
 

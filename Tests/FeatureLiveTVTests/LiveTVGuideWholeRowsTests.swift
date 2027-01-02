@@ -10,7 +10,7 @@ import XCTest
 /// number of rows, so a list whose height is whole rows never rests on a cut one at the top or the bottom.
 @MainActor
 final class LiveTVGuideWholeRowsTests: XCTestCase {
-    private typealias Guide = PrototypeNativeGuideList<Int, Text, Text>
+    private typealias Guide = LiveTVNativeGuideList<Int, Text, Text>
 
     private func withLayout(_ layout: LiveTVGlassLayout, _ body: () throws -> Void) rethrows {
         let saved = LiveTVGlassLayout.override
@@ -25,11 +25,11 @@ final class LiveTVGuideWholeRowsTests: XCTestCase {
     func testTheEndOfTheListRestsOnWholeRowsAtEveryPitch() throws {
         for layout in [LiveTVGlassLayout.hd1080, .uhd4K] {
             try withLayout(layout) {
-                let gap = PrototypeLayout.rowGap
+                let gap = LiveTVLayout.rowGap
                 // The base height, a larger-text height and an odd one.
                 for height in [layout.rowHeight, layout.rowHeight * 1.5, layout.rowHeight + 13.3] {
                     // UIKit rests offsets on display pixels, so the pitch the list is given is on one (the plan guarantees it).
-                    let aligned = PrototypeLayout.pixelAligned(height, scale: UIScreen.main.scale)
+                    let aligned = LiveTVLayout.pixelAligned(height, scale: UIScreen.main.scale)
                     try assertEndRestsOnWholeRows(rowHeight: aligned + gap, shown: 6, gap: gap)
                 }
             }
@@ -38,13 +38,13 @@ final class LiveTVGuideWholeRowsTests: XCTestCase {
 
     private func assertEndRestsOnWholeRows(rowHeight pitch: CGFloat, shown: Int, gap: CGFloat) throws {
         let rows = (0..<40).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
-        let scroll = PrototypeGuideScrollController()
+        let scroll = LiveTVGuideScrollController()
         let list = Guide(
             rows: rows, rowHeight: pitch, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 },
             timelineWidth: 5_000, pinnedWidth: 140, stationaryContent: { Text($0.channelID) },
             scrollingContent: { _ in Text("Programme") })
-        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(
-            available: min(PrototypeLayout.smallGap, gap) + CGFloat(shown) * pitch, pitch: pitch, gap: gap)
+        let height = LiveTVGuideCollectionLayout.wholeRowsHeight(
+            available: min(LiveTVLayout.smallGap, gap) + CGFloat(shown) * pitch, pitch: pitch, gap: gap)
         let controller = Guide.Controller()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_920, height: height))
         window.rootViewController = controller
@@ -91,14 +91,14 @@ final class LiveTVGuideWholeRowsTests: XCTestCase {
         for (glass, scale) in [(LiveTVGlassLayout.hd1080, CGFloat(1)), (.uhd4K, 2), (.hd1080, 2)] {
             let canvas = CGSize(width: 1_920, height: 1_080)
             for requested in [glass.rowHeight, glass.rowHeight * 1.1, glass.rowHeight * 1.37, glass.rowHeight * 1.5] {
-                let height = PrototypeLayout.pixelAligned(requested, scale: scale)
+                let height = LiveTVLayout.pixelAligned(requested, scale: scale)
                 for rowCount in [1, 3, 5, 200] {
                     let plan = PrototypeGuideSheetPlan(
                         glass: glass, canvas: canvas, rowCount: rowCount, rowHeight: requested, displayScale: scale)
                     let pitch = height + glass.rowGap
                     XCTAssertEqual(plan.rowPitch, pitch)
                     XCTAssertEqual(height * scale, (height * scale).rounded(), accuracy: 0.0001, "a scaled row is whole pixels")
-                    XCTAssertEqual(plan.listHeight, min(PrototypeLayout.smallGap, glass.rowGap) + CGFloat(plan.fitRows) * pitch - glass.rowGap,
+                    XCTAssertEqual(plan.listHeight, min(LiveTVLayout.smallGap, glass.rowGap) + CGFloat(plan.fitRows) * pitch - glass.rowGap,
                                    accuracy: 0.001, "the list ends on a row's bottom edge")
                     XCTAssertLessThanOrEqual(plan.fitRows, rowCount)
                     XCTAssertEqual(plan.frame.maxY - plan.padding, plan.rowsTop + CGFloat(plan.fitRows) * pitch - glass.rowGap,
@@ -125,17 +125,17 @@ final class LiveTVGuideWholeRowsTests: XCTestCase {
     /// A filter change replaces the rows while the list is scrolled far down and the screen then goes to the top (`goToTop`):
     /// the new list rests at the top, whole rows from the first, whether it is longer or shorter than the window.
     func testReplacingTheRowsThenGoingToTheTopLeavesWholeRows() throws {
-        let gap = PrototypeLayout.rowGap
-        let pitch = PrototypeLayout.rowHeight + gap
+        let gap = LiveTVLayout.rowGap
+        let pitch = LiveTVLayout.rowHeight + gap
         let shown = 6
         func rows(_ count: Int) -> [LiveTVGuideRowID] { (0..<count).map { LiveTVGuideRowID(channelID: "channel-\($0)") } }
-        let scroll = PrototypeGuideScrollController()
+        let scroll = LiveTVGuideScrollController()
         func list(_ rows: [LiveTVGuideRowID]) -> Guide {
             Guide(rows: rows, rowHeight: pitch, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 },
                   timelineWidth: 5_000, pinnedWidth: 140, stationaryContent: { Text($0.channelID) },
                   scrollingContent: { _ in Text("Programme") })
         }
-        let height = min(PrototypeLayout.smallGap, gap) + CGFloat(shown) * pitch - gap
+        let height = min(LiveTVLayout.smallGap, gap) + CGFloat(shown) * pitch - gap
         let controller = Guide.Controller()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_920, height: height))
         window.rootViewController = controller
@@ -158,7 +158,7 @@ final class LiveTVGuideWholeRowsTests: XCTestCase {
             controller.view.layoutIfNeeded()
             scroll.scrollTo(next[0], anchor: .top)
             controller.view.layoutIfNeeded()
-            XCTAssertLessThanOrEqual(collection.contentOffset.y, min(PrototypeLayout.smallGap, gap) + 0.01, "\(count) rows: the list rests at the top")
+            XCTAssertLessThanOrEqual(collection.contentOffset.y, min(LiveTVLayout.smallGap, gap) + 0.01, "\(count) rows: the list rests at the top")
             assertWholeRows(collection, gap: gap, "\(count) rows")
         }
     }

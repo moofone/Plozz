@@ -1,44 +1,32 @@
 import Foundation
 
-/// Display cleanup only. Never use the result as a channel identity or guide-matching key.
 public enum IPTVChannelName {
-    /// A provider's section header rather than a channel, such as `#### CANADA NEWS ####`.
-    /// The shape is the one `cleaned` strips: runs of `#` or `*` at both ends around letters or digits.
-    /// Three or more on each side is a marker. Exactly two is a marker only when the inside text,
-    /// normalised (upper case, letters and digits, superscripts folded), equals, contains or is
-    /// contained by the group label after its `CC|` prefix, so "## UK|BBC One H D ##" stays a channel.
     public static func isSectionMarker(name: String, groupTitle: String?) -> Bool {
-        // Nearly every channel fails here, so the name is not rebuilt for it (this runs for every channel of a 43,000-channel lineup).
         guard opensLikeSectionMarker(name) else { return false }
         let value = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard let marker = value.first else { return false }
         let leading = value.prefix { $0 == marker }.count
         let trailing = value.reversed().prefix { $0 == marker }.count
-        // A drawn symbol (`▬ ALBANIA ▬`) decorates by itself; punctuation has to repeat.
         let minimum = marker.isASCII ? 2 : 1
         guard leading >= minimum, trailing >= minimum, leading + trailing < value.count else { return false }
         let inner = value.dropFirst(leading).dropLast(trailing).trimmingCharacters(in: .whitespaces)
         guard inner.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
-        // A slot named for an event is a channel (it belongs to the Events path), however it is decorated.
         guard !looksLikeEvent(inner) else { return false }
         if leading >= 3, trailing >= 3 { return true }
         guard leading == trailing, let groupTitle else { return false }
         let label = groupTitle.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "|" || $0 == ":" }).last.map(String.init) ?? groupTitle
         let group = normalizedForMarker(label), text = normalizedForMarker(inner)
         if leading == 1 {
-            // One symbol each side also dresses up channels (`★ Sky Sports News ★`), so the row must say no more than its group.
             let bare = inner.replacingOccurrences(of: #"\s*[\[(][^\])]*[\])]$"#, with: "", options: .regularExpression)
             let said = normalizedForMarker(bare)
             return !said.isEmpty && (group.contains(said) || normalizedForMarker(groupTitle).contains(said))
         }
         if !group.isEmpty && !text.isEmpty && (text.contains(group) || group.contains(text)) { return true }
-        // "## DISNEY+ ORIGINAL RAW ##" under "US| DISNEY+ NETWORK RAW": it opens with the group's own first word, a label for the run.
         let firstWord = { (text: String) in text.split(separator: " ").first.map { normalizedForMarker(String($0)) } ?? "" }
         let innerFirst = firstWord(inner), groupFirst = firstWord(label)
         return innerFirst.count >= 4 && innerFirst == groupFirst
     }
 
-    /// Whether a name starts with decoration rather than text: any symbol or rule a list draws its titles with, not only `#` and `*`.
     public static func opensLikeSectionMarker(_ name: String) -> Bool {
         guard let opening = name.unicodeScalars.first(where: { !$0.properties.isWhitespace }) else { return false }
         if opening.isASCII { return "#*=-_~+".unicodeScalars.contains(opening) }
@@ -48,7 +36,6 @@ public enum IPTVChannelName {
         }
     }
 
-    /// ` vs `, ` @ ` or ` at ` between two words; a clock time; a date stamp; the placeholder text.
     private static let eventPatterns = [
         #"\S\s+(vs\.?|v|@|at)\s+\S"#,
         #"\b\d{1,2}:\d{2}\b"#,
@@ -65,7 +52,6 @@ public enum IPTVChannelName {
         String(text.decomposedStringWithCompatibilityMapping.uppercased().filter { $0.isLetter || $0.isNumber })
     }
 
-    /// Prefer affected names, retaining at most three distinct preview rows.
     public static func previewSamples(from names: some Sequence<String>) -> [String] {
         let limit = 3
         var changed: [(name: String, cleaned: String)] = []
@@ -87,8 +73,6 @@ public enum IPTVChannelName {
     }
 
     public static func cleaned(_ name: String) -> String {
-        // Most lineups are ASCII, and a large one cleans tens of thousands of names
-        // while Live TV opens. The byte path applies the same rules without Unicode work.
         cleanedASCII(name) { String(decoding: $0, as: UTF8.self) } ?? cleanedUnicode(name)
     }
 
@@ -111,12 +95,10 @@ public enum IPTVChannelName {
 
         var words = value.replacingOccurrences(of: "|", with: " | ")
             .split(whereSeparator: \.isWhitespace).map(String.init)
-        // Drop trailing standalone decorative symbols (e.g. `◉`, `★`) so preceding quality tags peel cleanly.
         while words.count > 1,
               words[words.count - 1].unicodeScalars.allSatisfy({ $0.properties.generalCategory == .otherSymbol }) {
             words.removeLast()
         }
-        // Keep the tag itself: a short uppercase prefix is not proof of a country.
         if words.count > 3, words[0] == "|", words[2] == "|",
            (2...5).contains(words[1].count),
            words[1].allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber) }) {
@@ -142,9 +124,6 @@ public enum IPTVChannelName {
         return result.isEmpty ? name : result
     }
 
-    /// The rules of `cleanedUnicode` for an ASCII name; `nil` for any other name.
-    /// Plain loops over bytes: this also has to be quick in unoptimized builds.
-    /// `finish` receives the cleaned bytes, so a caller can read them without a `String` in between.
     static func cleanedASCII<Result>(
         _ name: String, _ finish: (UnsafeBufferPointer<UInt8>) -> Result
     ) -> Result? {
@@ -157,7 +136,6 @@ public enum IPTVChannelName {
                 index += 1
             }
             return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: count + 1) { value -> Result in
-                // Whitespace runs collapse to one space; leading and trailing runs vanish.
                 var length = 0
                 var pendingSpace = false
                 index = 0
@@ -191,9 +169,6 @@ public enum IPTVChannelName {
                     }
                 }
 
-                // Words live in stack buffers: `starts[i]..<ends[i]` is a byte range of `value`.
-                // `tagAt[i]` is 1 + the index of the spaced tag that word `i` starts (0 for none) and
-                // `skip[i]` how many words that tag joined.
                 let capacity = count + 2
                 return withUnsafeTemporaryAllocation(of: Int.self, capacity: capacity * 2) { ranges -> Result in
                     withUnsafeTemporaryAllocation(of: UInt8.self, capacity: capacity * 2) { marks -> Result in
@@ -228,7 +203,6 @@ public enum IPTVChannelName {
                             wordCount -= first
                             guard wordCount > 0 else { return finish(bytes) }
 
-                            // Spaced tags ("H D") at the end are joined, however many descriptors follow them.
                             var anyTag = false
                             var end = wordCount
                             while end > 1 {
@@ -313,8 +287,6 @@ public enum IPTVChannelName {
             return scan == to
         }
         let length = upper - lower
-        // Every named descriptor starts with a letter or digit and has two to six characters:
-        // packed into an integer (upper-cased) it is matched without building a string.
         if length >= 2, length <= 6 {
             var key: UInt64 = 0
             var scan = 0
@@ -329,15 +301,14 @@ public enum IPTVChannelName {
         return allDigits(lower, upper)
     }
 
-    /// `feedDescriptors` as packed upper-case bytes (`HD` is 0x4844).
     private static func isPackedFeedDescriptor(_ key: UInt64) -> Bool {
         switch key {
-        case 0x4844, 0x464844, 0x554844, 0x5344,           // HD FHD UHD SD
-             0x344B, 0x384B, 0x484452, 0x4844523130,       // 4K 8K HDR HDR10
-             0x48455643, 0x48323634, 0x48323635,           // HEVC H264 H265
-             0x482E323634, 0x482E323635,                   // H.264 H.265
-             0x4241434B5550,                               // BACKUP
-             0x564950, 0x4C51: true                        // VIP LQ
+        case 0x4844, 0x464844, 0x554844, 0x5344,
+             0x344B, 0x384B, 0x484452, 0x4844523130,
+             0x48455643, 0x48323634, 0x48323635,
+             0x482E323634, 0x482E323635,
+             0x4241434B5550,
+             0x564950, 0x4C51: true
         default: false
         }
     }

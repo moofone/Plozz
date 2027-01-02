@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Offline measurements, not a claim about sources which were not captured.
 public enum LiveTVGuideCoverageAudit {
     public struct Window: Codable, Equatable, Sendable {
         public let durationSeconds: Double
@@ -75,7 +74,6 @@ public enum LiveTVGuideCoverageAudit {
     public struct ChannelSourceResult: Codable, Sendable {
         public let sourceID: String
         public let outcome: Outcome
-        /// These are candidate identities, not proof of which account ID spelling served a window.
         public let candidateStationKeys: [String]
         public let matchMethod: String?
         public let programmeCount: Int
@@ -83,14 +81,11 @@ public enum LiveTVGuideCoverageAudit {
     }
 
     public struct ChannelResult: Codable, Sendable {
-        /// One-based position in the parsed lineup, for private local reconciliation.
         public let ordinal: Int
         public let channelKey: String
         public let sources: [ChannelSourceResult]
         public let evidenceComplete: Bool
         public let hasCurrentListings: Bool
-        /// First source with listings in the seven-day window. Never splice feeds to fill gaps.
-        /// This is audit priority, not a simulation of the app's window-dependent selection.
         public let preferredSourceID: String?
     }
 
@@ -102,9 +97,7 @@ public enum LiveTVGuideCoverageAudit {
         public let with7DayListings: Int
         public let withFull7DayCoverage: Int
         public let incompleteEvidence: Int
-        /// All missing-current cases still require investigation; a label alone is not an explanation.
         public let unresolvedMissingNow: Int
-        /// Per-source station identities only. Not a count of distinct broadcasters across sources.
         public let matchedStationsBySource: [String: Int]
     }
 
@@ -154,9 +147,8 @@ public enum LiveTVGuideCoverageAudit {
         }
     }
 
-    /// No downloader, account access or source discovery. Input ordering defines audit priority.
     public static func evaluate(
-        channels: [LiveTVPrototypeChannel], sources: [Source], at now: Date,
+        channels: [LiveTVChannel], sources: [Source], at now: Date,
         preferredLanguage: String? = "en"
     ) throws -> Report {
         guard !channels.isEmpty, channels.count <= LiveTVPlaylistParser.maximumEntries,
@@ -177,7 +169,7 @@ public enum LiveTVGuideCoverageAudit {
             }
             var digest: String?, bytes: Int?, failure: Failure?
             var guide: LiveTVGuideImport?
-            var programs: [LiveTVPrototypeProgram] = []
+            var programs: [LiveTVProgram] = []
             var matches: [String: LiveTVGuideMatch] = [:]
             var stationKeys: [String: [String]] = [:]
             switch source.observation {
@@ -213,7 +205,6 @@ public enum LiveTVGuideCoverageAudit {
                                 stationKeys[channel.id, default: []].append(stationKey(source.id, id))
                             }
                         }
-                        // Use the account reader itself, including its exact-spelling preference.
                         programs = try parser.accountPrograms(
                             data: data, channels: channels,
                             range: DateInterval(start: now, duration: 7 * 86_400), trustsGuideIDs: true
@@ -313,8 +304,7 @@ public enum LiveTVGuideCoverageAudit {
         }
     }
 
-    /// Union clipped, half-open intervals. Duplicate/overlapping listings never inflate coverage.
-    public static func coverage(programs: [LiveTVPrototypeProgram], at now: Date) throws -> Coverage {
+    public static func coverage(programs: [LiveTVProgram], at now: Date) throws -> Coverage {
         guard now.timeIntervalSince1970.isFinite,
               now.addingTimeInterval(7 * 86_400).timeIntervalSince1970.isFinite,
               programs.allSatisfy({

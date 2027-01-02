@@ -2,7 +2,7 @@ import CoreModels
 @testable import CoreUI
 import FeatureAuth
 import FeatureHomeCore
-import MetadataKit
+@testable import MetadataKit
 import Observation
 import SwiftUI
 import UIKit
@@ -68,41 +68,6 @@ final class HeroLogoContinuityTests: XCTestCase {
                 let complete = try XCTUnwrap(samples.first { $0.1 > final * 0.98 })
                 XCTAssertLessThan(complete.0, .milliseconds(200))
             }
-        }
-    }
-
-    func testHomeOnlyFadesTheFirstContentAfterAVisibleEmptyPage() async throws {
-        for (warm, reduced, covered) in [
-            (true, false, false), (false, true, false), (false, false, false), (false, false, true)
-        ] {
-            let fixture = try Fixture(size: CGSize(width: 390, height: 844))
-            defer { fixture.close() }
-            let state = PlayState()
-            state.isPlaceholder = !warm
-            let ready: (@MainActor (String) -> Void)?
-            if covered { ready = { _ in } } else { ready = nil }
-            fixture.host.rootView = AnyView(
-                HomeEntranceFixture(state: state)
-                    .environment(\._accessibilityReduceMotion, reduced)
-                    .environment(\.plozzHomeEntranceReady, ready)
-            )
-            if !warm {
-                try await Task.sleep(for: .milliseconds(100))
-                state.isPlaceholder = false
-            }
-            var partial = false
-            try await waitUntil {
-                let (hero, row) = try fixture.homeMediaSample()
-                XCTAssertEqual(hero, row, accuracy: 3)
-                partial = partial || (hero > 10 && hero < 240)
-                return hero > 250
-            }
-            XCTAssertEqual(partial, !warm && !reduced && !covered)
-            state.isPlaceholder = true
-            try await Task.sleep(for: .milliseconds(50))
-            state.isPlaceholder = false
-            try await waitUntil { try fixture.homeMediaSample().0 > 0 }
-            XCTAssertGreaterThan(try fixture.homeMediaSample().0, 250, "A refresh must not re-arm Home.")
         }
     }
 
@@ -222,7 +187,6 @@ final class HeroLogoContinuityTests: XCTestCase {
         fixture.host.rootView = AnyView(Color.black)
         try await waitUntil { try fixture.artworkSample().values[1] < 10 }
 
-        // A new destination from an ordinary row has no displayed Home-hero handoff.
         state.sourceReady = false
         state.item.backdropURL = nil
         fixture.host.rootView = AnyView(ArtworkFixture(state: state).environment(\.plozziOSDetailArtworkReplay, replay))
@@ -675,16 +639,68 @@ final class HeroLogoContinuityTests: XCTestCase {
         XCTAssertFalse(isolated.hasWhite)
     }
 
+    func testUpcomingMovieAndDetailsUseTheSameLogoBeforeAndAfterLibraryAddition() async throws {
+        let fixture = try Fixture(size: CGSize(width: 400, height: 480))
+        defer { fixture.close() }
+        let online = try fixture.seedLogo()
+        let library = try fixture.seedLogo(color: .blue)
+        let artwork = try fixture.seedArtwork()
+        let id = String(Int.random(in: 1_000_000_000...Int(Int32.max)))
+        var movie = MediaItem(id: id, title: "Orbit", kind: .movie, backdropURL: artwork,
+                              providerIDs: ["Tmdb": id], allowsTitleBasedMetadataMatching: false)
+        let query = MetadataQuery(movie).forArtworkLanguage("en")
+        let key = ArtworkRouter.providerCacheKey(query: query, kind: .logo, source: .tmdb)
+        await MetadataDiskCache.shared.storeForLookup(online, for: key)
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await MetadataDiskCache.shared.storeForLookup(nil, for: key)
+        }.value
+        let cached = await MetadataDiskCache.shared.cached(key)
+        XCTAssertEqual(cached ?? nil, online)
+        for (owned, preference) in [(false, ArtworkPreference.library), (true, .library), (true, .online)] {
+            if owned {
+                movie.sourceAccountID = "library"
+                movie.logoURL = library
+            }
+            let release = UpcomingRelease(id: id, titleKey: id, item: movie, date: .now,
+                                          datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+            let settings = ArtworkSettings(preference: preference)
+            let expectsLibrary = owned && preference == .library
+            for detail in [false, true] {
+                let content = detail ? AnyView(DetailMetadataFixture(
+                    state: SubjectState(item: movie), root: movie,
+                    fallback: PlozziOSHeroMetadata.tmdbLogoFallback(for: movie), artworkSettings: settings
+                )) : AnyView(UpcomingHomeRow(releases: [release], onSeeAll: {})
+                    .environment(\.plozziOSHomeViewportWidth, 400)
+                    .environment(\.plozzMetrics, .touch(density: .standard)))
+                fixture.host.rootView = AnyView(content
+                    .environment(\.plozzArtworkArea, detail ? .details : .home)
+                    .environment(\.locale, Locale(identifier: "en_US"))
+                    .environment(\.plozzArtworkSettings, settings)
+                    .background(.black))
+                try await waitUntil { try expectsLibrary ? fixture.hasBlueLogo() : fixture.hasRedLogo() }
+                let shot = XCTAttachment(image: try fixture.redSample(afterScreenUpdates: true).image)
+                shot.name = "\(owned ? "Library" : "Catalog") \(detail ? "Details" : "Upcoming") - \(preference)"
+                shot.lifetime = .keepAlways
+                add(shot)
+                fixture.host.rootView = AnyView(Color.black)
+                try await waitUntil { try !fixture.hasRedLogo() && !fixture.hasBlueLogo() }
+            }
+        }
+    }
+
     func testContinueWatchingLogoIsOpaqueWhenMovieOrParentShowOpens() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let app = PlozziOSAppModel(accountStore: AccountStore(secureStore: InMemorySecureStore()))
         for kind in [MediaItemKind.movie, .episode] {
             let logo = try fixture.seedLogo()
+            let backdrop = try fixture.seedArtwork()
             let item = MediaItem(
                 id: UUID().uuidString, title: "Watching", kind: kind,
                 parentTitle: kind == .episode ? "The show" : nil,
-                seriesID: kind == .episode ? UUID().uuidString : nil, logoURL: logo,
+                seriesID: kind == .episode ? UUID().uuidString : nil,
+                backdropURL: backdrop, fallbackArtworkURL: backdrop, logoURL: logo,
                 providerIDs: kind == .episode ? ["SeriesTmdb": "123", "Tmdb": "456"] : [:],
                 sourceAccountID: "server"
             )
@@ -694,9 +710,12 @@ final class HeroLogoContinuityTests: XCTestCase {
             )
             .environment(app)
             .environment(\.plozzArtworkArea, .continueWatching)
+            .environment(\.plozziOSHomeViewportWidth, 400)
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.plozzMetrics, .touch(density: .standard, dynamicTypeSize: .large)))
             try await waitUntil { try fixture.hasRedLogo() }
+            fixture.host.rootView = AnyView(Color.black)
+            try await waitUntil { try !fixture.hasRedLogo() }
             let target = PlozziOSHomeMediaCard.resolvedItem(item, appModel: app, playsDirectly: false)
             let root = target.seriesID.map {
                 SeriesEpisodeEntry.seriesSeed(from: target, seriesID: $0, sourceAccountID: target.sourceAccountID)
@@ -833,6 +852,32 @@ final class HeroLogoContinuityTests: XCTestCase {
             XCTAssertEqual(intensities.contains { (10...235).contains($0) }, !reduced,
                            "A late wordmark should fade only with motion enabled: \(intensities)")
         }
+    }
+
+    func testPlainTextTitlesBypassWarmLogoAndSourceReadiness() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let item = MediaItem(id: UUID().uuidString, title: "Library title", originalTitle: "Original",
+                             kind: .movie, logoURL: try fixture.seedLogo())
+        let state = SubjectState(item: item)
+        func show(plain: Bool) {
+            fixture.host.rootView = AnyView(DetailMetadataFixture(
+                state: state, root: item,
+                artworkSettings: ArtworkSettings(preference: .library, usesPlainTextTitles: plain)
+            ).environment(\.plozzArtworkSourceReady, !plain))
+        }
+        show(plain: false)
+        try await waitUntil { try fixture.hasRedLogo() }
+        show(plain: true)
+        try await waitUntil { try fixture.hasTitleText() && !fixture.hasRedLogo() }
+        let image = try fixture.redSample(afterScreenUpdates: true).image
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        XCTAssertTrue(text.contains(item.title), text)
+        show(plain: false)
+        try await waitUntil { try fixture.hasRedLogo() }
     }
 
     func testDetailWithoutLogoSourcesShowsItsTitle() async throws {
@@ -1078,21 +1123,6 @@ final class HeroLogoContinuityTests: XCTestCase {
         var isPlaceholder = true
     }
 
-    private struct HomeEntranceFixture: View {
-        let state: PlayState
-        @State private var entrance = PlozziOSHomeContentEntrance.initial
-
-        var body: some View {
-            PlozziOSHomeScrollView(heroActive: true, mediaOpacity: state.isPlaceholder ? 1 : entrance.opacity) {
-                (state.isPlaceholder ? Color.black : Color(.sRGB, red: 1, green: 0, blue: 0)).frame(height: 180)
-            } rows: {
-                (state.isPlaceholder ? Color.black : Color(.sRGB, red: 0, green: 1, blue: 0)).frame(height: 180)
-            }
-            .modifier(PlozziOSObserveHomeContent(entrance: $entrance, visibleContent: !state.isPlaceholder))
-            .background(.black)
-        }
-    }
-
     private struct PlayFixture: View {
         let state: PlayState
         var body: some View {
@@ -1302,13 +1332,6 @@ final class HeroLogoContinuityTests: XCTestCase {
             return (sample.image, values)
         }
 
-        func homeMediaSample() throws -> (Double, Double) {
-            let sample = try pixels()
-            let width = Int(window.bounds.width)
-            return (Double(sample.bytes[(90 * width + width / 2) * 4]),
-                    Double(sample.bytes[(290 * width + width / 2) * 4 + 1]))
-        }
-
         func playTextIntensity() throws -> Double {
             let sample = try pixels()
             let width = Int(window.bounds.width)
@@ -1324,6 +1347,10 @@ final class HeroLogoContinuityTests: XCTestCase {
 
         func hasRedLogo() throws -> Bool {
             try hasVisiblePixels { $0 > 180 && $1 < 70 && $2 < 70 }
+        }
+
+        func hasBlueLogo() throws -> Bool {
+            try hasVisiblePixels { $0 < 70 && $1 < 70 && $2 > 180 }
         }
 
         func hasGreenArtwork() throws -> Bool {

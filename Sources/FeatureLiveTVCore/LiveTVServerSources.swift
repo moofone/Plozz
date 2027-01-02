@@ -2,21 +2,17 @@ import CoreModels
 import CryptoKit
 import Foundation
 
-/// Resolve only from the current profile's authorized accounts. Never fall back to household accounts.
 public typealias LiveTVServerProviderResolver = @MainActor @Sendable (String) -> LiveTVAuthorizedServerProvider?
 
 public struct LiveTVAuthorizedServerProvider: Sendable {
     public let accountID: String
-    /// A nonsecret, opaque identity that changes with the profile, server user, or provider authorization.
     public let authorizationID: String
-    /// Stable profile/server/viewer identity, independent of credential or session rotation.
-    /// Missing scope disables last-seen persistence, not live provider access.
     public let viewerScopeID: String?
-    public let kind: LiveTVPrototypeSource
+    public let kind: LiveTVSource
     public let provider: any ServerLiveTVProviding
 
     public init(
-        accountID: String, authorizationID: String, kind: LiveTVPrototypeSource,
+        accountID: String, authorizationID: String, kind: LiveTVSource,
         provider: any ServerLiveTVProviding, viewerScopeID: String? = nil
     ) {
         self.accountID = accountID
@@ -30,7 +26,6 @@ public struct LiveTVAuthorizedServerProvider: Sendable {
 public struct LiveTVServerChannelReference: Equatable, Sendable {
     public let sourceID: String
     public let accountID: String
-    /// Runtime catalog authorization snapshot; compare before opening and after awaited playback preparation.
     public let authorizationID: String
     public let channelID: String
 
@@ -123,7 +118,6 @@ public struct LiveTVServerSourceStatus: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A server source's state without what changes as listings arrive (counts, refresh times, guide phase).
 public struct LiveTVServerSourceSummary: Equatable, Sendable {
     public let isEnabled: Bool
     public let phase: LiveTVImportPhase
@@ -143,7 +137,7 @@ public struct LiveTVServerSourceSummary: Equatable, Sendable {
 public struct LiveTVServerGuideWindowStatus: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let sourceID: String
-    public let channelIDs: [String]
+    public internal(set) var channelIDs: [String]
     public let from: Date
     public let to: Date
     public internal(set) var phase: LiveTVImportPhase = .idle
@@ -161,23 +155,137 @@ public struct LiveTVServerGuideWindowStatus: Identifiable, Equatable, Sendable {
     }
 }
 
+struct LiveTVServerLineupStamp: Equatable, Sendable {
+    let source: LiveTVServerSource
+    let revision: String
+    let lineup: LiveTVLineup?
+    let keepIDs: Set<String>
+
+    init?(source: LiveTVServerSource, revision: String?, input: (lineup: LiveTVLineup, keepIDs: Set<String>)?) {
+        guard let revision else { return nil }
+        self.source = source
+        self.revision = revision
+        lineup = input?.lineup
+        keepIDs = input?.keepIDs ?? []
+    }
+}
+
 struct LiveTVServerCatalog: Sendable {
     let authorizationID: String
     let viewerScopeID: String?
-    let kind: LiveTVPrototypeSource
-    let channels: [LiveTVPrototypeChannel]
-    let references: [String: LiveTVServerChannelReference]
-    /// Provider channel IDs in this catalogue, kept so each guide batch need not rebuild them.
+    let kind: LiveTVSource
+    private(set) var channels: [LiveTVChannel]
+    private(set) var references: [String: LiveTVServerChannelReference]
     private let nativeChannelIDs: Set<String>
-    var programs: [LiveTVPrototypeProgram]
+    private(set) var programsByChannel: [String: [LiveTVProgram]] = [:]
+    private(set) var programCount = 0
+    private(set) var programTextBytes = 0
     var inlineGuideFailure: LiveTVServerImportError?
     var pendingGuideChannelIDs: Set<String> = []
     var discontinuedChannelIDs: Set<String> = []
-    /// Holds only the rows last on screen, shown until the lineup itself has been read.
+    var openChannelIDs: Set<String> = []
+    var lineupStamp: LiveTVServerLineupStamp?
+    var mayContainAdult: Bool = true
     let isProvisional: Bool
 
-    /// The rows last on screen, admitted under the current authorization. Each identifier is
-    /// derived again, so a row is shown only if this source and account still publish it as saved.
+    var programs: [LiveTVProgram] {
+        get {
+            guard programCount > 0 else { return [] }
+            var all: [LiveTVProgram] = []
+            all.reserveCapacity(programCount)
+            for list in programsByChannel.values { all.append(contentsOf: list) }
+            return all.sorted(by: LiveTVProgram.guideOrder)
+        }
+        set {
+            setPrograms(newValue)
+        }
+    }
+
+    private static func textBytes(of programs: [LiveTVProgram]) -> Int {
+        programs.reduce(0) { $0 + $1.title.utf8.count + $1.subtitle.utf8.count }
+    }
+
+    private mutating func setPrograms(_ list: [LiveTVProgram]) {
+        guard !list.isEmpty else {
+            programsByChannel = [:]
+            programCount = 0
+            programTextBytes = 0
+            return
+        }
+        var grouped = Dictionary(grouping: list, by: \.channelID)
+        var count = 0
+        var bytes = 0
+        for (channelID, values) in grouped {
+            let sorted = values.sorted(by: LiveTVProgram.guideOrder)
+            grouped[channelID] = sorted
+            count += sorted.count
+            bytes += Self.textBytes(of: sorted)
+        }
+        programsByChannel = grouped
+        programCount = count
+        programTextBytes = bytes
+    }
+
+    @discardableResult
+    mutating func mergePrograms(
+        _ incoming: [LiveTVProgram], replacing replaced: Set<String>, from: Date, to: Date
+    ) -> Bool {
+        let incomingByChannel = Dictionary(grouping: incoming, by: \.channelID)
+        let affected = replaced.union(incomingByChannel.keys)
+        guard !affected.isEmpty else { return false }
+        var changed = false
+        for channelID in affected {
+            let existing = programsByChannel[channelID] ?? []
+            let batch = incomingByChannel[channelID] ?? []
+            let replaceSet: Set<String> = replaced.contains(channelID) ? [channelID] : []
+            guard let merged = LiveTVProgram.mergingGuide(
+                existing, incoming: batch, replacing: replaceSet, from: from, to: to
+            ) else { continue }
+            programCount += merged.count - existing.count
+            programTextBytes += Self.textBytes(of: merged) - Self.textBytes(of: existing)
+            programsByChannel[channelID] = merged.isEmpty ? nil : merged
+            changed = true
+        }
+        return changed
+    }
+
+    mutating func removePrograms(for channelIDs: Set<String>) {
+        for channelID in channelIDs {
+            if let removed = programsByChannel.removeValue(forKey: channelID) {
+                programCount -= removed.count
+                programTextBytes -= Self.textBytes(of: removed)
+            }
+        }
+    }
+
+    func coverageBounds() -> (start: Date?, end: Date?) {
+        var earliest: Date?
+        var latest: Date?
+        for list in programsByChannel.values {
+            if let first = list.first {
+                earliest = earliest.map { min($0, first.start) } ?? first.start
+            }
+            for program in list {
+                latest = latest.map { max($0, program.end) } ?? program.end
+            }
+        }
+        return (earliest, latest)
+    }
+
+    func withoutAdult() -> Self {
+        var result = self
+        result.channels = LiveTVLineupFilter.withoutAdult(channels)
+        let kept = Set(result.channels.map(\.id))
+        result.references = references.filter { kept.contains($0.key) }
+        let removed = Set(result.programsByChannel.keys).subtracting(kept)
+        result.removePrograms(for: removed)
+        result.pendingGuideChannelIDs.formIntersection(kept)
+        result.discontinuedChannelIDs.formIntersection(kept)
+        result.openChannelIDs.formIntersection(kept)
+        result.mayContainAdult = false
+        return result
+    }
+
     init?(
         lastSeen: LiveTVLastSeenSnapshot.Source, source: LiveTVServerSource,
         context: LiveTVAuthorizedServerProvider, now: Date = Date()
@@ -206,9 +314,8 @@ struct LiveTVServerCatalog: Sendable {
         kind = context.kind
         channels = lastSeen.entries.map(\.channel)
         self.references = references
-        // Saved listings are shown only for these rows and only while still current; anything else waits for the guide read.
         var perChannel: [String: Int] = [:]
-        programs = (lastSeen.programs ?? []).filter { program in
+        let restoredPrograms = (lastSeen.programs ?? []).filter { program in
             guard references[program.channelID] != nil, !program.id.isEmpty, program.start < program.end,
                   program.end > now, perChannel[program.channelID, default: 0] < LiveTVLastSeenSnapshot.maximumProgramsPerChannel
             else { return false }
@@ -218,6 +325,7 @@ struct LiveTVServerCatalog: Sendable {
         inlineGuideFailure = nil
         pendingGuideChannelIDs = context.provider.usesPerChannelLiveTVGuide ? Set(references.keys) : []
         isProvisional = true
+        setPrograms(restoredPrograms)
     }
 
     init(
@@ -228,8 +336,6 @@ struct LiveTVServerCatalog: Sendable {
         self.init(source: source, context: context, channels: channels, nativeIDs: nativeIDs, chunks: [rows])
     }
 
-    /// Large saved lineups are foreground work. Bound the child tasks and join them in source order, without blocking
-    /// the cooperative executor or sharing mutable dictionaries. Chunk buffers are released after catalog assembly.
     static func build(
         source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel]
     ) async throws -> Self {
@@ -261,7 +367,7 @@ struct LiveTVServerCatalog: Sendable {
     }
 
     private struct MappedRow: Sendable {
-        let channel: LiveTVPrototypeChannel
+        let channel: LiveTVChannel
         let reference: LiveTVServerChannelReference
     }
 
@@ -270,7 +376,6 @@ struct LiveTVServerCatalog: Sendable {
         source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider
     ) throws -> [MappedRow] {
         try Task.checkCancellation()
-        // Every channel shares the source prefix; hash it once per worker and extend a copy per channel.
         var prefix = SHA256()
         prefix.update(data: Data((source.id + "\u{1F}" + source.accountID + "\u{1F}").utf8))
         return try indices.map { index in
@@ -281,17 +386,23 @@ struct LiveTVServerCatalog: Sendable {
             let id = "server-channel-" + Self.hex(hasher.finalize())
             let label = channel.number?.trimmingCharacters(in: .whitespacesAndNewlines)
             let number = label.flatMap(Int.init) ?? index + 1
+            #if os(tvOS)
+            let logoURL = context.kind == .iptv ? nil : channel.imageURL
+            #else
+            let logoURL = channel.imageURL
+            #endif
             return MappedRow(
-                channel: LiveTVPrototypeChannel(
+                channel: LiveTVChannel(
                     id: id,
                     number: number,
                     name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
                     symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
-                    tagline: "", guideID: channel.guideID, guideName: channel.guideName,
+                    tagline: "", logoURL: logoURL, guideID: channel.guideID, guideName: channel.guideName,
                     configuredSourceID: source.id, language: channel.guideLanguage, country: channel.guideCountry, groups: channel.groups,
                     guideLogoURL: channel.guideLogoURL,
                     replayAvailability: context.kind == .iptv ? channel.replayAvailability : nil,
-                    providerNumber: label.flatMap { $0.isEmpty || $0 == String(number) ? nil : $0 }
+                    providerNumber: label.flatMap { $0.isEmpty || $0 == String(number) ? nil : $0 },
+                    isAdult: channel.isAdult
                 ),
                 reference: LiveTVServerChannelReference(
                     sourceID: source.id, accountID: source.accountID,
@@ -310,7 +421,7 @@ struct LiveTVServerCatalog: Sendable {
         authorizationID = context.authorizationID
         viewerScopeID = context.viewerScopeID
         kind = context.kind
-        var mapped: [LiveTVPrototypeChannel] = []
+        var mapped: [LiveTVChannel] = []
         var references: [String: LiveTVServerChannelReference] = [:]
         mapped.reserveCapacity(channels.count)
         references.reserveCapacity(channels.count)
@@ -322,21 +433,22 @@ struct LiveTVServerCatalog: Sendable {
         }
         self.channels = mapped
         self.references = references
-        programs = []
         inlineGuideFailure = nil
         let current = channels.compactMap { channel -> ServerLiveTVProgramme? in
             guard let program = channel.currentProgramme, program.channelID == channel.id else { return nil }
             return program
         }
-        do { programs = try mapPrograms(current, source: source) }
+        var mappedCurrent: [LiveTVProgram] = []
+        do { mappedCurrent = try mapPrograms(current, source: source) }
         catch { inlineGuideFailure = .invalidGuide }
         pendingGuideChannelIDs = context.provider.usesPerChannelLiveTVGuide
-            ? Set(self.channels.map(\.id)).subtracting(programs.map(\.channelID)) : []
+            ? Set(self.channels.map(\.id)).subtracting(mappedCurrent.map(\.channelID)) : []
+        setPrograms(mappedCurrent)
     }
 
     func mapPrograms(
         _ programs: [ServerLiveTVProgramme], source: LiveTVServerSource
-    ) throws -> [LiveTVPrototypeProgram] {
+    ) throws -> [LiveTVProgram] {
         if programs.isEmpty { return [] }
         let knownIDs = nativeChannelIDs
         guard programs.count <= LiveTVXMLTVParser.maximumRetainedPrograms,
@@ -349,7 +461,7 @@ struct LiveTVServerCatalog: Sendable {
                 <= LiveTVXMLTVParser.maximumRetainedTextBytes
         else { throw LiveTVServerImportError.invalidGuide }
         let mapped = programs.map {
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "server-program-\(Self.digest(source.id + "\u{1F}" + source.accountID + "\u{1F}" + $0.channelID + "\u{1F}" + $0.id))",
                 channelID: Self.channelID(source: source, nativeID: $0.channelID),
                 title: $0.title, subtitle: $0.subtitle ?? "",
@@ -360,7 +472,6 @@ struct LiveTVServerCatalog: Sendable {
         return mapped
     }
 
-    /// The provider's synopsis, categories and artwork, kept so the guide hero and details show them.
     private static func details(of programme: ServerLiveTVProgramme) -> LiveTVProgramDetails {
         let overview = programme.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
         return LiveTVProgramDetails(
@@ -369,7 +480,6 @@ struct LiveTVServerCatalog: Sendable {
         )
     }
 
-    /// Nil when the provider gave none of them, so a bare listing stores no empty details.
     private static func storedDetails(of programme: ServerLiveTVProgramme) -> LiveTVProgramDetails? {
         let details = details(of: programme)
         return details == LiveTVProgramDetails() ? nil : details
@@ -380,7 +490,6 @@ struct LiveTVServerCatalog: Sendable {
     }
 
     private static func hex(_ digest: SHA256.Digest) -> String {
-        // Borrow once: repeated access to the shared array adds contended ARC operations in parallel Debug builds.
         hexDigits.withUnsafeBufferPointer { digits in
             String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
                 digest.withUnsafeBytes { bytes in

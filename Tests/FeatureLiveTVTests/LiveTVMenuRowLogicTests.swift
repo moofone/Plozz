@@ -95,7 +95,7 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
             last: nil, isAvailable: false, isRowVisible: false, rowOnNow: nil, firstVisibleRow: nil))
     }
 
-    /// The owner's 18:09 state: the remembered programme ended and the guide rolled past it while focus sat on the heading.
+    /// The reported state: the remembered programme ended and the guide rolled past it while focus sat on the heading.
     func testReturnToTheRowsProgrammeOnNowWhenTheRememberedProgrammeLeftTheGuide() {
         let ended = LiveTVGuideFocusTarget.program(channelID: "a", programID: "the-context")
         let onNow = LiveTVGuideFocusTarget.program(channelID: "a", programID: "newsnight")
@@ -145,7 +145,7 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
     }
 
     /// The hand-off gate only governs focus the guide holds: with focus in the menu row or a panel it gates nothing, so the
-    /// target Down and Back resolve to is never disabled (the owner's 18:09 no-op).
+    /// target Down and Back resolve to is never disabled (the reported no-op).
     func testContentHandOffGatesOnlyFocusTheGuideHolds() {
         func required(holds: Bool, rail: Bool = false, restoring: Bool = false, sameRow: Bool = true, available: Bool = false) -> Bool {
             LiveTVContentFocusHandoff.isRequired(
@@ -251,7 +251,7 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
         XCTAssertEqual(route(isActive: false), .ignore)
         for presentation: LiveTVPrototypeGlassPresentation in [
             .rail, .quickMenu, .filterOptions(rowID: "all"), .filterMove(rowID: "filter:a"), .favouriteFilters,
-            .tagPicker(editing: nil, origin: .tray), .lineup, .context(channelID: "a", programID: nil)
+            .tagPicker(editing: nil, origin: .tray), .lineup
         ] {
             XCTAssertEqual(route(presentation: presentation), .multiviewPlayPause, "X1 \(presentation)")
         }

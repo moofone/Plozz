@@ -124,7 +124,6 @@ private struct MDBListWatchlistFixture: View {
 }
 
 private extension View {
-    /// Exercise a conventional iPhone's horizontal bars on the Duo-only 27.1 simulator.
     @ViewBuilder func fixtureNavigationBarAxis() -> some View {
         #if canImport(SwiftUI, _version: 8.0.85)
         if #available(iOS 27.1, *), ProcessInfo.processInfo.arguments.contains("--back-interaction") {
@@ -142,15 +141,27 @@ private extension View {
 struct PresentationHostApp: App {
     @UIApplicationDelegateAdaptor(PresentationOrientationDelegate.self) private var orientationDelegate
     private let interactionModel: PlozziOSAppModel?
+    private let continueWatchingFixture: ContinueWatchingDetailsFixture?
+    private let homeHeroFixture: HomeHeroInteractionFixture?
+    private let downloadsFixture: DownloadsInteractionFixture?
+    private let rotationFixture: PlayerRotationFixture?
 
     init() {
         signalProbeReadiness()
+        continueWatchingFixture = ProcessInfo.processInfo.arguments.contains("--continue-watching-details-fixture")
+            ? ContinueWatchingDetailsFixture() : nil
+        homeHeroFixture = ProcessInfo.processInfo.arguments.contains("--home-hero-fixture")
+            ? HomeHeroInteractionFixture() : nil
+        downloadsFixture = ProcessInfo.processInfo.arguments.contains("--downloads-interaction-fixture")
+            ? DownloadsInteractionFixture() : nil
         if ProcessInfo.processInfo.arguments.contains("--rotation-player-fixture")
             || ProcessInfo.processInfo.arguments.contains("--live-presentation-row")
             || ProcessInfo.processInfo.arguments.contains("--playback-settings-fixture") {
             let delay = ProcessInfo.processInfo.environment["PLOZZ_TEST_CONTROLS_DELAY"].flatMap(Double.init)
             UserDefaults.standard.set(delay, forKey: PlaybackControlsDelay.storageKey)
         }
+        rotationFixture = ProcessInfo.processInfo.arguments.contains("--rotation-player-fixture")
+            ? PlayerRotationFixture() : nil
         guard ProcessInfo.processInfo.arguments.contains("--appearance-interaction-fixture")
             || ProcessInfo.processInfo.arguments.contains("--settings-interaction-fixture")
             || ProcessInfo.processInfo.arguments.contains("--playback-settings-fixture")
@@ -158,7 +169,6 @@ struct PresentationHostApp: App {
             interactionModel = nil
             return
         }
-        // Seed once per process, not whenever SwiftUI recreates a fixture view.
         let sync = SyncSetupFeatureFlag()
         sync.isEnabled = false
         if ProcessInfo.processInfo.arguments.contains("--sync-breakdown-fixture") {
@@ -167,7 +177,6 @@ struct PresentationHostApp: App {
         let model: PlozziOSAppModel
         let musicNavigation = ProcessInfo.processInfo.arguments.contains("--music-navigation-fixture")
         let trailerLibraries = ProcessInfo.processInfo.arguments.contains("--trailer-libraries-fixture")
-        // With no media account the shell prefers Live TV, not the Home menu used as the rail baseline.
         if musicNavigation || trailerLibraries || ProcessInfo.processInfo.arguments.contains("--libraries-in-more")
             || ProcessInfo.processInfo.arguments.contains("--content-in-more")
             || ProcessInfo.processInfo.arguments.contains("--profile-rail-fixture")
@@ -334,7 +343,6 @@ struct PresentationHostApp: App {
                     NavigationLibraryLayout.settingsKey
                 ]
             }
-            // Explicitly show fixture pages even when their empty content would hide them automatically.
             model.settings.navigation.applyLibrarySections(
                 .init(enabled: [NavigationLibraryLayout.settingsKey],
                       disabled: available.filter { $0 != NavigationLibraryLayout.settingsKey }),
@@ -407,7 +415,6 @@ struct PresentationHostApp: App {
             _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
         ) -> UIInterfaceOrientationMask {
             let arguments = ProcessInfo.processInfo.arguments
-            // This fixture renders the controls directly, without the production player's orientation owner.
             if arguments.contains("--player-layout-fixture") {
                 if arguments.contains("--capture-player-landscape-left") { return .landscapeLeft }
                 return arguments.contains("--capture-player-landscape") ? .landscapeRight : .all
@@ -419,7 +426,6 @@ struct PresentationHostApp: App {
                !arguments[index + 1].hasPrefix("detail") {
                 return .landscape
             }
-            // Hosted XCTest links its own package globals; ask its window for its registry's policy.
             if let owner = window?.windowScene?.keyWindow as? PresentationOrientationWindow {
                 return owner.supportedPresentationOrientations
             }
@@ -487,9 +493,8 @@ struct PresentationHostApp: App {
                     .dynamicTypeSize(ProcessInfo.processInfo.arguments.contains("--large-text") ? .accessibility5 : .large)
             } else if ProcessInfo.processInfo.arguments.contains("--detail-information-fixture") {
                 DetailInformationFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("--continue-watching-details-fixture") {
-                ContinueWatchingDetailsFixture()
-                    .fixtureNavigationBarAxis()
+            } else if let continueWatchingFixture {
+                continueWatchingFixture.fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--search-keyboard-fixture") {
                 SearchKeyboardInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--diagnostics-sharing-fixture") {
@@ -510,9 +515,8 @@ struct PresentationHostApp: App {
                 ThemeMusicMuteFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--dense-home-scroll") {
                 DenseHomeScrollFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("--home-hero-fixture") {
-                HomeHeroInteractionFixture()
-                    .fixtureNavigationBarAxis()
+            } else if let homeHeroFixture {
+                homeHeroFixture.fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--player-layout-fixture") {
                 PlayerLayoutFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--device-setup-fixture") {
@@ -543,8 +547,8 @@ struct PresentationHostApp: App {
                 WatchlistFeedbackFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--touch-feedback-fixture") {
                 TouchFeedbackFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("--rotation-player-fixture") {
-                PlayerRotationFixture()
+            } else if let rotationFixture {
+                rotationFixture
             } else if ProcessInfo.processInfo.arguments.contains("--plex-user-chooser-fixture") {
                 PlexUserChooserInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--profile-selection-fixture") {
@@ -553,8 +557,8 @@ struct PresentationHostApp: App {
                 ProfilePickerInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--download-selection-fixture") {
                 DownloadSelectionFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("--downloads-interaction-fixture") {
-                DownloadsInteractionFixture()
+            } else if let downloadsFixture {
+                downloadsFixture
             } else if ProcessInfo.processInfo.arguments.contains("--iptv-removal-fixture") {
                 IPTVRemovalFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--source-retry-fixture") {
@@ -660,7 +664,6 @@ private struct CollectionSettingsInteractionFixture: View {
     }
 
     var body: some View {
-        // Inject through the production page, not above the navigation stack where it masks missing handoffs.
         NavigationStack {
             PlozziOSHomeSettingsView(
                 hero: hero, heroBackground: background, cards: cards, visibility: visibility,
@@ -761,8 +764,8 @@ struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, Streaming
 private struct SourceRetryFixture: View {
     @State private var retries = 0
     @State private var sources: LiveTVSourceManagementModel
-    @State private var imports: LiveTVPrototypeImportModel
-    @State private var catalog = LiveTVPrototypeModel(channels: [])
+    @State private var imports: LiveTVImportModel
+    @State private var catalog = LiveTVModel(channels: [])
     @State private var profiles: ProfilesModel
     @State private var loader: Loader
 
@@ -772,7 +775,7 @@ private struct SourceRetryFixture: View {
         let loader = Loader()
         _loader = State(initialValue: loader)
         _sources = State(initialValue: LiveTVSourceManagementModel(store: store, canMutate: { allowsChanges }))
-        _imports = State(initialValue: LiveTVPrototypeImportModel(
+        _imports = State(initialValue: LiveTVImportModel(
             configuration: store.load(), loader: loader
         ))
         let domain = "SourcesRetryInteractionFixture"
@@ -837,7 +840,7 @@ private struct SourceRetryFixture: View {
             throw LiveTVSourceImportError.downloadFailed
         }
         func loadGuide(
-            from url: URL, channels: [LiveTVPrototypeChannel], now: Date
+            from url: URL, channels: [LiveTVChannel], now: Date
         ) async throws -> LiveTVGuideImport {
             throw LiveTVSourceImportError.downloadFailed
         }
@@ -923,6 +926,11 @@ private struct SettingsInteractionFixture: View {
     @State private var deferredPairingURL: URL?
     @State private var sidebarGeometry = PlozziOSSidebarGeometryModel()
     @State private var heroTrailers = HeroTrailerController()
+    @State private var ambientPreview: ThemeMusicController = {
+        let controller = ThemeMusicController()
+        controller.player.isMuted = true
+        return controller
+    }()
     @State private var homeViewModelBox = LazyViewState<HomeViewModel>()
     @State private var resumePreviewItem: MediaItem?
 
@@ -1032,7 +1040,8 @@ private struct SettingsInteractionFixture: View {
                 }
             } else if ProcessInfo.processInfo.arguments.contains("--settings-interaction-fixture") {
                 PlozziOSSettingsView(appModel: appModel, onClose: {}, systemColorScheme: .dark)
-                    .homeEditorSnapshot(homeViewModelBox.value(forKey: appModel.homeModelKey, onDiscard: { $0.invalidate() }) {
+                    .environment(\.themeMusicPreviewController, ambientPreview)
+                    .homeEditorSnapshot(homeViewModelBox.value(forKey: appModel.navigationLibrariesScopeKey, onDiscard: { $0.invalidate() }) {
                         PlozziOSTabShell.makeHomeViewModel(appModel: appModel)
                     })
                     .environment(\.mdbListService, appModel.activeMDBListService)

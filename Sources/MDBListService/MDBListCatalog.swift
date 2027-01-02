@@ -22,7 +22,7 @@ private struct MDBListLinkResponse: Decodable, Sendable {
     let lists: [MDBListCatalogEntry]
 
     init(from decoder: Decoder) throws {
-        // The by-name API can return separate movie and show lists for the same slug.
+        // MDBList can return separate movie and show lists for the same slug.
         if var array = try? decoder.unkeyedContainer() {
             var entries: [MDBListCatalogEntry] = []
             while !array.isAtEnd { entries.append(try array.decode(MDBListCatalogEntry.self)) }
@@ -34,18 +34,19 @@ private struct MDBListLinkResponse: Decodable, Sendable {
 }
 
 public enum MDBListCatalogError: Error, Sendable {
-    case invalidLink, privateList, unconfirmedWrite, missingTitle, invalidRating, invalidPage
+    case invalidLink, privateList, unconfirmedWrite, missingTitle, invalidRating, invalidPage, stateChanged
 }
 
 extension MDBListService {
-    /// Recheck the viewer immediately before dispatch, including after a token refresh.
     package func withCatalogClient<Value: Sendable>(
         connection: String, work: @MainActor (MDBListClient) async throws -> Value
     ) async throws -> Value {
-        guard connectionID == connection, let client, permitsTracking() else { throw CancellationError() }
+        guard connectionID == connection, var client, permitsTracking() else { throw CancellationError() }
         let revision = connectionRevision
+        let viewer = trackingViewerScope()
+        client.viewer = viewer
         let validate: @MainActor @Sendable () throws -> Void = { [weak self] in
-            guard let self, self.connectionRevision == revision, self.permitsTracking() else {
+            guard let self, self.connectionRevision == revision, self.permitsTracking(), self.trackingViewerScope() == viewer else {
                 throw CancellationError()
             }
         }
@@ -92,7 +93,6 @@ extension MDBListService {
             let lists = try await withCatalogClient(connection: connectionID) { client in
                 try await client.publicLists(route: route)
             }
-            // A single website feed cannot identify which half of a pair was selected.
             guard lists.count == 1, let list = lists.first else { return .choices(lists) }
             return .single(.init(id: .publicLink(route.publicPath, listID: list.id), title: list.name))
         }
@@ -100,7 +100,6 @@ extension MDBListService {
         _ = try await publicFeeds.page(route.publicPath, offset: 0, limit: 1)
         try Task.checkCancellation()
         guard connectionRevision == revision, permitsTracking() else { throw CancellationError() }
-        // The anonymous feed contains titles, not the list's display name.
         let name = route.slug.split(whereSeparator: { $0 == "-" || $0 == "_" })
             .map { $0.lowercased() == "tv" ? "TV" : $0.capitalized }
             .joined(separator: " ")
@@ -164,7 +163,6 @@ public extension MDBListClient {
                     URLQueryItem(name: "unified", value: "true")
                 ])
             } catch AppError.decoding {
-                // Ask for the original lists without twin-list merging. Only a valid array confirms emptiness.
                 return try await get("/lists/user")
             }
         }

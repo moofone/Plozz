@@ -16,8 +16,8 @@ final class LiveTVLogoSeamTests: XCTestCase {
 
     private let source = "server-1"
 
-    private func channel(_ id: String, _ name: String, guide: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, guide: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 1, name: name, category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             playlistSourceID: source, guideLogoURL: guide.flatMap(URL.init(string:)))
     }
@@ -33,7 +33,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
     }
 
     /// AMC has a TMDB network match, E! a Wikidata logo, AMI TV both, and Plain has neither.
-    private func seeded(_ service: LiveTVChannelLogoService, _ channels: [LiveTVPrototypeChannel]) {
+    private func seeded(_ service: LiveTVChannelLogoService, _ channels: [LiveTVChannel]) {
         let store = service.store
         store.recordNetwork(TMDbNetworkLogo(networkID: 174, name: "AMC", originCountry: "US", filePath: "/amc.png"))
         store.recordMatches([
@@ -47,7 +47,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
         ])
     }
 
-    private var lineup: [LiveTVPrototypeChannel] {
+    private var lineup: [LiveTVChannel] {
         [channel("amc", "AMC"), channel("e", "E!"), channel("ami", "AMI TV"), channel("plain", "Plain")]
     }
 
@@ -56,7 +56,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
         let service = makeService(access: access)
         let channels = lineup
         seeded(service, channels)
-        let model = LiveTVPrototypeModel(channels: channels, logoService: service)
+        let model = LiveTVModel(channels: channels, logoService: service)
 
         XCTAssertEqual(model.effectiveLogoURL(for: channels[0])?.host, "image.tmdb.org")
         XCTAssertEqual(model.effectiveLogoURL(for: channels[1])?.host, "commons.wikimedia.org")
@@ -69,7 +69,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
         let service = makeService(access: Access(.disabled))
         let channels = lineup
         seeded(service, channels)
-        let model = LiveTVPrototypeModel(channels: channels, logoService: service)
+        let model = LiveTVModel(channels: channels, logoService: service)
 
         XCTAssertNil(model.effectiveLogoURL(for: channels[0]), "TMDB is off: its match is not drawn")
         XCTAssertEqual(model.effectiveLogoURL(for: channels[1])?.host, "commons.wikimedia.org")
@@ -98,13 +98,13 @@ final class LiveTVLogoSeamTests: XCTestCase {
         guard let file = env["PLOZZ_ICON_CHANNELS"] else { throw XCTSkip("Set PLOZZ_ICON_CHANNELS to a provider export") }
         var classifier = LiveTVLineupClassifier()
         let service = makeService(access: Access(.disabled))
-        var rows: [String: [LiveTVPrototypeChannel]] = [:]
+        var rows: [String: [LiveTVChannel]] = [:]
         for line in try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n") {
             guard let item = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   item["kind"] as? String == "linear", item["isAdult"] as? Bool != true,
                   let name = item["name"] as? String, let id = item["stableID"] as? String,
                   let groups = item["groups"] as? [String] else { continue }
-            let row = LiveTVPrototypeChannel(id: id, number: 0, name: name, category: groups.first ?? "",
+            let row = LiveTVChannel(id: id, number: 0, name: name, category: groups.first ?? "",
                 symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: item["epgID"] as? String, groups: groups)
             if case .country(let code) = classifier.placement(of: row) { rows[code, default: []].append(row) }
         }
@@ -132,7 +132,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
             ("FOOD NETWORK HD", "FoodNetwork.ca", "FoodNetwork.ca"),
             ("DISCOVERY VELOCITY HD", "DiscoveryVelocity.ca", "DiscoveryVelocity.ca")
         ] {
-            let row = LiveTVPrototypeChannel(id: name, number: 1, name: "CA EN: " + name, category: "CA| GENERAL EN",
+            let row = LiveTVChannel(id: name, number: 1, name: "CA EN: " + name, category: "CA| ENTERTAINMENT EN",
                 symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: id.isEmpty ? nil : id)
             XCTAssertEqual(IPTVOrgStationDirectory.shared.logoStationID(for: row)?.channelID, expected, name)
             XCTAssertNil(service.displayedLogoURL(for: row), "no bundled logos: identity alone draws the name, \(name)")
@@ -142,7 +142,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
     func testAPlateThatDrewTheNameRedrawsWhenItsLogoArrives() async throws {
         let service = makeService(access: Access(.disabled))
         let channels = lineup
-        let model = LiveTVPrototypeModel(channels: channels, logoService: service)
+        let model = LiveTVModel(channels: channels, logoService: service)
         XCTAssertNil(model.effectiveLogoURL(for: channels[1]))
 
         let changed = expectation(description: "the plate's observation fires")
@@ -158,7 +158,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
     func testAPlateThatDrewTheNameRedrawsWhenItsGuideIconIsMeasuredCrisp() async throws {
         let service = makeService(access: Access(.disabled)) { _ in .raster(width: 1_000, height: 400) }
         let icon = channel("icon", "Icon", guide: "https://guide.example/icon.png")
-        let model = LiveTVPrototypeModel(channels: [icon], logoService: service)
+        let model = LiveTVModel(channels: [icon], logoService: service)
         for _ in 0..<100 where model.effectiveLogoURL(for: icon) != nil { try await Task.sleep(for: .milliseconds(10)) }
 
         let changed = expectation(description: "the plate's observation fires")

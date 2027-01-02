@@ -5,6 +5,7 @@ import FeatureAuth
 import XCTest
 @testable import AppRuntime
 @testable import AppShelliOS
+@testable import ProviderPlex
 
 @MainActor
 final class PlexHomeOnboardingFlowTests: XCTestCase {
@@ -212,6 +213,9 @@ final class PlexHomeOnboardingFlowTests: XCTestCase {
         XCTAssertNil(app.accountError)
         XCTAssertEqual(app.pendingLibrarySelection?.accountIDs, [id])
         XCTAssertEqual(app.plexHomeUsers.resolvedToken(for: id), "friend-server")
+        let provider = try XCTUnwrap(app.accountsProviders.provider(forAccountID: id) as? PlexProvider)
+        let cloud = try await provider.client.resolvingAccountToken()
+        XCTAssertEqual(cloud.discoverImageURL(path: "/library/metadata/1/thumb")?.query, "X-Plex-Token=friend-cloud")
         XCTAssertEqual(try app.profiles.confirmedSourceMembership(for: viewer.id), [id])
         XCTAssertEqual(try app.profiles.confirmedSourceMembership(for: original), [owner.id])
     }
@@ -419,13 +423,19 @@ final class PlexHomeOnboardingFlowTests: XCTestCase {
         let callsBeforeAppearance = authentication.calls
         XCTAssertEqual(app.profiles.profiles.count, 2)
         XCTAssertFalse(app.profiles.firstRunProfileSetupComplete)
+        XCTAssertNil(app.homeHeroSetup)
         app.completeLibrarySelection()
         XCTAssertEqual(app.pendingFirstRunStep, .confirmProfile)
+        XCTAssertNil(app.homeHeroSetup)
         app.confirmFirstRunProfile()
         XCTAssertEqual(app.pendingFirstRunStep, .seerr)
+        let warmup = try XCTUnwrap(app.homeHeroSetup)
+        XCTAssertFalse(app.allowsHomeContentAccess)
         app.completeFirstRunSeerrSetup()
         XCTAssertEqual(app.pendingFirstRunStep, .theme)
+        XCTAssertEqual(app.homeHeroSetup, warmup)
         app.finishFirstRunThemeSelection()
+        XCTAssertNil(app.homeHeroSetup)
         XCTAssertNil(app.pendingFirstRunStep)
         XCTAssertTrue(app.profiles.firstRunProfileSetupComplete)
         XCTAssertFalse(app.profiles.activeProfile.needsSetup)

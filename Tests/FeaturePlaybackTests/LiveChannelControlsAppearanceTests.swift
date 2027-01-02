@@ -150,6 +150,17 @@ final class LiveChannelControlsAppearanceTests: XCTestCase {
         }
     }
 
+    func testFailedBadgeMovesFollowTheDrawnOrder() {
+        typealias Nav = LiveChannelTransportNavigation
+        let drawn = Nav.badges(goLive: true, subtitles: true, audio: true, more: true)
+        XCTAssertEqual(drawn, [.goLive, .subtitles, .audio, .playback])
+        XCTAssertEqual(Nav.recoverBadgeMove(from: .playback, availableBadges: drawn, direction: .left), .audio)
+        XCTAssertEqual(Nav.recoverBadgeMove(from: .audio, availableBadges: drawn, direction: .right), .playback)
+        XCTAssertEqual(
+            Nav.badges(goLive: false, subtitles: true, audio: true, more: true).first, .subtitles
+        )
+    }
+
     /// Regression: moving left from Subtitles must reach Audio (and moving across all transport badges
     /// must work in both LTR and RTL, with Down returning to the timeline).
     func testLiveChannelTransportRecoversHorizontalAndDownBadgeNavigation() {

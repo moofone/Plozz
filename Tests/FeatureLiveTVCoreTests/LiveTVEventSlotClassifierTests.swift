@@ -24,10 +24,14 @@ final class LiveTVEventSlotClassifierTests: XCTestCase {
             "NO EVENT STREAMING NOW - | 8K EXCLUSIVE | US: DAZN PPV 59",
             ":TSN+  109", ":Flo College  39", "Flo Racing 18 :", "CA: DAZN 8 PPV",
             "(Victory+ 025) |  (2098-12-31 08:00:24)", "(US) (BTN+ 107) |  (2098-12-31 08:00:18)",
-            "US: 24/7 ALL TIME BEST 2", "NBA: WASHINGTON WIZARDS SD"
+            "US: 24/7 ALL TIME BEST 2"
         ] {
             XCTAssertEqual(classify(name)?.state, .idle, name)
         }
+    }
+
+    func testAnOrdinaryChannelNameInAnEventGroupIsNoSlot() {
+        for name in ["NBA: UTAH JAZZ FHD", "NFL NETWORK", "US: ESPN"] { XCTAssertNil(classify(name), name) }
     }
 
     func testActiveShapesWithTitleAndStart() {
@@ -57,11 +61,11 @@ final class LiveTVEventSlotClassifierTests: XCTestCase {
     func testAtStartWithoutAYearTakesTheNearestYear() {
         let reference = date("2026-11-10 12:00:00")
         let slot = LiveTVEventSlotClassifier.classify(
-            name: "2026 CFL Grey Cup: Alouettes vs. Elks A @ Nov 16 19:00 :TSN+  01", groups: ["CA| TSN+ PPV"],
+            name: "2026 CFL Grey Cup: Alouettes vs. Elks A @ Nov 16 19:00 :TSN+  01", groups: ["CA| TSN+ EVENTS PPV"],
             timeZone: utc, reference: reference)
         XCTAssertEqual(slot?.state, .active(title: "2026 CFL Grey Cup: Alouettes vs. Elks A", start: date("2026-11-16 19:00:00")))
         let afternoon = LiveTVEventSlotClassifier.classify(
-            name: "Pre-Game Show @ Jan 3 7:30 PM :TSN+  02", groups: ["CA| TSN+ PPV"], timeZone: utc, reference: reference)
+            name: "Pre-Game Show @ Jan 3 7:30 PM :TSN+  02", groups: ["CA| TSN+ EVENTS PPV"], timeZone: utc, reference: reference)
         XCTAssertEqual(afternoon?.state, .active(title: "Pre-Game Show", start: date("2027-01-03 19:30:00")))
     }
 
@@ -76,10 +80,10 @@ final class LiveTVEventSlotClassifierTests: XCTestCase {
     }
 
     func testGroupRules() {
-        XCTAssertNotNil(classify("A | X (2026-01-01 10:00:00)", "US| ESPN+ PPV \u{2C7D}\u{1D35}\u{1D3E}"), "Superscripts fold")
+        XCTAssertNotNil(classify("A | X (2026-01-01 10:00:00)", "US| ESPN+ EVENTS PPV \u{2C7D}\u{1D35}\u{1D3E}"), "Superscripts fold")
         XCTAssertNotNil(classify("A | X (2026-01-01 10:00:00)", "ca| ppv event"))
         // Event-pack groups without a PPV token.
-        XCTAssertNotNil(classify("CA EN: ROGERS SUPER SPORTS PACK 1 \u{1D34}\u{1D30}", "CA| ROGERS SUPER SPORTS PACK EN"))
+        XCTAssertNotNil(classify("CA EN: ROGERS SUPER SPORTS PACK 1 \u{1D34}\u{1D30}", "CA| SUPER SPORTS PACK EN"))
         XCTAssertNotNil(classify("Match | X (2026-01-01 10:00:00)", "CA| LIVE EVENTS"))
         XCTAssertNotNil(classify("Match | X (2026-01-01 10:00:00)", "US| SPECIAL EVENT"))
         // The name alone is never enough, apart from the placeholder prefix.
@@ -89,7 +93,7 @@ final class LiveTVEventSlotClassifierTests: XCTestCase {
     }
 
     func testPackSlotsAreIdleUntilTheyNameAnEvent() {
-        XCTAssertEqual(classify("CA EN: ROGERS SUPER SPORTS PACK 1 \u{1D34}\u{1D30}", "CA| ROGERS SUPER SPORTS PACK EN")?.state, .idle)
+        XCTAssertEqual(classify("CA EN: ROGERS SUPER SPORTS PACK 1 \u{1D34}\u{1D30}", "CA| SUPER SPORTS PACK EN")?.state, .idle)
     }
 
     /// The service is what the event streams on, so the panel can name it without repeating the title.

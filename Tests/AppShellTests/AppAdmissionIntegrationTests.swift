@@ -667,11 +667,17 @@ final class AppAdmissionIntegrationTests: XCTestCase {
         let selected = harness.profiles.activeProfileID
         XCTAssertNotEqual(selected, ProfileStore.defaultProfileID)
         XCTAssertTrue(harness.state.profileFlow.hasResumableSetup)
+        XCTAssertNil(harness.state.homeHeroSetup)
         harness.state.confirmLibrarySelection()
+        XCTAssertNil(harness.state.homeHeroSetup)
         harness.state.confirmFirstRunProfile()
+        let warmup = try XCTUnwrap(harness.state.homeHeroSetup)
+        XCTAssertFalse(harness.state.isActiveProfileAuthorized)
         harness.state.completeFirstRunSeerrSetup()
         harness.state.finishThemeSelection()
+        XCTAssertEqual(harness.state.homeHeroSetup, warmup)
         harness.state.finishNavigationSelection()
+        XCTAssertNil(harness.state.homeHeroSetup)
         XCTAssertFalse(harness.state.profileFlow.hasResumableSetup)
         harness.state.profileFlow.switchProfile(to: selected)
         XCTAssertFalse(harness.state.profileFlow.isPickingAppearanceForNewProfile)
@@ -1200,7 +1206,6 @@ final class AppAdmissionIntegrationTests: XCTestCase {
         XCTAssertEqual(harness.state.state, .launching, "Foreground recovery must not bypass the launch task")
         XCTAssertFalse(harness.state.isLiveTVProfileAuthorized)
 
-        // RootView only bootstraps while the session is still launching.
         if case .launching = harness.state.state { harness.state.bootstrap() }
         XCTAssertEqual(harness.state.state, .ready)
         XCTAssertTrue(harness.state.profileFlow.isChoosingProfile)
@@ -1386,7 +1391,6 @@ final class AppAdmissionIntegrationTests: XCTestCase {
 
         XCTAssertEqual(erasedProfileIDs, [preResetProfileIDs])
         XCTAssertEqual(fixture.secrets.rejectedRemovalCount, 1)
-        // File deletion precedes key deletion. A partial erasure is NOT a successful reset.
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
         for key in fixture.keys { XCTAssertNotNil(try fixture.secrets.readString(for: key)) }
         XCTAssertEqual(try fixture.secrets.readString(for: "unrelated.catalog.key"), "keep")
@@ -1415,7 +1419,7 @@ final class AppAdmissionIntegrationTests: XCTestCase {
         let retained = harness.profiles.add(name: "Retained snapshot")
         let evicted = harness.profiles.add(name: "Evicted snapshot")
         harness.profiles.select(retained.id)
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "fixture-channel", number: 1, name: "Fixture channel", category: "News",
             symbol: "tv", accent: 0, source: .iptv, tagline: ""
         )
@@ -1440,7 +1444,6 @@ final class AppAdmissionIntegrationTests: XCTestCase {
             files.append(file)
             keys.append(key)
         }
-        // Only the pre-reset roster can find this nondefault profile's remaining key.
         try FileManager.default.removeItem(at: files[1])
         XCTAssertTrue(FileManager.default.fileExists(atPath: files[0].path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: files[1].path))

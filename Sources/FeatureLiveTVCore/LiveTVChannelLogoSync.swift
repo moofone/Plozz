@@ -1,15 +1,10 @@
 import Foundation
 
-/// The iCloud form of a channel's logo choices: data only, never image bytes. A record exists while
-/// the channel has an override or a match; when both are gone the record is deleted, which is
-/// how a reset to Automatic reaches the other devices.
 public struct LiveTVChannelLogoSyncRecord: Codable, Equatable, Sendable {
     public static let currentVersion = 1
-    /// Largest accepted payload; real records are a few hundred bytes.
     public static let maximumBytes = 8 * 1_024
 
     public struct Override: Codable, Equatable, Sendable {
-        /// `tmdb` (a network id and its logo path) or `url`.
         public var kind: String
         public var networkID: Int?
         public var filePath: String?
@@ -17,18 +12,14 @@ public struct LiveTVChannelLogoSyncRecord: Codable, Equatable, Sendable {
     }
 
     public struct Match: Codable, Equatable, Sendable {
-        /// `tmdb` (a network and logo path) or `none` (nothing matched).
         public var kind: String
         public var nameKey: String
         public var networkID: Int?
         public var filePath: String?
-        /// Milliseconds of the network list a `none` result used.
         public var directoryDate: Int64?
     }
 
-    /// A Wikidata result, tagged by source so it never reads as a TMDB one.
     public struct WikidataMatch: Codable, Equatable, Sendable {
-        /// `logo` or `none`.
         public var kind: String
         public var nameKey: String
         public var qid: String?
@@ -39,16 +30,13 @@ public struct LiveTVChannelLogoSyncRecord: Codable, Equatable, Sendable {
     public var version = LiveTVChannelLogoSyncRecord.currentVersion
     public var sourceID: String
     public var channelID: String
-    /// Milliseconds since 1970; the newer record wins.
     public var modifiedAt: Int64
     public var override: Override?
     public var match: Match?
     public var wikidata: WikidataMatch?
 }
 
-/// Maps the store to iCloud records named `logo:<base64url source>:<base64url channel>`.
 public enum LiveTVChannelLogoSync {
-    /// Beyond this many channels, overrides come first, then network matches, then "no match" results.
     public static let maximumRecords = 5_000
     static let maximumRecordNameBytes = 240
 
@@ -66,80 +54,83 @@ public enum LiveTVChannelLogoSync {
         return recordName(for: key) == name ? key : nil
     }
 
-    /// Every record this device would publish, by record name. `nil` while the store could not be
-    /// read, so the caller keeps what iCloud already has instead of deleting it.
-    ///
-    /// `published` is what iCloud already has (or is about to receive). Two rules keep a publish to real edits:
-    /// - A record whose choices equal its published one, with only a newer time stamp, is returned as published. Matching passes
-    ///   re-stamp channels whose result ends where it started (a "no match" recorded, then cleared by a network-list refresh).
-    /// - Past ``maximumRecords``, a published record keeps its place against an unpublished one of the same rank. Ranking by
-    ///   recency alone rotated the set on every pass, deleting and re-uploading thousands of records.
     public static func capture(_ store: LiveTVChannelLogoStore, published: [String: Data] = [:]) -> [String: Data]? {
         guard store.isLoaded else { return nil }
+        var ranked: [(rank: Int, held: Bool, name: String, item: LiveTVChannelLogoStore.SyncItem)] = []
+        for item in store.syncSnapshot() {
+            guard let name = recordName(for: item.key), let rank = publishRank(of: item) else { continue }
+            ranked.append((rank, published[name] != nil, name, item))
+        }
+        ranked.sort {
+            ($0.rank, $0.held ? 0 : 1, -$0.item.modified, $0.name) < ($1.rank, $1.held ? 0 : 1, -$1.item.modified, $1.name)
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let decoder = JSONDecoder()
-        var ranked: [(rank: Int, held: Bool, modified: Int64, name: String, data: Data)] = []
-        for item in store.syncSnapshot() {
-            guard let name = recordName(for: item.key) else { continue }
-            var record = LiveTVChannelLogoSyncRecord(
-                sourceID: item.key.sourceID, channelID: item.key.channelID, modifiedAt: item.modified
-            )
-            switch item.override {
-            case .tmdbNetwork(let id)?:
-                // Without the logo path the other device could not draw it.
-                guard let path = item.networkPath else { continue }
-                record.override = .init(kind: "tmdb", networkID: id, filePath: path)
-            case .url(let url)?:
-                record.override = .init(kind: "url", url: url.absoluteString)
-            case nil:
-                break
-            }
-            if let match = item.match {
-                switch match.value {
-                case .network(let id, let path):
-                    record.match = .init(kind: "tmdb", nameKey: match.nameKey, networkID: id, filePath: path)
-                case .show(let id, let path):
-                    record.match = .init(kind: "tmdbShow", nameKey: match.nameKey, networkID: id, filePath: path)
-                case .none(let date):
-                    record.match = .init(
-                        kind: "none", nameKey: match.nameKey, directoryDate: Int64(date.timeIntervalSince1970 * 1_000)
-                    )
-                }
-            }
-            if let wikidata = item.wikidata {
-                switch wikidata.value {
-                case .logo(let qid, let file):
-                    record.wikidata = .init(kind: "logo", nameKey: wikidata.nameKey, qid: qid, file: file)
-                case .none(let date):
-                    record.wikidata = .init(
-                        kind: "none", nameKey: wikidata.nameKey, directoryDate: Int64(date.timeIntervalSince1970 * 1_000)
-                    )
-                }
-            }
-            guard record.override != nil || record.match != nil || record.wikidata != nil,
+        var records: [String: Data] = [:]
+        for (_, _, name, item) in ranked {
+            if records.count == maximumRecords { break }
+            guard let record = syncRecord(for: item),
                   var data = try? encoder.encode(record), data.count <= LiveTVChannelLogoSyncRecord.maximumBytes else {
                 continue
             }
-            let previous = published[name]
-            if let previous, previous != data,
+            if let previous = published[name], previous != data,
                var earlier = try? decoder.decode(LiveTVChannelLogoSyncRecord.self, from: previous),
                earlier.modifiedAt <= record.modifiedAt {
                 earlier.modifiedAt = record.modifiedAt
                 if earlier == record { data = previous }
             }
-            let positive = record.match?.kind == "tmdb" || record.wikidata?.kind == "logo"
-            let rank = record.override != nil ? 0 : (positive ? 1 : 2)
-            ranked.append((rank, previous != nil, item.modified, name, data))
+            records[name] = data
         }
-        ranked.sort {
-            ($0.rank, $0.held ? 0 : 1, -$0.modified, $0.name) < ($1.rank, $1.held ? 0 : 1, -$1.modified, $1.name)
-        }
-        return Dictionary(uniqueKeysWithValues: ranked.prefix(maximumRecords).map { ($0.name, $0.data) })
+        return records
     }
 
-    /// Applies records from iCloud. A `nil` value removes that channel's choices. Unknown versions,
-    /// unknown kinds, oversize or mismatched records are ignored. Returns whether anything changed.
+    static func publishRank(of item: LiveTVChannelLogoStore.SyncItem) -> Int? {
+        if item.override != nil { return 0 }
+        if case .network? = item.match?.value { return 1 }
+        if case .show? = item.match?.value { return 1 }
+        if case .logo? = item.wikidata?.value { return 1 }
+        return item.match == nil && item.wikidata == nil ? nil : 2
+    }
+
+    private static func syncRecord(for item: LiveTVChannelLogoStore.SyncItem) -> LiveTVChannelLogoSyncRecord? {
+        var record = LiveTVChannelLogoSyncRecord(
+            sourceID: item.key.sourceID, channelID: item.key.channelID, modifiedAt: item.modified
+        )
+        switch item.override {
+        case .tmdbNetwork(let id)?:
+            guard let path = item.networkPath else { return nil }
+            record.override = .init(kind: "tmdb", networkID: id, filePath: path)
+        case .url(let url)?:
+            record.override = .init(kind: "url", url: url.absoluteString)
+        case nil:
+            break
+        }
+        if let match = item.match {
+            switch match.value {
+            case .network(let id, let path):
+                record.match = .init(kind: "tmdb", nameKey: match.nameKey, networkID: id, filePath: path)
+            case .show(let id, let path):
+                record.match = .init(kind: "tmdbShow", nameKey: match.nameKey, networkID: id, filePath: path)
+            case .none(let date):
+                record.match = .init(
+                    kind: "none", nameKey: match.nameKey, directoryDate: Int64(date.timeIntervalSince1970 * 1_000)
+                )
+            }
+        }
+        if let wikidata = item.wikidata {
+            switch wikidata.value {
+            case .logo(let qid, let file):
+                record.wikidata = .init(kind: "logo", nameKey: wikidata.nameKey, qid: qid, file: file)
+            case .none(let date):
+                record.wikidata = .init(
+                    kind: "none", nameKey: wikidata.nameKey, directoryDate: Int64(date.timeIntervalSince1970 * 1_000)
+                )
+            }
+        }
+        return record
+    }
+
     @discardableResult
     public static func apply(_ changes: [String: Data?], to store: LiveTVChannelLogoStore) -> Bool {
         var changed = false
@@ -162,7 +153,10 @@ public enum LiveTVChannelLogoSync {
             ) || changed
         }
         if changed {
-            NotificationCenter.default.post(name: LiveTVChannelLogoStore.didApplyRemoteChangesNotification, object: store)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: LiveTVChannelLogoStore.didApplyRemoteChangesNotification, object: store)
+                NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: store)
+            }
         }
         return changed
     }
@@ -221,13 +215,11 @@ public enum LiveTVChannelLogoSync {
         return (override, networkPath, match, wikidata)
     }
 
-    /// A logo path is joined onto TMDB's image host, so it must stay a plain path.
     private static func validPath(_ path: String) -> Bool {
         path.hasPrefix("/") && !path.hasPrefix("//") && path.utf8.count <= 256
             && !path.contains("?") && !path.contains("#") && !path.contains("..")
     }
 
-    /// A Commons file name is joined onto a Commons URL, so it stays a plain name.
     private static func validFile(_ file: String) -> Bool {
         !file.isEmpty && file.utf8.count <= 240 && !file.contains("/") && !file.contains("?") && !file.contains("#")
     }

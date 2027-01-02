@@ -6,9 +6,6 @@ import FeatureLiveTVCore
 import SwiftUI
 import UIKit
 
-/// Unified pure-UIKit EPG controller shared across tvOS and iOS.
-/// Owns the pinned time ruler, fixed-height virtualized `UICollectionView`, vertical & horizontal
-/// edge fades, and synchronized horizontal timeline scrolling without hosting SwiftUI inside cells.
 @MainActor
 final class UIKitGuideViewController: UIViewController,
     UICollectionViewDataSource,
@@ -18,7 +15,7 @@ final class UIKitGuideViewController: UIViewController,
     private let timeRulerView = UIKitGuideTimeRulerView()
     private let collectionContainer = UIView()
     private let verticalFade = UIKitEdgeFadeMask()
-    private let guideLayout = PrototypeGuideCollectionLayout()
+    private let guideLayout = LiveTVGuideCollectionLayout()
     private(set) lazy var collectionView: UICollectionView = {
         let view = UICollectionView(frame: .zero, collectionViewLayout: guideLayout)
         view.backgroundColor = .clear
@@ -48,7 +45,7 @@ final class UIKitGuideViewController: UIViewController,
     private var actions: UIKitGuideActions?
     private var start = Date()
     private var now = Date()
-    private var span: TimeInterval = PrototypeLayout.timelineSpanSeconds
+    private var span: TimeInterval = LiveTVLayout.timelineSpanSeconds
     private var showsNowMarker = true
     private var isLoadingRuler = false
     private var lastReportedTopRow: LiveTVGuideRowID?
@@ -136,7 +133,7 @@ final class UIKitGuideViewController: UIViewController,
         #if os(tvOS)
         if timeRulerView.showsGroupHeading { rulerH += currentMetrics.sectionHeaderHeight }
         #endif
-        let rulerGap = PrototypeLayout.rulerGap
+        let rulerGap = LiveTVLayout.rulerGap
         timeRulerView.frame = CGRect(x: 0, y: 0, width: b.width, height: rulerH)
         let collectionY = rulerH + rulerGap
         collectionContainer.frame = CGRect(
@@ -145,9 +142,9 @@ final class UIKitGuideViewController: UIViewController,
         collectionView.frame = collectionContainer.bounds
 
         #if os(tvOS)
-        let topInset = PrototypeLayout.smallGap
+        let topInset = LiveTVLayout.smallGap
         #else
-        let topInset = PrototypeLayout.sectionLabelGap
+        let topInset = LiveTVLayout.sectionLabelGap
         #endif
         guideLayout.update(
             rowCount: rowIDs.count,
@@ -255,9 +252,9 @@ final class UIKitGuideViewController: UIViewController,
         let currentMetrics = metrics
         if let currentMetrics {
             #if os(tvOS)
-            let topInset = PrototypeLayout.smallGap
+            let topInset = LiveTVLayout.smallGap
             #else
-            let topInset = PrototypeLayout.sectionLabelGap
+            let topInset = LiveTVLayout.sectionLabelGap
             #endif
             guideLayout.update(
                 rowCount: rowIDs.count,
@@ -322,10 +319,6 @@ final class UIKitGuideViewController: UIViewController,
         collectionView.layoutIfNeeded()
         updateVerticalFade()
         scheduleTopRowReport()
-    }
-
-    func isRowMounted(_ row: LiveTVGuideRowID) -> Bool {
-        mountedRowIDs.contains(row)
     }
 
     func applyExternalTimelineOffset(_ offset: CGFloat, animated: Bool) {
@@ -537,7 +530,6 @@ final class UIKitGuideViewController: UIViewController,
            isItemInsideCollectionView(context.previouslyFocusedItem),
            !isItemInsideCollectionView(context.nextFocusedItem) {
             guard timelineAtLeadingEdge && !isOffsetFromNow else {
-                // Never jump to the category menu (or back to Now) on Left while scrolled in the future.
                 return false
             }
             if leadingExitEnabled {
@@ -636,8 +628,6 @@ final class UIKitGuideViewController: UIViewController,
         timelineOffset = clamped
         updateTimelineBuckets(metrics: currentMetrics)
 
-        // Update the active row's mounted tile window without touching its contentOffset,
-        // and sync the time ruler + all follower rows synchronously in UIKit at 60/120 fps.
         cell.updateTimelineWindow(timelinePage: timelinePage, atLeadingEdge: timelineAtLeadingEdge)
         timeRulerView.setTimelineOffset(clamped)
         for case let other as UIKitGuideRowCell in collectionView.visibleCells where other !== cell {
@@ -699,7 +689,7 @@ final class UIKitGuideViewController: UIViewController,
         let pageW = metrics.timelineWidth
         timelinePage = pageW > 0 ? Int(max(0, timelineOffset) / pageW) : 0
         let seconds = pageW > 0 ? Double(max(0, timelineOffset) / pageW) * metrics.viewportSeconds : 0
-        timelineBlock = Int(seconds / PrototypeLayout.timelineSpanSeconds)
+        timelineBlock = Int(seconds / LiveTVLayout.timelineSpanSeconds)
     }
 
     private var currentTopSection: LiveTVGuideSection {
@@ -716,10 +706,10 @@ final class UIKitGuideViewController: UIViewController,
         let before = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
         let after = collectionView.contentSize.height
             - (collectionView.contentOffset.y + collectionView.bounds.height)
-        let fade = PrototypeScrollFade(before: before, after: after, distance: PrototypeLayout.verticalFade)
+        let fade = LiveTVScrollFade(before: before, after: after, distance: LiveTVLayout.verticalFade)
         verticalFade.update(
             bounds: bounds,
-            fadeSize: PrototypeLayout.verticalFade,
+            fadeSize: LiveTVLayout.verticalFade,
             leadingStrength: fade.leading,
             trailingStrength: fade.trailing,
             horizontal: false
@@ -758,8 +748,7 @@ extension UIKitGuideViewController: HorizontalNavigationInputOwning, UIGestureRe
 }
 #endif
 
-/// SwiftUI bridge hosting the unified pure-UIKit EPG (`UIKitGuideViewController`) on both tvOS and iOS.
-struct PrototypeUIKitGuide: UIViewControllerRepresentable {
+struct LiveTVUIKitGuide: UIViewControllerRepresentable {
     let rows: [LiveTVGuideRowID]
     let start: Date
     let now: Date
@@ -773,10 +762,10 @@ struct PrototypeUIKitGuide: UIViewControllerRepresentable {
     let actions: UIKitGuideActions
     let snapshot: (LiveTVGuideRowID) -> UIKitGuideRowSnapshot?
 
-    @ScaledMetric(relativeTo: .subheadline) private var scaledRowHeight: CGFloat = PrototypeLayout.rowHeight
-    @ScaledMetric(relativeTo: .subheadline) private var scaledGuideFontSize: CGFloat = PrototypeLayout.guideFontSize
-    @ScaledMetric(relativeTo: .caption) private var scaledSectionFontSize: CGFloat = PrototypeLayout.sectionFontSize
-    @ScaledMetric(relativeTo: .caption) private var scaledRulerHeight: CGFloat = PrototypeLayout.rulerHeight
+    @ScaledMetric(relativeTo: .subheadline) private var scaledRowHeight: CGFloat = LiveTVLayout.rowHeight
+    @ScaledMetric(relativeTo: .subheadline) private var scaledGuideFontSize: CGFloat = LiveTVLayout.guideFontSize
+    @ScaledMetric(relativeTo: .caption) private var scaledSectionFontSize: CGFloat = LiveTVLayout.sectionFontSize
+    @ScaledMetric(relativeTo: .caption) private var scaledRulerHeight: CGFloat = LiveTVLayout.rulerHeight
 
     func makeUIViewController(context: Context) -> UIKitGuideViewController {
         let controller = UIKitGuideViewController()
@@ -790,8 +779,6 @@ struct PrototypeUIKitGuide: UIViewControllerRepresentable {
         handle.controller = controller
         #if os(tvOS)
         controller.requestNativeFocus = context.environment.plozzNativeControlFocusRequest
-        // A newly watched channel can insert a Recent section while the guide slides away.
-        // Apply the newest rows when it returns, not underneath its dismissal animation.
         if context.environment.liveTVPreviewHandoff == .dismissingGuide { return }
         #endif
         let env = UIKitGuideEnvironment(

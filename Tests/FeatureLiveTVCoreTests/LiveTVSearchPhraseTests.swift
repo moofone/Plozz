@@ -123,16 +123,16 @@ final class LiveTVSearchPhraseTests: XCTestCase {
 final class LiveTVSearchPhraseChannelTests: XCTestCase {
     func testDictatedRequestListsTheChannelItNames() {
         let channels = [
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "pokemon", number: 1, name: "Pokémon TV", category: "Kids", symbol: "tv", accent: 0,
                 source: .iptv, tagline: ""
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "news", number: 2, name: "Channel News", category: "News", symbol: "tv", accent: 0,
                 source: .iptv, tagline: ""
             ),
         ]
-        let model = LiveTVPrototypeModel(now: Date(timeIntervalSince1970: 1_767_225_600), channels: channels)
+        let model = LiveTVModel(now: Date(timeIntervalSince1970: 1_767_225_600), channels: channels)
         model.query = "find channels with pokemon"
         XCTAssertEqual(model.visibleChannels.map(\.id), ["pokemon"])
         model.query = "Search for Pokémon."
@@ -145,12 +145,12 @@ final class LiveTVSearchPhraseChannelTests: XCTestCase {
 
     /// "find cbc halifax channel" lists CBC Halifax; "find Disney Channel" lists only the channel of that name.
     func testSpokenChannelNameFallsBackToTheNameWithoutItsNoun() {
-        func channel(_ id: String, _ name: String, _ number: Int) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func channel(_ id: String, _ name: String, _ number: Int) -> LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: number, name: name, category: "General", symbol: "tv", accent: 0, source: .iptv, tagline: ""
             )
         }
-        let model = LiveTVPrototypeModel(now: Date(timeIntervalSince1970: 1_767_225_600), channels: [
+        let model = LiveTVModel(now: Date(timeIntervalSince1970: 1_767_225_600), channels: [
             channel("halifax", "CBC Halifax HD", 1), channel("toronto", "CBC Toronto", 2),
             channel("disney", "Disney Channel", 3), channel("junior", "Disney Junior", 4),
         ])

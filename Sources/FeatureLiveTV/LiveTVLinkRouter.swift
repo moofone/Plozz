@@ -1,15 +1,10 @@
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 import CoreNetworking
 import FeatureLiveTVCore
 import Foundation
 import Observation
 import SwiftUI
 
-/// The mailbox between an outside request (a `plozz://livetv/…` link, Siri, a Shortcut) and Live TV.
-///
-/// The shell opens Live TV for each new request (`LiveTVLinkOpenRouter`); the Live TV screen then carries it out once,
-/// when it is showing and its profile is authorized (`LiveTVLinkReceiver`). A request made before either is on screen,
-/// such as one that launched the app, waits for them.
 @MainActor
 @Observable
 public final class LiveTVLinkRouter {
@@ -25,12 +20,10 @@ public final class LiveTVLinkRouter {
     private var nextID = 0
     private var openedID = -1
     private var claimedID = -1
-    /// A request no screen took within this time is dropped rather than acted on much later.
     static let lifetime: TimeInterval = 120
 
     private init() {}
 
-    /// Returns true when the URL was a Live TV link (delivered, or logged as not understood).
     @discardableResult
     public func handle(url: URL) -> Bool {
         guard url.scheme?.lowercased() == LiveTVLink.scheme, url.host?.lowercased() == LiveTVLink.host else { return false }
@@ -48,14 +41,12 @@ public final class LiveTVLinkRouter {
         PlozzLog.app.info("LIVE_TV event=link action=\(link.logName) result=received")
     }
 
-    /// The shell opens Live TV once per request.
     func claimOpen(_ delivery: Delivery) -> Bool {
         guard delivery.id > openedID, isFresh(delivery) else { return false }
         openedID = delivery.id
         return true
     }
 
-    /// The screen that carries out `delivery` takes it once; a second screen gets false.
     func claim(_ delivery: Delivery) -> Bool {
         guard delivery.id > claimedID, isFresh(delivery) else { return false }
         claimedID = delivery.id
@@ -75,9 +66,6 @@ public final class LiveTVLinkRouter {
     }
 }
 
-/// Hands each request to the Live TV screen. `perform` returns nil when it carried the request out (or refused it for
-/// good, with the reason logged) and `retry` when the screen is not ready yet: the request is tried again when `readiness`
-/// changes, as when the catalogue finishes loading.
 struct LiveTVLinkReceiver<Readiness: Equatable>: ViewModifier {
     enum Outcome { case done, refused(String), retry }
 
@@ -116,9 +104,7 @@ struct LiveTVLinkReceiver<Readiness: Equatable>: ViewModifier {
     }
 }
 
-/// The shell side: shows Live TV for each request, the way the remote's Guide button does.
 public struct LiveTVLinkOpenRouter: View {
-    /// Returns whether Live TV could be opened (the destination exists for this profile and the profile is authorized).
     let open: () -> Bool
     private let router = LiveTVLinkRouter.shared
 

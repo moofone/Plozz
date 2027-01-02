@@ -2,10 +2,9 @@
 import SwiftUI
 import CoreModels
 
-/// Fixed-footprint overview text shared by heroes and episode columns.
-/// Placeholder mode never inserts hidden source text into the view hierarchy.
 public struct SpoilerSafeOverviewText: View {
     @Environment(\.themePalette) private var palette
+    @Environment(\.locale) private var locale
     private let overview: String?
     private let hidesSpoilers: Bool
     private let mode: SpoilerSettings.Mode
@@ -13,10 +12,6 @@ public struct SpoilerSafeOverviewText: View {
     private let fontSize: CGFloat
     private let lineSpacing: CGFloat
     private let maxWidth: CGFloat?
-    /// When `true` the view always reserves `lineCount` lines of height (via a
-    /// hidden placeholder) so it keeps a fixed footprint — needed where several
-    /// cards must align in a grid (episode columns). The detail hero sets this
-    /// `false` so a short synopsis doesn't leave a tall empty gap.
     private let reservesSpace: Bool
 
     public init(
@@ -61,8 +56,6 @@ public struct SpoilerSafeOverviewText: View {
         .contentTransition(.opacity)
     }
 
-    /// Renders the overview with inline markdown resolved: tvOS flattens links to
-    /// plain label text (no pointer to tap them); iOS/iPadOS renders tappable links.
     @ViewBuilder
     private func overviewText(_ overview: String) -> some View {
         #if os(tvOS)
@@ -87,7 +80,7 @@ public struct SpoilerSafeOverviewText: View {
                 Text(verbatim: overview.overviewPlainText)
                     .blur(radius: 6)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(EpisodeColumnPresentation.hiddenOverviewLabel)
+                    .accessibilityLabel(EpisodeColumnPresentation.hiddenOverviewLabel(locale: locale))
             } else {
                 placeholderOverview
             }
@@ -98,12 +91,12 @@ public struct SpoilerSafeOverviewText: View {
 
     private var placeholderOverview: some View {
         Text(verbatim: Array(
-            repeating: EpisodeColumnPresentation.hiddenOverviewLabel,
+            repeating: EpisodeColumnPresentation.hiddenOverviewLabel(locale: locale),
             count: lineCount
         ).joined(separator: "\n"))
         .redacted(reason: .placeholder)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(EpisodeColumnPresentation.hiddenOverviewLabel)
+        .accessibilityLabel(EpisodeColumnPresentation.hiddenOverviewLabel(locale: locale))
     }
 }
 #endif

@@ -2,19 +2,13 @@ import Foundation
 import Observation
 import Synchronization
 
-/// The channel of the installed app, shared by feature gates and diagnostics.
 public enum AppReleaseChannel: Sendable {
     case debug
     case testflight
     case production
 
-    /// Info.plist key holding the channel baked in at build time by
-    /// `tools/generate-project.sh` (from `$PLOZZ_RELEASE_CHANNEL`, which the
-    /// fastlane `beta`/`release` lanes set). Empty for local builds.
     static let bundleKey = "PlozzReleaseChannel"
 
-    /// The channel baked into this binary, or `nil` when none was (local builds,
-    /// or an unresolved `$(...)` build setting).
     static func baked(
         _ raw: String? = Bundle.main.object(forInfoDictionaryKey: bundleKey) as? String
     ) -> AppReleaseChannel? {
@@ -42,11 +36,8 @@ public enum AppReleaseChannel: Sendable {
 
     public static var current: AppReleaseChannel { installation.resolved ?? .production }
 
-    /// Debug + TestFlight are "beta": builds still under active testing. The App
-    /// Store / production build is not.
     public var isBeta: Bool { self != .production }
 
-    /// Stable Sentry environment name for this distribution channel.
     public var crashReportEnvironment: String {
         switch self {
         case .debug: "debug"
@@ -56,8 +47,6 @@ public enum AppReleaseChannel: Sendable {
     }
 }
 
-/// Process-local: a store update can replace a TestFlight installation while
-/// keeping both its build number and its preferences.
 package final class InstallChannel: Sendable {
     private let value: Mutex<AppReleaseChannel?>
     package var resolved: AppReleaseChannel? { value.withLock { $0 } }
@@ -69,7 +58,6 @@ package final class InstallChannel: Sendable {
         case "receipt": self.init(initial: .production)
         case "sandboxReceipt": self.init(initial: .testflight)
         default:
-            // Only distribution archives need StoreKit when the receipt is absent.
             self.init(initial: archive == .testflight || archive == .production ? nil : .production)
         }
     }
@@ -79,30 +67,21 @@ package final class InstallChannel: Sendable {
     }
 }
 
-/// Opt-in consent for sending anonymised crash reports off-device.
-///
-/// All builds require the current consent choice before reporting can start.
-/// Legacy preferences are retained but cannot authorize reporting.
-///
-/// This is an **app-wide / household** setting, deliberately NOT per-profile:
-/// crash reporting is about the app and the device, and a profile is non-secret
-/// presentation metadata that must never gate privacy-sensitive plumbing (same
-/// reasoning as the app-wide Transparency preference — see AGENTS.local.md
-/// "Per-profile vs app-wide settings").
+/// Only current, app-wide consent authorizes crash reporting. A legacy preference or profile
+/// selection cannot grant consent.
 public struct CrashReportingSettings: Codable, Equatable, Sendable {
-    public static let currentConsentVersion = 1
+    public static let currentConsentVersion = 2
 
-    /// Whether the user has opted in to sending crash reports.
     public var isEnabled: Bool
     public let consentVersion: Int?
+
+    public var authorizesSharing: Bool { isEnabled && consentVersion == Self.currentConsentVersion }
 
     public init(isEnabled: Bool = false, consentVersion: Int? = nil) {
         self.isEnabled = isEnabled
         self.consentVersion = consentVersion
     }
 
-    /// Hand-written so older settings containing the retired manual device marker
-    /// continue to decode without affecting the user's crash-reporting choice.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
@@ -112,13 +91,8 @@ public struct CrashReportingSettings: Codable, Equatable, Sendable {
     public static let `default` = CrashReportingSettings()
 }
 
-/// Persists `CrashReportingSettings`. Uses a single un-namespaced key so the
-/// choice is shared by the whole household (never scoped to a profile).
 public protocol CrashReportingSettingsStoring: Sendable {
     func load() -> CrashReportingSettings
-    /// The persisted value, or `nil` when the user has never made a choice. Lets
-    /// callers distinguish "unset" (ask for consent) from an explicit
-    /// opt-out that must be respected.
     func loadStored() -> CrashReportingSettings?
     func save(_ settings: CrashReportingSettings)
 }
@@ -133,6 +107,11 @@ public final class CrashReportingSettingsStore: CrashReportingSettingsStoring, @
 
     public func load() -> CrashReportingSettings {
         loadStored() ?? .default
+    }
+
+    @MainActor
+    fileprivate func clearInsights() {
+        CommunityInsights.revoke(in: defaults)
     }
 
     public func loadStored() -> CrashReportingSettings? {
@@ -150,25 +129,31 @@ public final class CrashReportingSettingsStore: CrashReportingSettingsStoring, @
     }
 }
 
-/// Observable wrapper so the Settings toggle can two-way bind and the app root
-/// can react to opt-in/opt-out to start or stop the reporter.
 @MainActor
 @Observable
 public final class CrashReportingSettingsModel {
     public private(set) var settings: CrashReportingSettings
 
+    public var diagnosticsHaveChanged: Bool {
+        settings.consentVersion == 1 && settings.isEnabled
+    }
+
     public var needsConsent: Bool {
-        settings.consentVersion != CrashReportingSettings.currentConsentVersion
+        if settings.consentVersion == 1 { return diagnosticsHaveChanged }
+        return settings.consentVersion != CrashReportingSettings.currentConsentVersion
     }
 
     public var isEnabled: Bool {
-        get { !needsConsent && settings.isEnabled }
+        get { settings.authorizesSharing }
         set {
             settings = CrashReportingSettings(
                 isEnabled: newValue,
                 consentVersion: CrashReportingSettings.currentConsentVersion
             )
             store.save(settings)
+            if !newValue, let store = store as? CrashReportingSettingsStore {
+                store.clearInsights()
+            }
         }
     }
 

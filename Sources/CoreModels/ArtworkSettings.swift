@@ -114,6 +114,16 @@ public enum ArtworkOverride: String, CaseIterable, Identifiable, Sendable {
 public struct ArtworkSettings: Codable, Equatable, Sendable {
     public var preference: ArtworkPreference
     public private(set) var overrides: [ArtworkArea: ArtworkPreference]
+    public var usesPlainTextTitles: Bool
+    public var generatesVideoPreviews = true
+
+    package func allowedArtwork(_ references: [ArtworkReference]) -> [ArtworkReference] {
+        guard !generatesVideoPreviews else { return references }
+        return references.filter {
+            if case .networkFile(let file) = $0 { return !file.isVideoPreview }
+            return true
+        }
+    }
 
     public static let `default` = ArtworkSettings()
 
@@ -122,7 +132,8 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
     }
 
     public mutating func applyPreset(_ preset: ArtworkPreference) {
-        self = Self(preference: preset)
+        preference = preset
+        resetOverrides()
     }
 
     public mutating func toggleCustomization(in area: ArtworkArea) {
@@ -140,9 +151,11 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
 
     public init(
         preference: ArtworkPreference = .recommended,
-        overrides: [ArtworkArea: ArtworkPreference] = [:]
+        overrides: [ArtworkArea: ArtworkPreference] = [:],
+        usesPlainTextTitles: Bool = false
     ) {
         self.preference = preference
+        self.usesPlainTextTitles = usesPlainTextTitles
         self.overrides = overrides.filter { $0.value != .recommended || $0.key == .details }
     }
 
@@ -174,12 +187,19 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
             for: placement,
             preferringLibrarySelection: preservesLibrarySelection
         )
+        if item.isPersonalVideo { return allowedArtwork(references) }
+        guard area == .details, placement == .detailBackdrop else { return references }
+        let landscape = item.artworkSelections.first { $0.placement == .landscapeCard }
+        let cards = Set((landscape?.references ?? []).filter { if case .remote = $0 { true } else { false } })
+        let backdrops = references.filter { !cards.contains($0) }
+        let fallback = references.filter { cards.contains($0) }
         guard variesBackground,
-              let home = artworkReferences(for: item, placement: .homeHero, in: .home).first else {
-            return references
+              let home = artworkReferences(for: item, placement: .homeHero, in: .home).first,
+              let selection = item.artworkSelections.first(where: { $0.placement == .detailBackdrop }),
+              selection.references.contains(where: { $0 != home && backdrops.contains($0) }) else {
+            return backdrops + fallback
         }
-        // Vary artwork already supplied with the item; do not wait on another lookup.
-        return references.filter { $0 != home } + references.filter { $0 == home }
+        return backdrops.filter { $0 != home } + backdrops.filter { $0 == home } + fallback
     }
 
     public func prefersTextlessArtwork(in area: ArtworkArea) -> Bool {
@@ -212,10 +232,12 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
 
     public mutating func resetOverrides() { overrides.removeAll() }
 
-    private enum CodingKeys: CodingKey { case preference, overrides, scopeVersion }
+    private enum CodingKeys: CodingKey { case preference, overrides, scopeVersion, usesPlainTextTitles, generatesVideoPreviews }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        usesPlainTextTitles = try values.decodeIfPresent(Bool.self, forKey: .usesPlainTextTitles) ?? false
+        generatesVideoPreviews = try values.decodeIfPresent(Bool.self, forKey: .generatesVideoPreviews) ?? true
         preference = try values.decodeIfPresent(String.self, forKey: .preference)
             .flatMap(ArtworkPreference.init(rawValue:)) ?? .recommended
         let stored = try values.decodeIfPresent([String: String].self, forKey: .overrides) ?? [:]
@@ -226,7 +248,6 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
             return (area, preference)
         })
         if try values.decodeIfPresent(Int.self, forKey: .scopeVersion) == nil {
-            // Split existing choices once; future edits to the new scopes are independent.
             for area in [ArtworkArea.homeRows, .recommendedHero, .recommended] {
                 if overrides[area] == nil { overrides[area] = overrides[.home] }
             }
@@ -239,6 +260,8 @@ public struct ArtworkSettings: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(preference.rawValue, forKey: .preference)
+        try values.encode(usesPlainTextTitles, forKey: .usesPlainTextTitles)
+        try values.encode(generatesVideoPreviews, forKey: .generatesVideoPreviews)
         try values.encode(1, forKey: .scopeVersion)
         try values.encode(
             Dictionary(uniqueKeysWithValues: overrides.map { ($0.key.rawValue, $0.value.rawValue) }),

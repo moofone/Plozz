@@ -1,31 +1,8 @@
 import CoreModels
 import SwiftUI
 
-/// Pure construction of the audio / subtitle / secondary-subtitle picker menus
-/// shown in `PlayerControls`, plus the small selection/eligibility decisions
-/// that feed them.
-///
-/// This is deliberately a value-only, side-effect-free collaborator: given the
-/// engine's demuxed tracks, the provider's probe, the current selection, and the
-/// viewer's preferred languages, it returns the `PlayerTrackOption` arrays and
-/// the derived facts (which audio id is selected, which tracks are eligible as a
-/// second subtitle line, whether the primary is an un-positionable bitmap). The
-/// `PlayerViewModel` keeps ownership of the mutable state and all engine/overlay
-/// side effects; it simply asks this builder what the menus should contain. That
-/// split makes the fiddly labelling/sort/pinning rules directly unit-testable
-/// without standing up an engine.
 enum TrackMenuBuilder {
 
-    /// The "selected audio" indicator must reflect the track the engine is
-    /// *actually* decoding, not a re-derived default-flag guess (those can
-    /// disagree: e.g. a dual-audio anime whose container defaults to Japanese
-    /// while the engine starts English per the viewer's preference). Priority:
-    /// an in-flight pick (optimistic) → the engine's resolved active track
-    /// (ground truth) → the default-flag heuristic only before either is known.
-    ///
-    /// Returns the id to mark selected and whether the caller should clear its
-    /// `pendingAudioTrackID` (an optimistic pick is only cleared once the engine
-    /// confirms it, or when we fall through to the engine's own active track).
     static func resolveSelectedAudioTrackID(
         current: Int?,
         pending: Int?,
@@ -44,16 +21,67 @@ enum TrackMenuBuilder {
         return (current, false)
     }
 
-    /// Audio picker rows, preferred-language-first.
     static func audioBadges(for track: MediaTrack) -> [MediaBadge] {
-        var profile = MediaSourceMetadata.audioProfile(track.profile, displayTitles: [track.displayTitle, track.sourceTitle]) ?? ""
-        if track.isAtmos { profile += " Atmos" } // l10n:content - format token
-        if track.isDTSX { profile += " DTS:X" } // l10n:content - format token
-        var badges = MediaSourceMetadata.audioBadges(codec: track.codec, profile: profile, channels: track.channels)
-        // Hero badges omit stereo and mono. The volume overlay needs the actual layout.
-        let layout = track.channels == 2 ? "2.0" : track.channels == 1 ? "1.0" : nil
-        if badges.isEmpty, let codec = PlaybackDiagnostics.friendlyCodecName(track.codec), !codec.isEmpty {
-            badges.append(MediaBadge(codec, style: .audio, detail: layout))
+        let profile = MediaSourceMetadata.audioProfile(track.profile, displayTitles: [track.displayTitle, track.sourceTitle])
+        return audioBadges(
+            codec: track.codec,
+            profile: profile,
+            channels: track.channels,
+            isAtmos: track.isAtmos,
+            isDTSX: track.isDTSX
+        )
+    }
+
+    static func audioBadges(for facts: EngineProbedSourceFacts?) -> [MediaBadge] {
+        guard let facts else { return [] }
+        if let active = facts.activeAudioTrack {
+            let badges = audioBadges(
+                codec: active.codec ?? facts.audioCodec,
+                profile: active.profile,
+                channels: active.channels ?? facts.audioChannels,
+                channelLayout: active.channelLayout,
+                isAtmos: facts.audioIsAtmos
+            )
+            if !badges.isEmpty { return badges }
+        }
+        return audioBadges(
+            codec: facts.audioCodec,
+            profile: nil,
+            channels: facts.audioChannels,
+            isAtmos: facts.audioIsAtmos
+        )
+    }
+
+    static func audioBadges(
+        codec rawCodec: String?,
+        profile rawProfile: String?,
+        channels: Int?,
+        channelLayout: String? = nil,
+        isAtmos: Bool = false,
+        isDTSX: Bool = false
+    ) -> [MediaBadge] {
+        var profile = rawProfile ?? ""
+        if isAtmos { profile += " Atmos" } // l10n:content - format token
+        if isDTSX { profile += " DTS:X" } // l10n:content - format token
+        var badges = MediaSourceMetadata.audioBadges(
+            codec: rawCodec, profile: profile, channels: channels, channelLayout: channelLayout
+        )
+        let layout: String? = switch channels {
+        case 2: "2.0"
+        case 1: "1.0"
+        default:
+            switch channelLayout?.lowercased() {
+            case "stereo", "2.0": "2.0"
+            case "mono", "1.0": "1.0"
+            default: nil
+            }
+        }
+        let friendlyCodec = PlaybackDiagnostics.friendlyCodecName(rawCodec)
+        if badges.isEmpty, let friendlyCodec, !friendlyCodec.isEmpty {
+            badges.append(MediaBadge(friendlyCodec, style: .audio, detail: layout))
+        } else if badges.count == 1, badges[0].style == .audio, badges[0].detail == nil,
+                  let friendlyCodec, !friendlyCodec.isEmpty {
+            badges[0] = MediaBadge(friendlyCodec, style: .audio, detail: badges[0].label)
         } else if let layout {
             if badges.isEmpty { return [MediaBadge(layout, style: .audio)] }
             badges[0].detail = layout
@@ -84,9 +112,6 @@ enum TrackMenuBuilder {
         return disambiguatedOptions(options, locale: locale)
     }
 
-    /// Primary subtitle picker rows: "Off" pinned first, real tracks
-    /// preferred-language-first. An empty track list yields an empty menu (no
-    /// bare "Off" row).
     static func subtitleOptions(
         tracks: [MediaTrack],
         selectedID: Int?,
@@ -109,9 +134,6 @@ enum TrackMenuBuilder {
         return disambiguatedOptions(options, locale: locale)
     }
 
-    /// Second-line (dual) subtitle picker rows: "Off" pinned first, eligible
-    /// tracks preferred-language-first. No `isExternal` flag — the secondary line
-    /// always renders through Plozz's overlay.
     static func secondaryOptions(
         eligible: [MediaTrack],
         providerTracks: [MediaTrack] = [],
@@ -137,14 +159,8 @@ enum TrackMenuBuilder {
         return disambiguatedOptions(options, locale: locale)
     }
 
-    /// The tracks a second subtitle line can show.
-    ///
-    /// Sourced from the PROVIDER's subtitle probe for the sidecar (native) path
-    /// and from the ENGINE's own tracks when the engine decodes a second stream
-    /// itself (`.dualSubtitleDecode`, e.g. Plozzigen). Bitmap (PGS/DVD/DVB/VOBSUB)
-    /// tracks are **never** eligible as a second line (a bitmap cue is drawn at
-    /// its own authored position we can't move), and when the **primary** itself
-    /// is a bitmap subtitle, dual mode is disabled entirely (no eligible seconds).
+    /// Bitmap subtitles have fixed authored positions, so neither lane can use them in dual
+    /// mode.
     static func eligibleSecondaryTracks(
         selectedPrimaryID: Int?,
         engineTracks: [MediaTrack],
@@ -154,23 +170,14 @@ enum TrackMenuBuilder {
         if bitmapPrimary(selectedPrimaryID: selectedPrimaryID, engineTracks: engineTracks, providerTracks: providerTracks) != nil {
             return []
         }
-        // Engine-dual: source from the engine's own tracks (embedded tracks with
-        // no fetchable sidecar are selectable — the engine demuxes them).
         if engineSupportsDualDecode {
             return engineTracks.filter { $0.id != selectedPrimaryID && !$0.isBitmapSubtitle }
         }
-        // Sidecar (native): only text tracks with a fetchable URL, excluding the
-        // primary. (`isBitmapSubtitle` is redundant with the URL requirement here
-        // but kept for symmetry / defence in depth.)
         return providerTracks.filter {
             !$0.isBitmapSubtitle && $0.deliverySource != nil && $0.id != selectedPrimaryID
         }
     }
 
-    /// A short format hint ("PGS", "VOBSUB", "Image", …) when the current primary
-    /// subtitle is a bitmap track — used to explain why the dual picker is empty
-    /// ("Unavailable with PGS subtitles") rather than "None available". `nil` when
-    /// the primary is off or a text track.
     static func imagePrimaryFormat(
         selectedPrimaryID: Int?,
         engineTracks: [MediaTrack],
@@ -188,7 +195,6 @@ enum TrackMenuBuilder {
 
     private static func disambiguatedOptions(_ options: [PlayerTrackOption], locale: Locale) -> [PlayerTrackOption] {
         let counts = Dictionary(grouping: options, by: \.nativeTitle).mapValues(\.count)
-        // Reserve authored labels too: a numbered fallback must not copy another track's title.
         var occupied = Set(options.map(\.nativeTitle))
         return options.map { option in
             guard option.id != PlayerTrackOption.offID, counts[option.nativeTitle, default: 0] > 1 else {
@@ -240,7 +246,6 @@ enum TrackMenuBuilder {
                     includesTextFormats: true
                 )
             }
-            // Use known format differences before resorting to arbitrary track numbers.
             guard Set(formats).count > 1 else { continue }
             for (index, format) in zip(indices, formats) {
                 guard let format, !labels[index].qualifiers.contains(.format(format)) else { continue }
@@ -267,13 +272,6 @@ enum TrackMenuBuilder {
         )
     }
 
-    /// Composes a structured ``TrackLabel`` (base + qualifiers) into the final
-    /// menu-row `Text`: base, then `" ("`, the qualifiers joined with `", "`,
-    /// then `")"`. The separators are punctuation, not copy, so they're kept
-    /// verbatim; each qualifier is resolved to either a real localized `Text`
-    /// (Plozz's own words) or `Text(verbatim:)` (content — a codec/format
-    /// token). `base`/qualifiers are never joined into a plain `String` first,
-    /// which is exactly what would hide the copy from the catalog.
     private static func presentation(for label: TrackLabel, locale: Locale) -> LabelPresentation {
         let base: LabelPresentation
         switch label.base {

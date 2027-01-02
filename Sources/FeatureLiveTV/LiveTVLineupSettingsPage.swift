@@ -1,9 +1,9 @@
 #if os(tvOS)
+import CoreModels
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// "Canada, United States, France +2 more · 13,204 channels": the countries that are on, as many as fit on one line.
 struct LiveTVLineupSummary: View {
     let lineup: LiveTVLineupState
     @Environment(\.locale) private var locale
@@ -19,29 +19,30 @@ struct LiveTVLineupSummary: View {
         }
     }
 
-    /// Every country first, then one fewer each time with "+N more", down to the channel count alone.
     static func candidates(countries: [String], channels: String, locale: Locale = .current) -> [String] {
         countries.indices.map { omitted in
             let names = countries.dropLast(omitted).formatted(.list(type: .and, width: .narrow).locale(locale))
-            let more = omitted > 0 ? " " + LiveTVDisplayText.resolve("+\(omitted) more", locale: locale) : ""
-            return "\(names)\(more) · \(channels)"
+            if omitted > 0 {
+                return LiveTVDisplayText.resolve("\(names) +\(omitted) more · \(channels)", locale: locale)
+            }
+            return "\(names) · \(channels)"
         } + [channels]
     }
 }
 
-#if os(tvOS)
-/// Settings > Live TV > Set Up My Channels: the guide's My Channels sheet (countries, regions, groups without a country and Always
-/// Keep) as a settings page. It edits the same saved lineup; Apply saves it, and an open guide reloads its channels from it
-/// (`LiveTVLineupStore.didSave`). Nothing changes until Apply; leaving the page discards the draft.
 public struct LiveTVLineupSettingsLink: View {
     private let namespace: String?
+    private let adultAccess: @MainActor () -> LiveTVAdultAccess?
     @State private var lineup: LiveTVLineupState
     @State private var isPresented = false
     @Environment(\.liveTVHiddenChannelsRow) private var hiddenChannelsRow
 
-    public init(namespace: String?) {
+    public init(namespace: String?, adultAccess: @escaping @MainActor () -> LiveTVAdultAccess?) {
         self.namespace = namespace
-        _lineup = State(initialValue: LiveTVLineupState(store: LiveTVLineupStore(namespace: namespace)))
+        self.adultAccess = adultAccess
+        let lineup = LiveTVLineupState(store: LiveTVLineupStore(namespace: namespace))
+        lineup.adultAccess = adultAccess
+        _lineup = State(initialValue: lineup)
     }
 
     public var body: some View {
@@ -55,10 +56,11 @@ public struct LiveTVLineupSettingsLink: View {
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
             .accessibilityIdentifier("live-tv-settings-set-up-my-channels")
+            .settingsSearchAnchor("live-tv-my-channels")
         }
         .sectionDescription(Text("Your pre-filtered channel list."))
         .settingsPageDestination(isPresented: $isPresented) {
-            LiveTVLineupSettingsPage(namespace: namespace, hiddenChannelsRow: hiddenChannelsRow)
+            LiveTVLineupSettingsPage(namespace: namespace, adultAccess: adultAccess, hiddenChannelsRow: hiddenChannelsRow)
         }
         .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { _ in
             _ = lineup.reloadSaved()
@@ -66,20 +68,91 @@ public struct LiveTVLineupSettingsLink: View {
     }
 }
 
+public struct LiveTVVODFilterSettingsLink: View {
+    private let sources: [LiveTVServerChoice]
+    private let canManage: @MainActor () -> Bool
+    @Environment(LiveTVVODFilterModel.self) private var vodFilter: LiveTVVODFilterModel?
+
+    public init(
+        sources: [LiveTVServerChoice],
+        canManage: @escaping @MainActor () -> Bool
+    ) {
+        self.sources = sources
+        self.canManage = canManage
+    }
+
+    public var body: some View {
+        if let vodFilter {
+            let supported = sources.filter { vodFilter.isSupported(accountID: $0.id) }
+            if !supported.isEmpty {
+                SettingsSectionGroup("Movies & TV Shows") {
+                    ForEach(supported) { source in
+                        LiveTVVODFilterSettingsRow(
+                            vodFilter: vodFilter,
+                            source: source,
+                            showsSourceName: supported.count > 1,
+                            canManage: canManage
+                        )
+                    }
+                }
+                .sectionDescription(Text("Your pre-filtered movies and TV shows."))
+            }
+        }
+    }
+}
+
+private struct LiveTVVODFilterSettingsRow: View {
+    let vodFilter: LiveTVVODFilterModel
+    let source: LiveTVServerChoice
+    let showsSourceName: Bool
+    let canManage: @MainActor () -> Bool
+    @State private var isPresented = false
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        Button { isPresented = true } label: {
+            SettingsRowLabel(
+                icon: "slider.horizontal.3",
+                title: showsSourceName ? Text(verbatim: source.name) : Text("Set Up Movies & TV Shows"),
+                secondary: {
+                    Text(verbatim: vodFilter.summary(for: source.id, locale: locale))
+                },
+                trailing: {
+                    LiveTVSourceChevron()
+                }
+            )
+        }
+        .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+        .accessibilityIdentifier("live-tv-settings-set-up-vod-filter-\(source.id)")
+        .settingsPageDestination(isPresented: $isPresented) {
+            if canManage() {
+                LiveTVVODFilterPage(
+                    model: vodFilter,
+                    accountID: source.id,
+                    sourceName: source.name,
+                    canManage: canManage
+                )
+            } else {
+                ContentUnavailableView("Source unavailable", systemImage: "lock")
+            }
+        }
+    }
+}
+
 struct LiveTVLineupSettingsPage: View {
     @State private var lineup: LiveTVLineupState
-    /// From Settings: its Hidden Channels row (see `liveTVHiddenChannelsRow`).
     private let hiddenChannelsRow: AnyView?
 
-    init(namespace: String?, hiddenChannelsRow: AnyView? = nil) {
-        _lineup = State(initialValue: LiveTVLineupState(store: LiveTVLineupStore(namespace: namespace)))
+    init(namespace: String?, adultAccess: @escaping @MainActor () -> LiveTVAdultAccess?, hiddenChannelsRow: AnyView? = nil) {
+        let lineup = LiveTVLineupState(store: LiveTVLineupStore(namespace: namespace))
+        lineup.adultAccess = adultAccess
+        _lineup = State(initialValue: lineup)
         self.hiddenChannelsRow = hiddenChannelsRow
     }
 
     @SettingsPageDismiss private var dismiss
 
     var body: some View {
-        // The guide's sheet, over the whole page: each section's name in a column at the left, its chips beside it.
         GeometryReader { proxy in
             let margin = LiveTVGlassTagSheetMetrics.margin
             LiveTVGlassLineupSheet(
@@ -99,5 +172,4 @@ struct LiveTVLineupSettingsPage: View {
     }
 }
 
-#endif
 #endif

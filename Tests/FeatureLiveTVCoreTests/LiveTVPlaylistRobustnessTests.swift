@@ -6,13 +6,13 @@ import XCTest
 
 /// Lists that differ from the ones the reader grew up on. Each case once hid, renamed or misfiled a real channel.
 final class LiveTVPlaylistRobustnessTests: XCTestCase {
-    private func row(_ name: String, group: String? = nil, id: String? = nil, guideName: String? = nil, country: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ name: String, group: String? = nil, id: String? = nil, guideName: String? = nil, country: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: "\(group ?? "")/\(name)", number: 1, name: name, category: group ?? "Other", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: id, guideName: guideName, country: country, groups: group.map { [$0] })
     }
 
-    private func read(_ rows: [LiveTVPrototypeChannel]) -> [String] {
+    private func read(_ rows: [LiveTVChannel]) -> [String] {
         var classifier = LiveTVLineupClassifier()
         return LiveTVCountryConvention.normalizing(rows).map { row in
             switch classifier.placement(of: row) {
@@ -51,6 +51,7 @@ final class LiveTVPlaylistRobustnessTests: XCTestCase {
             ("Royaume-Uni", "GB"), ("Estados Unidos", "US"), ("مصر", "EG"), ("السعودية", "SA"), ("日本", "JP")
         ]
         for (group, code) in groups { XCTAssertEqual(read([row("Channel One", group: group)]), [code], group) }
+        XCTAssertEqual(read([row("Channel One", group: "US-Sports")]), ["US"], "a hyphen still separates a code from its label")
         XCTAssertEqual(read([row("Channel One", group: "de| Nachrichten")]), ["DE"])
         XCTAssertEqual(read([row("Channel One", group: "Sport", country: "Deutschland")]), ["DE"])
     }
@@ -104,7 +105,7 @@ final class LiveTVPlaylistRobustnessTests: XCTestCase {
     // MARK: What is a channel
 
     func testOrdinaryChannelsInEventGroups() {
-        for name in ["US: GRIDIRON NETWORK HD", "US: GRIDIRON REDZONE", "HOOPS: ATLANTA HERONS SD", "US: 24/7 CARTOON BOX", "SE: NORDSPORT ᴴᴰ ⁵⁰ᶠᵖˢ"] {
+        for name in ["US: GRIDIRON NETWORK HD", "US: GRIDIRON REDZONE", "HOOPS: ATLANTA HERONS SD", "US: 24/7 CARTOON ATTIC", "SE: NORDSPORT ᴴᴰ ⁵⁰ᶠᵖˢ"] {
             XCTAssertFalse(isHidden(name, group: "US| GRIDIRON PPV"), name)
             XCTAssertFalse(LiveTVEventSlotClassifier.isEventSlot(name: name, groups: ["US| GRIDIRON PPV"]), name)
         }
@@ -162,7 +163,7 @@ final class LiveTVPlaylistRobustnessTests: XCTestCase {
         for format in [stamp, clock] { format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = zone }
         stamp.dateFormat = "yyyy-MM-dd HH:mm:ss"; clock.dateFormat = "h:mm a"
         let rows = (0..<6).map { row("Herons \($0) vs Bears \(clock.string(from: start)) ET (\(stamp.string(from: start)))", group: "Events") }
-        XCTAssertEqual(LiveTVLineupFilter.apply(.standard, to: rows).kept.count, 6)
+        XCTAssertEqual(LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept.count, 6)
     }
 
     // MARK: Files

@@ -5,35 +5,8 @@ import CoreNetworking
 import TraktService
 
 // MARK: - CloudConfigSyncService
-//
-// The CloudKit "Stage 1" auto-sync layer, rebuilt on the pure `SyncLedger` (CoreModels)
-// after two independent reviews condemned the V2 mirror. The ledger is the merge /
-// conflict brain; this actor is the thin, CORRECT CloudKit glue around it:
-//   • Local edits: capture a flat [recordName: canonicalBytes] map, `reconcileLocal`
-//     into upload/delete plans, enqueue them, let CKSyncEngine send (automatic).
-//   • Remote changes: decode fetched CKRecords → `applyFetched` → apply the EXACT
-//     local changes to the app's stores (never re-derives/clobbers).
-//   • Conflicts: CloudKit change tags detect them on send (`serverRecordChanged`);
-//     the ledger resolves by mutation-boundary last-writer-wins.
-//   • Deletions are durable (pendingDelete tombstones) and authoritative.
-//   • Redownload is a full-resync lifecycle that can't resurrect peer deletions.
-//   • Engine events are GENERATION-FENCED: a stale engine (after a rebuild) can never
-//     mutate state.
-//
-// Automatic by design: `automaticallySync = true` + CKSyncEngine's own push
-// subscription do the syncing; the manual affordances are just nudges. NO secrets.
-//
-// MULTIPLEXING: Apple permits exactly ONE active `CKSyncEngine` per private
-// database. This actor owns that single engine and fans it out across multiple
-// independent CHANNELS (a schema + its own `SyncLedger`), one per synced zone —
-// currently Config V3 (the `Configuration` passed to `init`, kept as the primary
-// channel for state-file/API compatibility) and, optionally, additional channels
-// such as `PlozzMediaStateV1` (see `ChannelConfiguration`). Every CloudKit entry
-// point (zone creation, queued changes, batch building, fetched records/deletions,
-// send outcomes, zone deletions, inventory checks, full resync, delete-all/reset,
-// account changes) routes each record/event to the channel whose schema matches
-// its zone, so the channels' ledgers, state files, and app callbacks stay fully
-// disjoint even though they share one engine, one container, and one delegate.
+// Keep one active CKSyncEngine per private database, not one per zone, even though each zone has
+// its own ledger.
 public actor CloudConfigSyncService {
 
     struct InitialSetupFetchProgress {
@@ -52,36 +25,18 @@ public actor CloudConfigSyncService {
 
     // MARK: Dependencies
 
-    /// The PRIMARY channel's configuration. Kept API-compatible with the
-    /// single-channel service: `schema` defaults to Config V3, and `stateFileURL`
-    /// still encodes `{ledger, engineState}` exactly as before (engine state has
-    /// nowhere else to live, and only one engine exists). Additional, fully
-    /// independent channels are supplied via `init(_:channels:)`.
     public struct Configuration: Sendable {
         public var containerIdentifier: String
         public var installation: AppInstallation
         public var schema: CloudSyncSchemaDescriptor
         public var isEnabled: @Sendable () -> Bool
-        /// Capture the current canonical, NON-SECRET flat record map from the app's
-        /// stores (recordName -> canonical value bytes). `fallback` is the ledger's
-        /// last-known bytes per record: the app MUST return `fallback[name]` for any
-        /// record it can't currently express locally (e.g. a setting whose profile
-        /// hasn't been created yet, or a server it isn't signed into), so an
-        /// out-of-order/partial capture never omits a record and triggers a spurious
-        /// deletion of a peer's data.
+        /// Omitting a record signals deletion. Return its fallback bytes when the local
+        /// profile or server is not ready to represent it.
         public var captureRecords: @Sendable (_ fallback: [SyncRecordID: Data]) async -> [SyncRecordID: Data]
-        /// Apply the EXACT local changes the ledger dictates (nil value = delete).
         public var applyRecords: @Sendable (SyncLocalChanges) async -> Void
-        /// Drop local state that was DERIVED from the previous iCloud account (e.g.
-        /// synced-but-not-signed-in server descriptors) when the Apple ID changes, so
-        /// the previous household's config is never re-published into the new account.
         public var onAccountSwitch: @Sendable () async -> Void
-        /// Whether the app's stores are loaded enough to trust that an absent record is
-        /// a genuine deletion (guards a hydrating capture from wiping every peer).
         public var isHydrated: @Sendable () -> Bool
-        /// Where the ledger + engine state are persisted (per install/user container).
         public var stateFileURL: URL
-        /// Optional MainActor sink for status updates.
         public var status: CloudSyncStatus?
 
         public init(
@@ -109,14 +64,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// An ADDITIONAL, fully independent sync channel multiplexed onto the same
-    /// engine/container as the primary `Configuration` — its own schema (own
-    /// zone + record type), its own ledger persisted at its own `stateFileURL`
-    /// (bare `SyncLedger` JSON; no engine state — there is only one engine, and its
-    /// state already lives under the primary channel's file), and its own
-    /// capture/apply/onAccountSwitch/isHydrated closures. There is no per-channel
-    /// `isEnabled`: enablement is a single device-wide flag owned by the primary
-    /// `Configuration`, shared by every channel this service multiplexes.
     public struct ChannelConfiguration: Sendable {
         public struct SelectiveSync: Sendable {
             public var selection: @Sendable () -> DeviceSyncCategory.Participation
@@ -177,11 +124,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// One multiplexed sync channel: a schema, its own ledger, its own state file,
-    /// and its own app-facing closures. A plain (non-Sendable) reference type held
-    /// ONLY inside this actor's isolated storage — actor isolation is exactly what
-    /// makes that safe, the same way the actor's own `var ledger` used to be safe
-    /// pre-multiplexing.
     private final class Channel {
         var selectiveSync: ChannelConfiguration.SelectiveSync?
         var joiningRevision: String?
@@ -273,16 +215,9 @@ public actor CloudConfigSyncService {
     private let config: Configuration
     public nonisolated let schema: CloudSyncSchemaDescriptor
     public nonisolated let stateFileURL: URL
-    /// Every multiplexed channel's schema (primary first, then additional channels
-    /// in the order passed to `init`), exposed for tests/diagnostics that want to
-    /// assert the disjoint schema set without constructing CloudKit.
     public nonisolated let channelSchemas: [CloudSyncSchemaDescriptor]
-    /// Parallel to `channelSchemas`: each channel's own ledger state file path.
     public nonisolated let channelStateFileURLs: [URL]
 
-    /// All multiplexed channels, primary first. Built once in `init`; the channel
-    /// LIST never changes (only each channel's mutable `ledger`), so this is a
-    /// `let`.
     private let channels: [Channel]
 
     private nonisolated static func isDirectTrackerRecord(
@@ -298,30 +233,10 @@ public actor CloudConfigSyncService {
         schema.isRetiredProfileSetting(name) || isDirectTrackerRecord(name, schema: schema)
     }
 
-    /// Built lazily so merely CONSTRUCTING the service can't touch CloudKit.
-    /// `CKContainer(identifier:)` traps (SIGTRAP) in any process whose entitlements
-    /// don't carry that container — which is every unit-test host. It used to be
-    /// built in `init`, so a test that reached `AppState.bootstrap()` killed the
-    /// whole xctest process, and the remaining tests in the bundle silently never
-    /// ran (the suite still reported "Executed 0 tests, with 0 failures").
     private lazy var container: CKContainer = CKContainer(identifier: config.containerIdentifier)
 
-    /// Whether THIS build is actually entitled to the configured CloudKit container.
-    ///
-    /// `CKContainer(identifier:)` does not fail politely when the entitlement is
-    /// missing — it traps with SIGTRAP, taking the app down before any `do/catch`
-    /// or `accountStatus()` check can run. Making `container` lazy (above) keeps
-    /// mere construction safe, but anything that *touches* it still dies, so this
-    /// has to be checked before first use rather than recovered from.
-    ///
-    /// The case that motivated it: per-branch dev builds (`deploy-*.sh --branded`)
-    /// sign against stripped entitlements, because a fresh per-branch App ID cannot
-    /// auto-provision iCloud. Those builds crashed on launch the moment
-    /// `startCloudSyncIfEnabled` reached `activate()`. They should just run without
-    /// cloud sync.
-    ///
-    /// Distribution keeps the existing missing-profile behavior. First-run device
-    /// builds require positive proof rather than silently becoming an offline test.
+    /// CKContainer(identifier:) traps rather than throws without the container entitlement.
+    /// Check it before any access to the lazy container.
     private lazy var hasCloudKitEntitlement: Bool = {
         #if os(macOS)
         return CloudTraktRefreshTransport.isAvailable(containerIdentifier: config.containerIdentifier)
@@ -339,8 +254,6 @@ public actor CloudConfigSyncService {
     private var activeCaptures = 0
     private var explicitFetches = 0
     private var explicitSends = 0
-    /// Bumped every time the engine is rebuilt; events from an older engine are
-    /// ignored (generation fencing).
     private var engineGeneration = 0 {
         didSet { for channel in channels { channel.joinBaseline?.invalidate() } }
     }
@@ -353,22 +266,11 @@ public actor CloudConfigSyncService {
     private var verifiedAccountIdentity: String?
     private var pendingAccountIdentity: String?
     private var isReconcilingInventory = false
-    /// Set after an iCloud account SWITCH: blocks publishing until we've successfully
-    /// fetched the new account's real state, so this device never uploads the previous
-    /// household's config into a different Apple ID before learning what's there.
-    /// SHARED across every channel: there is one engine, one fetch, one account.
     private var suspendPublishUntilFetch = false
-    /// True once this process has CONFIRMED the current account's server state (a
-    /// successful fetch or real fetched data). Until then a device with no local
-    /// baseline must not publish — stamping fresh edits over unknown server data would
-    /// clobber peers. Gates EVERY normal publish path (S1), not just activate. SHARED
-    /// across every channel (see `suspendPublishUntilFetch`).
     private var didConfirmServerState = false
-    /// True for the duration of a full resync. Publishing while `beginFullResync` has
-    /// cleared the baselines would re-mark everything dirty and resurrect peer
-    /// deletions, so all publishing is deferred until the resync ends/aborts (S3).
-    /// SHARED: a token reset rebuilds the ONE engine, so every channel's zone is
-    /// re-fetched from scratch together.
+    private var hasAppliedNavigation = true
+    /// Publishing while a full resync has cleared the baselines marks unchanged records dirty
+    /// and can resurrect peer deletions.
     private var isFullResyncing = false {
         didSet { if isFullResyncing { for channel in channels { channel.joinBaseline?.invalidate() } } }
     }
@@ -378,14 +280,8 @@ public actor CloudConfigSyncService {
     private var initialSetupActivityHandler: (@Sendable (InitialSetupRestorationActivity) async -> Void)?
     private var initialSetupActivityID: UUID?
     private var isErasing = false
-    /// False after `deactivate()`; true again after the next `activate()`. Fences
-    /// every public entry point AND every delegate callback, so a disabled service
-    /// can neither publish nor process CloudKit events even if a stale `engine`
-    /// reference is still briefly alive.
     private var isActive = true
 
-    // Persisted across launches. Only the PRIMARY channel's engine state is kept
-    // here — additional channels persist only their own ledger (see `Channel`).
     private var engineStateRevision: UInt64 = 0
     private var engineState: CKSyncEngine.State.Serialization? {
         didSet { engineStateRevision &+= 1 }
@@ -509,8 +405,6 @@ public actor CloudConfigSyncService {
         Task { @MainActor in status.lastDiagnostic = detail }
     }
 
-    /// Synced count is the TOTAL across every multiplexed channel, so it still
-    /// reads as "how many records this device mirrors from iCloud" overall.
     private func reportRecordCount() {
         guard let status = config.status else { return }
         guard restorePersistedStateIfNeeded() else { return }
@@ -518,8 +412,6 @@ public actor CloudConfigSyncService {
         Task { @MainActor in status.syncedRecordCount = total }
     }
 
-    /// On demand only: opening diagnostics must not parse credentials, fetch CloudKit
-    /// or add a full-ledger scan to the normal status-update path.
     public func dataInventory() throws -> SyncDataInventory {
         guard restorePersistedStateIfNeeded() else { throw CocoaError(.fileReadCorruptFile) }
         var inventory = SyncDataInventory()
@@ -539,8 +431,8 @@ public actor CloudConfigSyncService {
                     channel.schema.zoneName.hasPrefix(CloudSyncSchemaDescriptor.liveTVSourcesV1.zoneName)
                         ? .liveTVSources : .trackerSignIns
                 case CloudSyncSchemaDescriptor.mediaStateV1.recordType:
-                    if channel.schema.zoneName.hasPrefix(CloudSyncSchemaDescriptor.liveTVLogosV1.zoneName) {
-                        .liveTVPreferences
+                    if channel.schema.zoneName.hasPrefix(CloudSyncSchemaDescriptor.droppedShowsV1.zoneName) {
+                        DroppedShowRecordKey.parse(name) != nil ? .droppedShows : .other
                     } else if channel.schema.zoneName.hasPrefix(CloudSyncSchemaDescriptor.liveTVStateV1.zoneName) {
                         switch LiveTVPortableRecordKey.parse(name)?.kind {
                         case .library, .snapshot: .libraryChannelSchedules
@@ -562,9 +454,6 @@ public actor CloudConfigSyncService {
 
     private static func ckCodeName(_ error: CKError) -> String { "\(error.code) (\(error.code.rawValue))" }
 
-    /// A fetch of the CURRENT account succeeded (or real data arrived): the server
-    /// state is now known, so it's safe to lift a post-switch suspension and to let a
-    /// baseline-less device publish. Single choke point for both publish gates.
     private func markServerStateConfirmed() async {
         guard verifiedAccountIdentity != nil, !isFullResyncing, !isPreparingInitialSetup else { return }
         suspendPublishUntilFetch = false
@@ -585,8 +474,6 @@ public actor CloudConfigSyncService {
         engine?.state.add(pendingRecordZoneChanges: pendingLedgerChanges())
     }
 
-    /// An incremental fetch can legitimately skip an unchanged zone. On first join or rejoin,
-    /// verify its complete inventory from a separate cursor; reuse payloads with matching tags.
     private func joinSchedules(_ channel: Channel, policy: ChannelConfiguration.SelectiveSync, engine: CKSyncEngine) async {
         let selection = policy.selection()
         guard selection.enabled, channel.joiningRevision != selection.revision else { return }
@@ -642,8 +529,6 @@ public actor CloudConfigSyncService {
                 if !page.moreComing { break }
             } while true
             let changed = versions.keys.filter { name in
-                // Definitions are small and mutable. Reuse only version-matched immutable parts;
-                // legacy ledgers could retain a local winner alongside a newer server tag.
                 LiveTVPortableRecordKey.parse(name)?.kind != .snapshot
                     || cached[name]?.syncedEditedAt != versions[name]?.editedAt
                     || CloudSyncSystemFields.record(from: cached[name]?.systemFields)?.recordChangeTag != versions[name]?.tag
@@ -686,12 +571,6 @@ public actor CloudConfigSyncService {
 
     // MARK: Lifecycle
 
-    /// Bring the engine up (if enabled + an account is available), ensure every
-    /// channel's zone, FETCH the server's real state FIRST (so a fresh/behind
-    /// device learns the truth before it can publish stale local data over a
-    /// peer), then publish genuine local diffs for every channel. Safe to call
-    /// repeatedly. Re-arms the service if a prior `deactivate()` had fenced it.
-    /// Returns whether this activation fetched the current account's cloud state.
     @discardableResult
     public func activate(
         initialSetupOnly: Bool = false,
@@ -717,8 +596,6 @@ public actor CloudConfigSyncService {
         }
         await reportInitialSetupActivity(.checkingICloud)
         guard !isErasing, isActive, config.isEnabled() else { return false }
-        // Reported as `disabled` rather than `signedOut`: the user has not signed
-        // out of anything, this build simply cannot do cloud sync at all.
         guard hasCloudKitEntitlement else {
             if config.installation.firstRunCaseID != nil {
                 setDiagnostic("First-run test blocked: the test CloudKit container is not provisioned.")
@@ -741,7 +618,6 @@ public actor CloudConfigSyncService {
         if !initialSetupOnly {
             for channel in channels { await cleanupLegacyZonesIfNeeded(for: channel) }
         }
-        // Fetch before publish — the anti-clobber ordering.
         do {
             let options = initialSetupOnly
                 ? CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(initialSetupZoneIDs))
@@ -770,8 +646,6 @@ public actor CloudConfigSyncService {
             return fetched && isActive && config.isEnabled() && engine === self.engine
                 && accountGeneration == activationAccountGeneration
         }
-        // publishLocalChanges enforces the suspend / baseline / resync gates itself, so
-        // a fresh device whose fetch failed simply no-ops instead of clobbering.
         await publishLocalChanges()
         reportRecordCount()
         await reconcileServerInventoryIfDue()
@@ -779,10 +653,6 @@ public actor CloudConfigSyncService {
             && accountGeneration == activationAccountGeneration
     }
 
-    /// Fences and drops the engine, and blocks every publish/delegate path, so a
-    /// disabled service can neither send nor receive. Non-destructive: every
-    /// channel's ledger + state file are left exactly as they are, so a later
-    /// `activate()` picks back up without re-seeding or re-fetching from scratch.
     public func deactivate() {
         guard isActive || engine != nil else { return }
         isActive = false
@@ -822,49 +692,44 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// One-time: delete only the legacy CloudKit zones named by this channel's
-    /// descriptor. Their stale records otherwise add fetch noise and inflate item
-    /// counts. Idempotent and guarded by a persisted flag so it runs at most once
-    /// per install; a failure just retries next launch. A channel with no legacy
-    /// zones does no cleanup.
     private func cleanupLegacyZonesIfNeeded(for channel: Channel) async {
-        guard !channel.schema.legacyZoneNames.isEmpty else { return }
+        let zones = channel.schema.legacyZoneIDs
+        guard !zones.isEmpty, !channelSchemas.contains(where: { zones.contains($0.zoneID) }) else { return }
         let key = channel.schema.userDefaultsKey(
-            prefix: "com.plozz.cloudSync.didCleanupLegacyZones",
+            prefix: "com.plozz.cloudSync.didCleanupLegacyZones.v2",
             containerIdentifier: config.containerIdentifier
         )
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         do {
-            _ = try await container.privateCloudDatabase.modifyRecordZones(
-                saving: [], deleting: channel.schema.legacyZoneIDs)
-            UserDefaults.standard.set(true, forKey: key)
-            PlozzLog.sync.info("CloudSync: deleted legacy zones \(channel.schema.legacyZoneNames.joined(separator: ", "))")
-        } catch {
-            // A zone that doesn't exist yields a partial error — treat "nothing to
-            // delete" as success so we don't retry forever.
-            if let ck = error as? CKError, ck.code == .partialFailure || ck.code == .zoneNotFound {
-                UserDefaults.standard.set(true, forKey: key)
-                PlozzLog.sync.info("CloudSync: legacy zones already absent — cleanup marked done")
-            } else {
-                PlozzLog.sync.error("CloudSync: legacy zone cleanup failed (will retry): \(Self.describe(error))")
+            let database = container.privateCloudDatabase
+            try await Self.deleteLegacyZones(zones) { ids in
+                try await database.modifyRecordZones(saving: [], deleting: ids).deleteResults
             }
-        }
-    }
-
-    private func logAccountIdentity() async {        do {
-            let status = try await container.accountStatus()
-            let userID = try await container.userRecordID()
-            let short = String(userID.recordName.prefix(10))
-            PlozzLog.sync.info("CloudSync: iCloud status=\(status.rawValue) userID=\(short)…")
-            if let s = config.status { await MainActor.run { s.accountTag = short } }
+            UserDefaults.standard.set(true, forKey: key)
+            PlozzLog.sync.info("CloudSync: cleaned up legacy zones \(channel.schema.legacyZoneNames.joined(separator: ", "))")
         } catch {
-            PlozzLog.sync.error("CloudSync: could not read iCloud identity: \(error.localizedDescription)")
+            PlozzLog.sync.error("CloudSync: legacy zone cleanup failed (will retry): \(Self.describe(error))")
         }
     }
 
-    /// Lightweight foreground pull. Fetch FIRST (learn the server's truth), then
-    /// publish genuine local diffs (for every channel) and send — the anti-clobber
-    /// ordering.
+    static func deleteLegacyZones(
+        _ zones: [CKRecordZone.ID],
+        delete: @Sendable ([CKRecordZone.ID]) async throws -> [CKRecordZone.ID: Result<Void, Error>]
+    ) async throws {
+        var results: [CKRecordZone.ID: Result<Void, Error>] = [:]
+        do {
+            results = try await delete(zones)
+        } catch let error as CKError where error.code == .partialFailure {
+            let failures = error.partialErrorsByItemID
+            for zone in zones { results[zone] = .failure(failures?[zone] ?? error) }
+        }
+        for zone in zones {
+            guard let result = results[zone] else { throw CKError(.internalError) }
+            do { try result.get() }
+            catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone { continue }
+        }
+    }
+
     public func fetchNow() async {
         guard !isPreparingInitialSetup else { return }
         guard config.isEnabled() else {
@@ -883,7 +748,6 @@ public actor CloudConfigSyncService {
         await reconcileServerInventoryIfDue()
     }
 
-    /// Manual "Sync Now": fetch → publish (every channel) → send.
     public func syncNow() async {
         guard !isPreparingInitialSetup else { return }
         guard isActive else { return }
@@ -934,13 +798,8 @@ public actor CloudConfigSyncService {
 
     // MARK: Publish (local → cloud)
 
-    /// Capture local state, reconcile into the ledger, and enqueue the minimal
-    /// save/delete plan — for EVERY multiplexed channel. No-op when disabled or
-    /// unchanged.
-    ///
-    /// `bypassBaselineGate` is set ONLY by reset/reseed, which has just made the
-    /// server state known (it deleted all records), so publishing local as fresh
-    /// creates is deliberate and safe.
+    /// Bypass the baseline check only when reseeding a known-empty server. Fresh local writes
+    /// can otherwise overwrite unseen peer edits.
     @discardableResult
     public func publishLocalChanges(bypassBaselineGate: Bool = false) async -> Bool {
         guard verifiedAccountIdentity != nil, !isPreparingInitialSetup,
@@ -954,10 +813,6 @@ public actor CloudConfigSyncService {
         return completed
     }
 
-    /// Publish ONE channel's local diffs. Every safety rule below is evaluated
-    /// per-channel EXCEPT the three SHARED gates (`suspendPublishUntilFetch`,
-    /// `isFullResyncing`, `didConfirmServerState`) — see their declarations for why
-    /// they're shared rather than per-channel.
     private func publish(_ channel: Channel, engine: CKSyncEngine, bypassBaselineGate: Bool) async -> Bool {
         let generation = engineGeneration
         guard !isErasing, isActive, engine === self.engine else { return false }
@@ -965,28 +820,14 @@ public actor CloudConfigSyncService {
             PlozzLog.sync.info("CloudSync[\(channel.schema.zoneName)]: publish skipped — suspended pending account-switch fetch")
             return false
         }
-        // S3: never publish while a full resync has the baselines cleared — it would
-        // re-mark everything dirty and resurrect peer deletions.
         guard !isFullResyncing else {
             PlozzLog.sync.info("CloudSync[\(channel.schema.zoneName)]: publish skipped — full resync in progress")
             return false
         }
-        // S1: a device that hasn't confirmed the current account's server state AND
-        // has no local baseline for THIS channel must not publish — fresh-stamped
-        // creates would clobber unknown remote data. (activate/fetchNow/syncNow set
-        // didConfirmServerState on a successful fetch; real fetched data sets it too.)
         guard bypassBaselineGate || didConfirmServerState || channel.ledger.hasServerBaseline else {
             PlozzLog.sync.info("CloudSync[\(channel.schema.zoneName)]: publish deferred — server state not yet confirmed on a baseline-less device")
             return false
         }
-        // C2 (reentrancy anti-clobber): `captureRecords` awaits a hop to the app's
-        // @MainActor, suspending this actor. A queued fetched-changes apply can run in
-        // that window and advance THIS channel's ledger server baseline (and the
-        // app's stores). If we then reconciled the PRE-apply snapshot, a stale local
-        // value would be re-stamped newer and clobber the peer edit that just landed.
-        // So we re-capture until no remote-driven mutation interleaved with the
-        // capture, checked against THIS channel's own `remoteRevision`; reconcile is
-        // synchronous and therefore atomic once we have a clean snapshot.
         var desired: [SyncRecordID: Data] = [:]
         var stabilized = false
         activeCaptures += 1
@@ -1021,16 +862,16 @@ public actor CloudConfigSyncService {
                   authority == channel.currentAuthority else { return false }
             if channel.ledger.remoteRevision == rev { stabilized = true; break }
         }
-        // S4: if a remote apply kept interleaving every capture, the snapshot may
-        // predate the latest baseline. Do NOT reconcile an unverified capture (it could
-        // clobber the just-arrived change) — skip this publish; a later one retries.
+        // A remote apply can advance the baseline during capture. Reconciling an older
+        // snapshot against it can undo the incoming change.
         guard selection == channel.selectiveSync?.selection() else { return false }
         guard stabilized else {
             reportLocalCaptureFailure(CancellationError(), channel: channel)
             return false
         }
+        let eligible = eligibleRecords(desired, for: channel, reseeding: bypassBaselineGate)
         let plan = channel.ledger.reconcileLocal(
-            desired: desired.filter { !Self.excludesFromLedger($0.key, schema: channel.schema) },
+            desired: eligible,
             now: nowMillis(), synthesizeDeletions: channel.isHydrated(),
             participates: { selection?.permitsLiveTVRecord($0) ?? true })
         if !plan.refusedDeletions.isEmpty {
@@ -1060,13 +901,8 @@ public actor CloudConfigSyncService {
         setStatus(.error)
     }
 
-    /// Publish and immediately send is intentionally NOT used — forcing sendChanges
-    /// from the debounce raced CKSyncEngine's own scheduler and crashed on-device.
-    /// `automaticallySync` sends queued changes; `syncNow`/`fetchNow` force it.
-
-    /// Opt-out: erase this app's synced config from iCloud but KEEP the zones, so
-    /// peers receive normal record deletions (never a zone-delete that strands
-    /// their tokens). Covers EVERY multiplexed channel.
+    /// Delete records rather than zones so peers receive deletions without invalidating their
+    /// change tokens.
     @discardableResult
     public func deleteAllServerData() async -> CloudSyncRecoveryResult {
         guard isActive, let engine else { return .unavailable }
@@ -1094,10 +930,8 @@ public actor CloudConfigSyncService {
         return persist() ? .completed : .failed
     }
 
-    /// Explicit household erasure, including records this device never mirrored
-    /// and direct tracker records. Keeps zones so peers receive normal deletions.
-    /// The engine is drained before the shell switches sync off; it stays stopped
-    /// on failure too, so a partial erase cannot silently republish local data.
+    /// Keep the engine stopped even after a partial erase or it can republish the data just
+    /// removed.
     public func eraseAllServerData(
         trackerStores: [any TraktTokenStoring] = [],
         authorized: @escaping @Sendable () async -> Bool,
@@ -1164,10 +998,6 @@ public actor CloudConfigSyncService {
         return persist()
     }
 
-    /// Erase this app's synced config from iCloud and RE-SEED it from THIS device's
-    /// current local config — the "Reset Synced Data" action. Deletes records (keeps
-    /// the zones so peers get normal deletions), clears every channel's ledger, then
-    /// republishes local as fresh creates. Local config is never touched.
     @discardableResult
     public func resetAndReseed() async -> CloudSyncRecoveryResult {
         guard isActive, config.isEnabled(), await accountIsAvailable() else { return .unavailable }
@@ -1178,7 +1008,6 @@ public actor CloudConfigSyncService {
         guard isActive, config.isEnabled() else { return .interrupted }
         rebuildEngine()
         guard let engine else { return .failed }
-        // Server state is known (just emptied), so bypass the baseline gate to re-seed.
         let published = await publishLocalChanges(bypassBaselineGate: true)
         guard isActive, engine === self.engine, config.isEnabled() else { return .interrupted }
         guard published else { return .failed }
@@ -1202,17 +1031,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// Repair a device stuck not-receiving: full-resync lifecycle. Resets ONLY the
-    /// fetch token (keeps local values + dirty edits + pending deletes), re-fetches
-    /// EVERY zone, and finalizes records a COMPLETE server snapshot no longer
-    /// contains as deletions — so a peer's delete can never be resurrected in ANY
-    /// channel. Non-destructive to the shared cloud data.
-    ///
-    /// This is engine-wide by necessity: `CKSyncEngine.State.Serialization` holds
-    /// change tokens for every zone the engine tracks, so resetting it for one
-    /// channel resets ALL of them — every channel's zone gets a complete re-fetch in
-    /// lockstep, and each runs its own `beginFullResync`/`endFullResync` lifecycle
-    /// against that shared re-fetch.
     @discardableResult
     public func redownloadFromCloud() async -> CloudSyncRecoveryResult {
         guard isActive, config.isEnabled() else { return .unavailable }
@@ -1228,9 +1046,6 @@ public actor CloudConfigSyncService {
         var committed = false
         setStatus(.syncing)
         PlozzLog.sync.info("CloudSync: redownload — full resync (keep local, reset token)")
-        // S3: block all publishing while the baselines are cleared, so a concurrent
-        // observation/manual publish can't re-mark everything dirty and resurrect
-        // peer deletions. Lifted in every exit path below.
         isFullResyncing = true
         fullResyncChanges = [:]
         fullResyncReceipts = [:]
@@ -1253,11 +1068,9 @@ public actor CloudConfigSyncService {
             var finalizedByZone: [String: SyncLocalChanges] = [:]
             var deletedCaptureDigestsByZone: [String: [SyncRecordID: Data]] = [:]
             for channel in channels {
-                // A fetch that omitted a record is NOT proof the record is gone: CloudKit
-                // reads are eventually consistent, so a record a peer saved moments ago
-                // can be missing from an otherwise-successful complete fetch. Ask the
-                // server directly about each candidate before deleting anything. Records
-                // that still exist are folded back in; only `unknownItem` counts as gone.
+                // A complete CloudKit fetch can omit recent writes. Confirm each
+                // missing record directly and treat only unknownItem as proof of
+                // deletion.
                 let candidates = channel.ledger.resyncDeletionCandidates()
                 var confirmedDeleted: Set<SyncRecordID> = []
                 if !candidates.isEmpty {
@@ -1319,15 +1132,12 @@ public actor CloudConfigSyncService {
             fullResyncReceipts = [:]
             await markServerStateConfirmed()
             guard isActive, engine === self.engine else { return .interrupted }
-            // Requeue anything still dirty / pending-delete without re-stamping.
             var pending: [CKSyncEngine.PendingRecordZoneChange] = []
             for channel in channels {
                 pending += channel.ledger.pendingUploads().map { .saveRecord(channel.schema.recordID(forRecordName: $0.recordName)) }
                 pending += channel.ledger.pendingDeletes().map { .deleteRecord(channel.schema.recordID(forRecordName: $0)) }
             }
             if !pending.isEmpty { engine.state.add(pendingRecordZoneChanges: pending); try await sendChangesDetached(engine) }
-            // Replay one publish for any genuine local edits made during the resync
-            // (they were deferred by the isFullResyncing gate).
             await publishLocalChanges()
             guard isActive, engine === self.engine else { return .interrupted }
             if let error = failures.error { throw error }
@@ -1337,10 +1147,6 @@ public actor CloudConfigSyncService {
             PlozzLog.sync.info("CloudSync: redownload complete — \(total) record(s)")
             return .completed
         } catch {
-            // A FAILED / incomplete fetch must NOT be finalized as a full snapshot
-            // (that would delete records the fetch simply didn't reach). Abort the
-            // resync for EVERY channel WITHOUT producing any deletions; a later
-            // successful fetch re-establishes the true baseline.
             guard fullResyncOwner == owner, previousAccountGeneration == accountGeneration else { return .interrupted }
             isFullResyncing = false
             fullResyncChanges = [:]
@@ -1375,11 +1181,6 @@ public actor CloudConfigSyncService {
         rebuildEngine(resetState: false)
     }
 
-    /// Rebuild the engine. When `resetState` is true the persisted CKSyncEngine state
-    /// (INCLUDING every zone's change token) is discarded, so the next `fetchChanges`
-    /// is a COMPLETE re-fetch of every zone rather than an incremental delta —
-    /// required for a valid full resync (`redownloadFromCloud`). Otherwise the change
-    /// token is preserved.
     private func rebuildEngine(resetState: Bool) {
         guard !isErasing else { return }
         guard restorePersistedStateIfNeeded() else { return }
@@ -1394,37 +1195,17 @@ public actor CloudConfigSyncService {
     }
 
     // MARK: Engine entry points (CloudKit re-entrancy trap)
-    //
-    // CKSyncEngine TRAPS (SIGTRAP, not a throw) with
-    //   "BUG IN CLIENT OF CLOUDKIT: Cannot await a call into CKSyncEngine from within
-    //    a delegate callback … Try performing this in a detached Task."
-    // whenever `fetchChanges`/`sendChanges` is reached from a task that carries the
-    // task-local marker CloudKit sets for the duration of a delegate callback.
-    //
-    // That marker is INHERITED by every unstructured `Task { }` created while a
-    // callback is on the stack — and this service creates a lot of them indirectly:
-    // `handleEvent` awaits `channel.applyRecords`, which mutates the app's stores on
-    // the MainActor, which fires Observation `onChange` handlers, which spawn tasks
-    // (debounced publish, the rendezvous poll loop) that later call back in here.
-    // None of those are structurally waiting on the callback — they merely inherited
-    // its context — so the trap is a false alarm, but it still kills the app. Worse,
-    // a long-lived task that inherits it once (the poll loop) poisons every fetch for
-    // the rest of the session.
-    //
-    // `Task.detached` starts with NO inherited task-locals, which is exactly the
-    // escape hatch CloudKit's own message prescribes. Routing every engine call
-    // through here makes the trap unreachable no matter which path leaked the
-    // context, and `.value` preserves the caller's ordering/awaiting semantics.
     var initialSetupZoneIDs: [CKRecordZone.ID] {
         let schemas: [CloudSyncSchemaDescriptor] = [
-            config.schema, .providerCredentialsV1, .liveTVSourcesV1
+            config.schema, .providerCredentialsV1, .seerCredentialsV1, .liveTVSourcesV1
         ].map { $0.scoped(to: config.installation) }
         return channels.filter { schemas.contains($0.schema) }.map { $0.schema.zoneID }
     }
 
     func initialSetupActivity(for zoneID: CKRecordZone.ID) -> InitialSetupRestorationActivity? {
         if zoneID == schema.zoneID { return .profilesAndSettings }
-        if zoneID == CloudSyncSchemaDescriptor.providerCredentialsV1.scoped(to: config.installation).zoneID {
+        if zoneID == CloudSyncSchemaDescriptor.providerCredentialsV1.scoped(to: config.installation).zoneID
+            || zoneID == CloudSyncSchemaDescriptor.seerCredentialsV1.scoped(to: config.installation).zoneID {
             return .servers
         }
         if zoneID == CloudSyncSchemaDescriptor.liveTVSourcesV1.scoped(to: config.installation).zoneID {
@@ -1480,9 +1261,8 @@ public actor CloudConfigSyncService {
         if let error = failures.sendError { throw error }
     }
 
-    /// Run an app-facing callback outside the delegate-callback context (see above),
-    /// so tasks the app spawns while applying a change never inherit CloudKit's
-    /// marker in the first place. Still awaited, so ordering is unchanged.
+    /// CloudKit traps on fetch or send from a delegate context. Ordinary tasks inherit that
+    /// marker, so detach before app callbacks can spawn more sync work.
     private func outsideDelegateContext(_ body: @escaping @Sendable () async -> Void) async {
         await Task.detached(priority: .userInitiated, operation: body).value
     }
@@ -1492,8 +1272,6 @@ public actor CloudConfigSyncService {
     ) async {
         guard persist() else { return }
         if let applySnapshot = channel.applySnapshot {
-            // Freeze eligibility before yielding to the bridge; a queued pre-join delta
-            // must not become eligible merely because the complete baseline committed.
             let changes = channel.selectiveSync.map { policy in
                 let selection = policy.selection()
                 return changes.filter { selection.permitsLiveTVRecord($0.key) }
@@ -1525,11 +1303,6 @@ public actor CloudConfigSyncService {
     }
 
     private func accountIsAvailable() async -> Bool {
-        // Checked here because every path that touches `container` — activate,
-        // fetchNow, syncNow, resetAndReseed, redownloadFromCloud,
-        // reconcileServerInventory — passes through this method first. Returning
-        // false makes them all no-op instead of trapping. See
-        // `hasCloudKitEntitlement`.
         guard hasCloudKitEntitlement else { return false }
         let container = container
         return await checkAccountAvailability(
@@ -1618,8 +1391,6 @@ public actor CloudConfigSyncService {
                     ? .accountTemporarilyUnavailable : nil)
     }
 
-    /// Validate ownership before loading a cursor into CKSyncEngine or admitting
-    /// cached credentials. The marker survives sign-out and process termination.
     func confirmAccountIdentity(
         _ identity: String,
         verificationAuthorities: [String]? = nil,
@@ -1645,7 +1416,6 @@ public actor CloudConfigSyncService {
                 guard generation == accountGeneration, admission == identityAdmissionRevision,
                       isActive, config.isEnabled(), !Task.isCancelled else { return false }
                 authorities = channels.map { $0.accountVerificationAuthority() }
-                // Reset renews admission fences, so the pre-reset identity cannot authorize them.
                 guard try await reverifyIdentity() == identity else { throw CancellationError() }
             } else {
                 generation = accountGeneration
@@ -1704,8 +1474,18 @@ public actor CloudConfigSyncService {
         return generation
     }
 
-    /// Capture against the verified previous baseline without uploading. A fetch
-    /// must not erase edits made while disabled or before the debounce completed.
+    private func eligibleRecords(
+        _ desired: [SyncRecordID: Data], for channel: Channel, reseeding: Bool = false
+    ) -> [SyncRecordID: Data] {
+        desired.filter { name, _ in
+            guard !Self.excludesFromLedger(name, schema: channel.schema) else { return false }
+            // A pre-upgrade layout has no edit clock until this device sees the family's baseline.
+            return didConfirmServerState || reseeding || !channel.isPrimary || channel.ledger.entries[name] != nil
+                || SyncRecordKey.parse(name)?.deviceFamily == nil
+        }
+    }
+
+    /// Stage offline and debounced edits before a fetch can replace them.
     func stageLocalChangesBeforeFetch() async -> Bool {
         guard !isErasing, !isFullResyncing, verifiedAccountIdentity != nil,
               restorePersistedStateIfNeeded() else { return false }
@@ -1717,6 +1497,20 @@ public actor CloudConfigSyncService {
             var staged = false
             channel.captureRevision += 1
             let captureRevision = channel.captureRevision
+            if channel.isPrimary, !hasAppliedNavigation {
+                guard isActive, config.isEnabled(), !Task.isCancelled else { return false }
+                let cached = channel.ledger.entries.filter {
+                    !$0.value.dirty && !$0.value.pendingDelete && $0.value.syncedValue != nil
+                        && SyncRecordKey.parse($0.key)?.deviceFamily != nil
+                }.mapValues(\.syncedValue)
+                if !cached.isEmpty {
+                    await channel.applyRecords(cached)
+                    guard generation == accountGeneration, captureRevision == channel.captureRevision,
+                          engineRevision == engineGeneration, !isErasing, !isFullResyncing else { return false }
+                    engineStateRevision &+= 1
+                }
+                hasAppliedNavigation = true
+            }
             for _ in 0..<4 {
                 let selection = channel.selectiveSync?.selection()
                 if let selection {
@@ -1742,8 +1536,9 @@ public actor CloudConfigSyncService {
                           authority == channel.currentAuthority else { return false }
                     guard revision == channel.ledger.remoteRevision,
                           selection == channel.selectiveSync?.selection() else { continue }
+                    let eligible = eligibleRecords(desired, for: channel)
                     _ = channel.ledger.reconcileLocal(
-                        desired: desired.filter { !Self.excludesFromLedger($0.key, schema: channel.schema) },
+                        desired: eligible,
                         now: nowMillis(), synthesizeDeletions: channel.isHydrated(),
                         participates: { selection?.permitsLiveTVRecord($0) ?? true })
                     staged = true
@@ -1771,11 +1566,10 @@ public actor CloudConfigSyncService {
 
     // MARK: Persistence
 
-    /// The PRIMARY channel's on-disk shape. Unchanged since before multiplexing:
-    /// `{ledger, engineState}`, decoded exactly the same way.
     private struct Persisted: Codable {
         var ledger: SyncLedger
         var engineState: CKSyncEngine.State.Serialization?
+        var hasAppliedNavigation: Bool?
     }
 
     @discardableResult
@@ -1783,6 +1577,7 @@ public actor CloudConfigSyncService {
         guard !hasRestoredLocalState else { return true }
         do {
             let primary = Self.loadPersisted(from: config.stateFileURL)
+            hasAppliedNavigation = primary?.hasAppliedNavigation ?? (primary?.ledger.hasServerBaseline != true)
             var needsFullFetch = false
             let additional: [(ledger: SyncLedger, authority: String?)] = try channels.dropFirst().map { channel in
                 let authority = channel.currentAuthority
@@ -1805,6 +1600,15 @@ public actor CloudConfigSyncService {
                     }
                 )
                 channel.ledgerAuthority = restored.authority
+                if !restored.ledger.entries.isEmpty,
+                   channel.ledger.entries.count == restored.ledger.entries.count,
+                   !(channel.isPrimary && needsFullFetch) {
+                    channel.persistence.markRestored(
+                        ledger: channel.ledger,
+                        engineRevision: channel.isPrimary ? engineStateRevision : nil,
+                        authority: channel.ledgerAuthority
+                    )
+                }
             }
             hasRestoredLocalState = true
             return true
@@ -1815,7 +1619,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// Read-only local snapshot; no CloudKit engine or account access is required.
     func restoredLedgers() throws -> [SyncLedger] {
         guard restorePersistedStateIfNeeded() else { throw CloudSyncStateCodec.Failure.unavailable }
         return channels.map(\.ledger)
@@ -1830,8 +1633,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// An additional channel's on-disk shape: just its `SyncLedger` — there is only
-    /// one engine, so there is no second engine state to persist alongside it.
     private static func loadLedger(from url: URL) -> SyncLedger? {
         IOTimingDiagnostics.measure(
             .cloudLedgerLoad, metrics: { (result: SyncLedger?) in .init(items: result?.entries.count) }
@@ -1844,14 +1645,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// Ask the server directly whether each candidate record still exists, for ONE
-    /// channel's schema.
-    ///
-    /// `records(for:)` answers per-record, so a record that comes back is proof it is
-    /// still there (the resync fetch simply hadn't converged), and only an explicit
-    /// `unknownItem` is proof of deletion. Any OTHER error (network, throttle, auth)
-    /// is inconclusive and deliberately counts as "not confirmed", so a transient
-    /// failure can never destroy a record.
     private func verifyDeletionCandidates(
         _ names: [SyncRecordID], schema: CloudSyncSchemaDescriptor
     ) async -> (confirmedDeleted: Set<SyncRecordID>, stillPresent: [SyncRemoteRecord], completed: Bool) {
@@ -1859,7 +1652,6 @@ public actor CloudConfigSyncService {
         var present: [SyncRemoteRecord] = []
         var completed = true
         let database = container.privateCloudDatabase
-        // Chunked so a large candidate set can't exceed CloudKit's per-request limits.
         for chunk in stride(from: 0, to: names.count, by: 200).map({
             Array(names[$0..<min($0 + 200, names.count)])
         }) {
@@ -1890,7 +1682,6 @@ public actor CloudConfigSyncService {
                 }
             } catch {
                 completed = false
-                // Whole-request failure proves nothing about any record in it.
                 PlozzLog.sync.info(
                     "CloudSync: existence check failed for \(chunk.count) record(s): \(Self.describe(error)); keeping"
                 )
@@ -1901,18 +1692,13 @@ public actor CloudConfigSyncService {
 
     // MARK: Convergence check
 
-    /// Minimum spacing between inventory reconciles. The check is cheap (record ids
-    /// only) but it's a safety net, not a sync path — once a launch is plenty.
     private static let inventoryReconcileInterval: TimeInterval = 6 * 60 * 60
 
     private func reconcileServerInventoryIfDue() async {
-        // The additive-only check did not establish deletion convergence.
         let key = "com.plozz.cloudSync.lastInventoryReconcile.v2.\(config.containerIdentifier)"
         let last = UserDefaults.standard.double(forKey: key)
         let now = Date().timeIntervalSince1970
         guard last <= 0 || now - last >= Self.inventoryReconcileInterval else {
-            // Say so rather than returning silently: otherwise "throttled" and
-            // "never wired up" look identical in a device log.
             let mins = Int((Self.inventoryReconcileInterval - (now - last)) / 60)
             PlozzLog.sync.info("CloudSync: inventory check throttled (next in ~\(mins)m)")
             return
@@ -1922,18 +1708,6 @@ public actor CloudConfigSyncService {
         }
     }
 
-    /// Detect and repair a device that is missing records the server has, in EVERY
-    /// multiplexed channel/zone.
-    ///
-    /// The incremental change token can leave a device permanently behind: once it
-    /// advances past a record the device never ledgered, nothing re-delivers it, and
-    /// the gap is invisible — you'd only notice by comparing item counts across two
-    /// devices by eye. This compares the server's full inventory against each
-    /// channel's ledger and pulls back anything absent.
-    ///
-    /// Also repairs missed deletions, but NEVER infers deletion from inventory
-    /// absence: a clean server-backed record needs an explicit `unknownItem` and
-    /// unchanged local intent after the existence check.
     @discardableResult
     public func reconcileServerInventory() async -> Bool {
         guard isActive, config.isEnabled(), !isReconcilingInventory,
@@ -1979,8 +1753,6 @@ public actor CloudConfigSyncService {
         var serverNames: Set<SyncRecordID> = []
         var token: CKServerChangeToken?
         do {
-            // A throwaway token walk (`since: nil`, ids only) — authoritative, and it
-            // does NOT disturb the sync engine's own token.
             while true {
                 let batch = try await database.recordZoneChanges(
                     inZoneWith: channel.schema.zoneID, since: token, desiredKeys: []
@@ -2004,10 +1776,6 @@ public actor CloudConfigSyncService {
         let missingLocally = serverNames.subtracting(localNames)
         let onlyLocal = localNames.subtracting(serverNames)
 
-        // Always report the outcome, including the clean one. A check that only
-        // speaks up when it finds something is indistinguishable from a check that
-        // never ran — which is precisely how the original divergence stayed hidden.
-        // Local-only records can also be legitimate in-flight uploads.
         PlozzLog.sync.info(
             "CloudSync[\(channel.schema.zoneName)]: inventory — server=\(serverNames.count) local=\(localNames.count) "
                 + "missingLocally=\(missingLocally.count) localOnly=\(onlyLocal.count)"
@@ -2021,8 +1789,6 @@ public actor CloudConfigSyncService {
         let incoming = recovered + verdict.stillPresent
         guard accepts(incoming, for: channel) else { return false }
         if !candidates.isEmpty {
-            // Re-capture edits made while CloudKit was in flight before honoring
-            // a deletion. The ledger compares the original candidate afterward.
             guard await publish(channel, engine: engine, bypassBaselineGate: false),
                   isCurrent() else { return false }
         }
@@ -2050,8 +1816,6 @@ public actor CloudConfigSyncService {
         return completed
     }
 
-    /// Fetch specific records by name for ONE channel's schema, skipping any that
-    /// fail. Chunked for CloudKit's per-request limits.
     private func fetchRecords(_ names: [SyncRecordID], schema: CloudSyncSchemaDescriptor) async -> [SyncRemoteRecord] {
         var out: [SyncRemoteRecord] = []
         let database = container.privateCloudDatabase
@@ -2074,12 +1838,9 @@ public actor CloudConfigSyncService {
         return out
     }
 
-    /// Commit every channel before the primary file can advance the engine cursor.
     @discardableResult
     func persist(committingFullResync: Bool = false) -> Bool {
         guard restorePersistedStateIfNeeded() else { return false }
-        // A full refetch is a transaction: neither callbacks nor its cursor may
-        // commit until missing-record verification has finished.
         if isFullResyncing, !committingFullResync { return true }
         var authorityChanged = false
         for channel in channels where channel.ledgerAuthority != channel.currentAuthority {
@@ -2110,7 +1871,8 @@ public actor CloudConfigSyncService {
                         .cloudLedgerEncode, metrics: { .init(bytes: $0.count) }
                     ) {
                         if channel.isPrimary {
-                            return try JSONEncoder().encode(Persisted(ledger: channel.ledger, engineState: engineState))
+                            return try JSONEncoder().encode(Persisted(
+                                ledger: channel.ledger, engineState: engineState, hasAppliedNavigation: hasAppliedNavigation))
                         }
                         return try JSONEncoder().encode(channel.ledger)
                     }
@@ -2169,8 +1931,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
     }
 
     public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
-        // Generation + activation fence: ignore events from a stale engine (post-
-        // rebuild) or a deactivated service.
         guard isActive, syncEngine === engine else {
             PlozzLog.sync.info("CloudSync: ignoring event from a stale or deactivated engine")
             return
@@ -2238,10 +1998,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
     public func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        // Generation + activation fence: a stale engine (kept alive by
-        // automaticallySync after a rebuild) or a deactivated service must not
-        // produce a batch — its saves would use stale tags/values and its
-        // completion event is ignored, diverging cloud from ledger state.
         guard isActive, config.isEnabled(), verifiedAccountIdentity != nil, didConfirmServerState,
               !isFullResyncing, !isPreparingInitialSetup, syncEngine === engine else {
             PlozzLog.sync.info("CloudSync: ignoring batch request from a stale or deactivated engine")
@@ -2252,8 +2008,8 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
         for (channel, selected) in zip(channels, selections) {
             guard let selection = selected else { continue }
             channel.ledger.discardPendingEdits(excluding: selection.permitsLiveTVRecord)
-            // CKSyncEngine persists its queue separately from our ledger. A
-            // stale delete must not survive opting out and joining again.
+            // CKSyncEngine persists its queue separately from the ledger, so a stale
+            // delete can survive opting out and rejoining.
             let obsolete = syncEngine.state.pendingRecordZoneChanges.filter { change in
                 switch change {
                 case .saveRecord(let id) where channel.schema.contains(id):
@@ -2277,22 +2033,17 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
             @unknown default: return false
             }
         }
-        // Includes pending legacy LWW writes restored from an older app build.
         syncEngine.state.remove(pendingRecordZoneChanges: excludedChanges)
         let scope = context.options.scope
         let changes = syncEngine.state.pendingRecordZoneChanges.filter { change in
             guard scope.contains(change) else { return false }
             switch change {
             case .saveRecord(let recordID), .deleteRecord(let recordID):
-                // Unknown foreign zones (not one of ours) are never surfaced here.
                 return schemas.contains { $0.contains(recordID) }
             @unknown default:
                 return false
             }
         }
-        // Snapshot each channel's (schema, entries) BEFORE the batch closure runs —
-        // the closure itself must stay synchronous/Sendable, so it captures values,
-        // not `self`.
         let entriesByZone: [String: (schema: CloudSyncSchemaDescriptor, entries: [SyncRecordID: SyncLedgerEntry])] =
             Dictionary(uniqueKeysWithValues: channels.map { ($0.schema.zoneName, ($0.schema, $0.ledger.entries)) })
         let batch = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { recordID in
@@ -2322,20 +2073,13 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
     private func handleAccountChange(_ event: CKSyncEngine.Event.AccountChange) async {
         switch event.changeType {
         case .signIn:
-            // Fires on EVERY engine init for the SAME account too. Do NOTHING to any
-            // channel's ledger and never republish — the persisted ledgers already
-            // reflect the server, and the engine fetches/reconciles on its own.
-            // (Wiping+republishing here was THE V2 clobber.)
+            // CloudKit also reports signIn when the engine starts for the same account.
+            // Resetting and republishing then can overwrite peer changes.
             PlozzLog.sync.info("CloudSync: accountChange signIn — keeping ledgers, no republish")
         case .switchAccounts:
-            // A different Apple ID ⇒ a different private DB. Forget server bookkeeping
-            // for EVERY channel so we don't assume records exist there. CRITICAL: also
-            // drop state DERIVED from the previous account (synced-but-not-signed-in
-            // server descriptors, and any other channel's equivalent) and SUSPEND
-            // publishing until we've fetched the new account — otherwise this device
-            // would upload the previous household's config into the new Apple ID. This
-            // device's OWN local config (signed-in accounts, profiles, local media
-            // aliases) is kept; it legitimately belongs to the device.
+            // Clear state derived from the previous Apple ID and wait for the new
+            // account's first fetch before publishing to avoid copying one household's
+            // data into another.
             PlozzLog.sync.info("CloudSync: accountChange switchAccounts — clearing ledgers + remote-derived state, suspending publish")
             do {
                 try await resetForAccountChange()
@@ -2360,16 +2104,14 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
             for mod in event.modifications where mod.record.recordID.zoneID.zoneName == channel.schema.zoneName {
                 guard !channel.schema.isRetiredProfileSetting(mod.record.recordID.recordName) else { continue }
                 if Self.isDirectTrackerRecord(mod.record.recordID.recordName, schema: channel.schema) {
-                    // Opaque hints only: the direct owner reads the authoritative
-                    // server record. Never persist credentials in the LWW ledger.
+                    // Keep only hints here. The direct owner reads the record
+                    // so credentials never enter the last-writer-wins ledger.
                     directHints[mod.record.recordID.recordName] = Data()
                     continue
                 }
                 if let rec = SyncRemoteRecord(ckRecord: mod.record, schema: channel.schema) {
                     incoming.append(rec)
                 } else {
-                    // Never silently drop: a rejected record is a real signal (old-schema or
-                    // malformed). Logged, not consumed as data.
                     PlozzLog.sync.error("CloudSync: fetch ignored foreign/malformed record \(mod.record.recordID.recordName) type=\(mod.record.recordType) zone=\(mod.record.recordID.zoneID.zoneName)")
                 }
             }
@@ -2412,8 +2154,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
                 PlozzLog.sync.info("CloudSync[\(channel.schema.zoneName)]: applied \(changes.count) change(s) from \(incoming.count) fetched, \(deletedNames.count) deleted")
             }
         }
-        // A record/deletion whose zone matches none of our channels is a foreign
-        // zone (never one we created) — log and ignore, never feed a ledger.
         for mod in event.modifications where !knownZoneNames.contains(mod.record.recordID.zoneID.zoneName) {
             PlozzLog.sync.error("CloudSync: fetch ignored record from unknown zone \(mod.record.recordID.zoneID.zoneName)")
         }
@@ -2479,11 +2219,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
                 case .serverRecordChanged:
                     guard let serverRecord = failure.error.serverRecord,
                           let rec = SyncRemoteRecord(ckRecord: serverRecord, schema: schema) else {
-                        // The server reported a conflict but we can't read/decode its
-                        // record (nil serverRecord, or an older/foreign schema). DON'T drop
-                        // the local edit — clear the stale tag and retry so a subsequent
-                        // fetch+reconcile resolves it. Silently removing the pending change
-                        // would permanently lose this device's edit.
                         channel.ledger.clearServerRecord(name)
                         retry.append(.saveRecord(record.recordID))
                         setDiagnostic("serverRecordChanged without a decodable serverRecord for \(name) — retrying")
@@ -2501,7 +2236,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
                     channel.ledger.clearServerRecord(name)
                     retry.append(.saveRecord(record.recordID))
                 case .unknownItem:
-                    // The record we tried to update doesn't exist — re-create (config policy).
                     channel.ledger.clearServerRecord(name)
                     retry.append(.saveRecord(record.recordID))
                 case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
@@ -2535,11 +2269,6 @@ extension CloudConfigSyncService: CKSyncEngineDelegate {
     }
 
     private func handleFetchedDatabaseChanges(_ event: CKSyncEngine.Event.FetchedDatabaseChanges) {
-        // A zone was deleted on the server (a peer opted out / reset). Clear ONLY
-        // that channel's ledger so it re-derives from local on the next publish;
-        // local state is untouched. We never delete a zone ourselves, so this is
-        // rare. A deletion naming a zone that matches none of our channels is a
-        // foreign zone — ignored, never fed to a ledger.
         let knownZoneNames = Set(channels.map { $0.schema.zoneName })
         var didClear = false
         for deletion in event.deletions {

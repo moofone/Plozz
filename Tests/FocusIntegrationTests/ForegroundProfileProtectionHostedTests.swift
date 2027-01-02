@@ -11,6 +11,35 @@ import XCTest
 
 @MainActor
 final class ForegroundProfileProtectionHostedTests: XCTestCase {
+    func testRefreshingForegroundShieldRestoresBrowsingInteractionAndFocus() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let presentation = TVProfileForegroundWindow<Button<Text>>()
+        defer { presentation.hide() }
+        presentation.show(over: fixture.window, content: Button("Unlock") {})
+        let shield = try XCTUnwrap(presentation.window)
+        try await waitUntil { self.hasFocus(in: shield) }
+
+        presentation.show(over: fixture.window, content: Button("Enter PIN") {})
+        XCTAssertTrue(presentation.window === shield)
+        XCTAssertFalse(fixture.window.isUserInteractionEnabled)
+        XCTAssertTrue(fixture.window.accessibilityElementsHidden)
+
+        presentation.hide()
+        XCTAssertTrue(fixture.window.isUserInteractionEnabled)
+        XCTAssertFalse(fixture.window.accessibilityElementsHidden)
+        try await waitUntil { self.hasFocus(in: fixture.window) }
+    }
+
+    private func hasFocus(in window: UIWindow) -> Bool {
+        guard window.isKeyWindow else { return false }
+        var environment: (any UIFocusEnvironment)? = UIFocusSystem.focusSystem(for: window)?.focusedItem
+        while let current = environment, current !== window {
+            environment = current.parentFocusEnvironment
+        }
+        return environment === window
+    }
+
     func testForegroundPickerStartsOnTheActiveProfile() async throws {
         throw XCTSkip(
             "The foreground shield window does not reliably republish focus on the "
@@ -37,7 +66,6 @@ final class ForegroundProfileProtectionHostedTests: XCTestCase {
         })
 
         if delayedInput {
-            // The picker can mount while the app is still returning to the foreground.
             try await Task.sleep(for: .milliseconds(300))
             fixture.model.pickerInputEnabled = true
             try await Task.sleep(for: .milliseconds(100))
@@ -87,12 +115,7 @@ final class ForegroundProfileProtectionHostedTests: XCTestCase {
         XCTAssertTrue(fixture.host.presentedViewController === settings)
         XCTAssertTrue(navigation.topViewController === detail)
         try await waitUntil { UIFocusSystem.focusSystem(for: shield)?.focusedItem != nil }
-        let focused = try XCTUnwrap(UIFocusSystem.focusSystem(for: shield)?.focusedItem)
-        var environment: (any UIFocusEnvironment)? = focused
-        while let current = environment, current !== shield {
-            environment = current.parentFocusEnvironment
-        }
-        XCTAssertTrue(environment === shield, "Native focus must belong to the PIN window, not Settings.")
+        XCTAssertTrue(hasFocus(in: shield), "Native focus must belong to the PIN window, not Settings.")
 
         let profileID = fixture.app.profilesModel.activeProfileID
         fixture.app.profileFlow.switchProfile(to: profileID)
@@ -199,10 +222,6 @@ final class ForegroundProfileProtectionHostedTests: XCTestCase {
         line: UInt = #line,
         _ condition: () -> Bool
     ) async throws {
-        // Hosted runners can take several seconds to present a new foreground
-        // window while the previous test's scene is still winding down. This is
-        // a bounded wait for an observable state, not a fixed sleep; keep it
-        // generous so jitter does not look like a focus regression.
         let deadline = ContinuousClock.now + .seconds(15)
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))

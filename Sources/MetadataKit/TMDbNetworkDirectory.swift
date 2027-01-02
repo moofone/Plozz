@@ -4,7 +4,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// One TV network from TMDB's keyless daily ID export.
 public struct TMDbNetworkEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let id: Int
     public let name: String
@@ -15,26 +14,17 @@ public struct TMDbNetworkEntry: Codable, Equatable, Hashable, Sendable, Identifi
     }
 }
 
-/// The list of TMDB TV networks, kept on disk and searched locally.
-///
-/// The list comes from TMDB's public `tv_network_ids_MM_DD_YYYY.json.gz` export, which
-/// needs no API key. It is stored in Application Support (not Caches) so the system
-/// never purges it, refreshed at most every ``refreshInterval`` and on demand when a
-/// search runs against an older copy. A failed refresh keeps the last good copy.
 public actor TMDbNetworkDirectory {
     public typealias Fetch = @Sendable (URL) async throws -> Data
 
     public enum Refresh: Equatable, Sendable {
-        /// The stored list is recent enough; nothing was fetched.
         case current
         case refreshed
-        /// Nothing usable was downloaded; any stored list is unchanged.
         case failed
+        case cancelled
     }
 
-    /// The list is refreshed when it is older than this.
     public static let refreshInterval: TimeInterval = 30 * 24 * 60 * 60
-    /// An export is published daily; today's may not exist yet, so earlier days are tried.
     public static let lookbackDays = 7
     static let version = 1
     static let maximumCompressedBytes = 8 * 1_024 * 1_024
@@ -64,7 +54,6 @@ public actor TMDbNetworkDirectory {
         self.now = now
     }
 
-    /// `Plozz/TMDbNetworks/directory.json` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultFileURL() -> URL {
         let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
@@ -72,13 +61,11 @@ public actor TMDbNetworkDirectory {
             .appendingPathComponent("directory.json")
     }
 
-    /// When the stored list was last downloaded; `nil` when there is none.
     public func refreshedAt() -> Date? {
         loadIfNeeded()
         return document?.refreshedAt
     }
 
-    /// The date of the export the stored list came from.
     public func exportDate() -> Date? {
         loadIfNeeded()
         return document?.exportDate
@@ -95,22 +82,23 @@ public actor TMDbNetworkDirectory {
         return now().timeIntervalSince(document.refreshedAt) >= Self.refreshInterval
     }
 
-    /// Downloads a fresh list when there is none or the stored one is older than
-    /// ``refreshInterval``. `force` skips that check.
     @discardableResult
     public func refreshIfNeeded(force: Bool = false) async -> Refresh {
         loadIfNeeded()
         if let refreshTask { return await refreshTask.value }
         guard force || isStale() else { return .current }
+        guard !Task.isCancelled else { return .cancelled }
         let task = Task { await self.download() }
         refreshTask = task
-        let result = await task.value
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         refreshTask = nil
         return result
     }
 
-    /// Networks whose name contains every word of `query`, best first. Runs a refresh
-    /// first when the stored list is older than ``refreshInterval``.
     public func search(_ query: String, limit: Int = 30, refreshingStaleList: Bool = true) async -> [TMDbNetworkEntry] {
         loadIfNeeded()
         if refreshingStaleList, isStale() { await refreshIfNeeded() }
@@ -141,22 +129,25 @@ public actor TMDbNetworkDirectory {
             .map(String.init)
     }
 
-    // MARK: Download
-
     private func download() async -> Refresh {
         let today = now()
         for offset in 0...Self.lookbackDays {
-            guard !Task.isCancelled else { return .failed }
+            guard !Task.isCancelled else { return .cancelled }
             let day = today.addingTimeInterval(-Double(offset) * 86_400)
             guard let url = Self.exportURL(for: day) else { continue }
             let data: Data
             do {
                 data = try await fetch(url)
+            } catch is CancellationError {
+                return .cancelled
+            } catch let error as URLError where error.code == .cancelled {
+                return .cancelled
             } catch MetadataDiscoveryHTTPError.status(let code, _) where code == 403 || code == 404 {
                 continue
             } catch {
-                return .failed
+                return Task.isCancelled ? .cancelled : .failed
             }
+            guard !Task.isCancelled else { return .cancelled }
             guard let networks = Self.parse(compressed: data), !networks.isEmpty else { continue }
             let updated = Document(
                 version: Self.version, exportDate: Self.utcMidnight(day), refreshedAt: today, networks: networks
@@ -181,7 +172,6 @@ public actor TMDbNetworkDirectory {
         Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 86_400).rounded(.down) * 86_400)
     }
 
-    /// The gzip'd export is one JSON object (`{"id":…,"name":"…"}`) per line.
     static func parse(compressed: Data) -> [TMDbNetworkEntry]? {
         guard compressed.count <= maximumCompressedBytes,
               let expanded = GzipDecoder.inflate(compressed, maximumBytes: maximumExpandedBytes) else { return nil }
@@ -195,8 +185,6 @@ public actor TMDbNetworkDirectory {
         }
         return networks
     }
-
-    // MARK: Storage
 
     private func loadIfNeeded() {
         guard !loaded else { return }
@@ -219,7 +207,6 @@ public actor TMDbNetworkDirectory {
         }
     }
 
-    /// The production transport: one GET on the shared metadata session.
     public static let fetchExport: Fetch = { url in
         var request = URLRequest(url: url)
         request.setValue(MetadataHTTP.userAgent, forHTTPHeaderField: "User-Agent")

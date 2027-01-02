@@ -1,18 +1,11 @@
 #if os(tvOS)
 import CoreGraphics
 
-/// Which edges of the guide's timeline have more content hidden beyond them, and the one static mask that softens
-/// those edges. The decision is two comparisons; the mask is rebuilt only when one of them flips.
 struct PrototypeGuideEdgeFade: Equatable {
-    /// More guide lies before (earlier than) the visible timeline: the leading edge softens.
     var before = false
-    /// More guide lies after (later than) the visible timeline: the trailing edge softens.
     var after = false
 
-    /// Half a point of slack so a settled animation's rounding never reads as "more" before the guide has paged.
     private static let tolerance: CGFloat = 0.5
-    /// The last stop of the guide's data can land a few points short of the scroll limit (focus reveals a whole
-    /// programme, not the limit). A sliver narrower than half the soft edge is not "more guide".
     private static let endSlack: CGFloat = rampWidth / 2
 
     init(before: Bool = false, after: Bool = false) {
@@ -20,8 +13,6 @@ struct PrototypeGuideEdgeFade: Equatable {
         self.after = after
     }
 
-    /// `logicalOffset` is the leading-relative timeline offset; `maximumOffset` is how far it can go.
-    /// A guide that fits its viewport has `maximumOffset == 0` and softens nothing.
     init(logicalOffset: CGFloat, maximumOffset: CGFloat) {
         before = logicalOffset > Self.tolerance
         after = logicalOffset < maximumOffset - Self.endSlack
@@ -29,16 +20,11 @@ struct PrototypeGuideEdgeFade: Equatable {
 
     var isActive: Bool { before || after }
 
-    /// The ruler's mask strengths: only the leading edge (the first time label softens once the guide has paged);
-    /// no ruler label reaches the trailing edge, so it never fades there.
     var rulerStrengths: (leading: CGFloat, trailing: CGFloat) { (before ? 1 : 0, 0) }
 
-    /// The soft edge's width, matched by the ruler's own mask so the two line up.
     static let rampWidth: CGFloat = 48
     private static let samples = 12
 
-    /// Mask alphas across one ramp, from the edge (index 0) inward: a smoothstep from `1 - strength` to opaque.
-    /// A ramp that is not shown has strength 0, so every alpha is 1 and a flip only changes these numbers.
     static func rampAlphas(strength: CGFloat) -> [CGFloat] {
         (0...samples).map { step in
             let u = CGFloat(step) / CGFloat(samples)
@@ -46,18 +32,14 @@ struct PrototypeGuideEdgeFade: Equatable {
         }
     }
 
-    /// Where the mask's pieces sit, in physical (always left-to-right) points. The plates and the middle are solid;
-    /// only the two ramps are gradients, each as wide as itself, so a ramp's edge stays sharp however wide the guide.
     struct Layout: Equatable {
         struct Ramp: Equatable {
             var frame: CGRect
-            /// The faded edge is the ramp's left side (otherwise its right).
             var edgeOnLeft: Bool
         }
         var solids: [CGRect]
         var leading: Ramp
         var trailing: Ramp
-        /// Nothing is drawn within this distance of the trailing physical edge (the timeline ends one cell gap short).
         var trailingInset: CGFloat = 0
     }
 
@@ -84,10 +66,6 @@ struct PrototypeGuideEdgeFade: Equatable {
             trailingInset: inset)
     }
 
-    /// The part of a focused cell that must stay fully drawn: its start, where its title is, is never faded. `focused` is
-    /// the cell's frame in the container's coordinates; the result is its span under the shown leading ramp, at the cell's
-    /// own height (other rows still fade), or nil when that ramp is hidden or clear of it. The trailing ramp fades a focused
-    /// cell like every other row, so a long programme's white end softens where the rows do instead of standing out.
     func exemption(for focused: CGRect?, in layout: Layout) -> CGRect? {
         guard before, let focused, !focused.isEmpty else { return nil }
         let ramp = layout.leading.frame
@@ -96,7 +74,6 @@ struct PrototypeGuideEdgeFade: Equatable {
         return CGRect(x: minX, y: focused.minY, width: maxX - minX, height: focused.height)
     }
 
-    /// Mask alpha at physical `x`, from the same pieces the layer tree draws. For tests.
     func alpha(at x: CGFloat, in layout: Layout, width: CGFloat? = nil, isRTL: Bool = false) -> CGFloat {
         if layout.trailingInset > 0, let width,
            isRTL ? x < layout.trailingInset : x >= width - layout.trailingInset { return 0 }
@@ -113,12 +90,10 @@ struct PrototypeGuideEdgeFade: Equatable {
     }
 }
 
-#if os(tvOS) || os(iOS)
 import UIKit
 
-/// A plain, non-scrolling parent of the guide's collection view. It carries the one static gradient mask: a mask on
-/// the scroll view itself would scroll with its content. No blur, no per-row work, nothing per frame.
 final class GuideEdgeFadeContainer: UIView {
+    private let clipView = UIView()
     private let content: UIView
     private let maskRoot = CALayer()
     private let solids = [CALayer(), CALayer()]
@@ -129,7 +104,6 @@ final class GuideEdgeFadeContainer: UIView {
     private var isRTL = false
     private var trailingInset: CGFloat = 0
     private var laidOut: PrototypeGuideEdgeFade.Layout?
-    /// The focused cell's frame in this view's coordinates, and the part of it a shown ramp would have faded.
     private var focusedFrame: CGRect?
     private var exempt: CGRect?
     private let exemptLayer: CALayer = {
@@ -155,30 +129,34 @@ final class GuideEdgeFadeContainer: UIView {
         }
         maskRoot.addSublayer(exemptLayer)
         exemptLayer.isHidden = true
-        addSubview(content)
+        clipView.backgroundColor = .clear
+        clipView.clipsToBounds = true
+        addSubview(clipView)
+        clipView.addSubview(content)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    // The content tracks this view's size immediately (as when it was the controller's own view), not at the next layout
-    // pass: callers that size the view and then scroll the collection in the same turn rely on it.
     override var frame: CGRect { didSet { syncContent() } }
     override var bounds: CGRect { didSet { syncContent() } }
-    private func syncContent() { if content.frame != bounds { content.frame = bounds } }
 
-    /// `trailingInset` (one cell gap while the guide can scroll, else 0) is where the drawn timeline ends short of the
-    /// trailing edge. The one mask carries it, so every row ends at the same x whether or not a ramp is showing.
-    /// Compare-and-set: nothing is written unless the flags, the plate width, the inset or the direction changed.
-    ///
-    /// `focused` (the focused cell's frame in this view's coordinates) is kept solid wherever a shown ramp would
-    /// fade it: a focused cell is never faded. Only the clamped span that changes is written, so it costs nothing
-    /// unless a focused cell sits under a ramp.
+    private func syncContent() {
+        let inset = min(max(0, trailingInset), max(0, bounds.width))
+        let clipFrame = CGRect(
+            x: isRTL ? inset : 0, y: 0,
+            width: max(0, bounds.width - inset), height: bounds.height)
+        if clipView.frame != clipFrame { clipView.frame = clipFrame }
+        let contentFrame = CGRect(
+            x: isRTL ? -inset : 0, y: 0,
+            width: bounds.width, height: bounds.height)
+        if content.frame != contentFrame { content.frame = contentFrame }
+    }
+
     func apply(_ newFade: PrototypeGuideEdgeFade, pinnedWidth: CGFloat, trailingInset: CGFloat = 0, isRTL: Bool,
                focused: CGRect? = nil, animated: Bool) {
         focusedFrame = focused
         let geometryStable = pinnedWidth == self.pinnedWidth && isRTL == self.isRTL && trailingInset == self.trailingInset
         if geometryStable, newFade == fade {
-            // Only the focused cell may have moved. Nothing to do when no ramp is shown or it was and still is out of reach.
             guard newFade.isActive else { return }
             let next = newFade.exemption(for: focused, in: laidOut ?? currentLayout())
             guard next != exempt else { return }
@@ -193,6 +171,7 @@ final class GuideEdgeFadeContainer: UIView {
         self.pinnedWidth = pinnedWidth
         self.trailingInset = trailingInset
         self.isRTL = isRTL
+        if geometryChanged { syncContent() }
         refresh(animated: animated && !geometryChanged)
     }
 
@@ -223,11 +202,10 @@ final class GuideEdgeFadeContainer: UIView {
         CATransaction.commit()
     }
 
-    private var needsMask: Bool { fade.isActive || trailingInset > 0 }
+    private var needsMask: Bool { fade.isActive }
 
     private func refresh(animated: Bool) {
         guard needsMask else {
-            // Nothing to soften or cut (the guide fits): no mask, so no offscreen pass at all.
             if layer.mask != nil { layer.mask = nil }
             return
         }
@@ -262,5 +240,4 @@ final class GuideEdgeFadeContainer: UIView {
         writeExemption()
     }
 }
-#endif
 #endif

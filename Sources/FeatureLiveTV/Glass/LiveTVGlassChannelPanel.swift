@@ -1,71 +1,70 @@
 #if os(tvOS)
 import CoreModels
+import FeatureLiveTVCore
 import Foundation
 
-/// What the channel panel (tvOS) and the channel info sheet (iOS) show. Counts, times and "left" text arrive preformatted.
 struct LiveTVGlassChannelPanelContent: Equatable {
     struct Now: Equatable {
         var title: String
-        /// "42 min left" or "Starts 6:30".
         var meta: String
-        /// 0…1 while the programme is on now; nil for a later one (no bar).
         var progress: Double?
         var description: String?
     }
 
     var channelName: String
-    /// Set for a two-team league event: the matchup card replaces the logo block.
     var matchup: LiveTVGlassMatchup?
     var logoURL: URL?
     var logoNeedsDarkBackground = false
-    /// Brand key to screen a guide icon under; nil for a user or automatic logo.
     var placeholderScreeningKey: String?
-    /// The 4K word for the logo's corner, from the provider's name tags.
     var qualityBadge: String?
-    /// An event slot: no logo, and the line under the header is the service it streams on (`channelName`), never the event's own name.
     var isEvent = false
-    /// "102" shown before the name; empty for an event slot, which has no channel number.
     var numberText: String
 
-    /// The panel always shows the channel's number, whatever the "Show Channel Numbers" setting says (only an event slot has none).
     static func numberText(forChannelNumber number: Int, isEvent: Bool) -> String {
         isEvent ? "" : String(number)
     }
 
-    /// The channel's playlist, named as in Sources, once there is more than one provider to tell apart (one label then reads as "only
-    /// on this one"); nothing for a single provider or a channel that no playlist supplies.
     static func sourceNames(playlistSourceID: String?, playlists: [(id: String, name: String)]) -> [String] {
         guard playlists.count > 1, let playlistSourceID,
               let name = playlists.first(where: { $0.id == playlistSourceID })?.name, !name.isEmpty else { return [] }
         return [name]
     }
-    /// The names (as given in Sources) of the providers that carry the channel, drawn as labels after its name; empty with one provider.
     var sourceNames: [String] = []
     var now: Now?
     var isFavorite: Bool
-    /// The channel can have its logo changed (I4): "Change Logo" is offered in the panel.
     var canChangeLogo = false
-    /// Set when the programme the panel headlines starts later: Select on it is a reminder (I1), and Watch Live follows it.
     var reminder: Reminder?
     struct Reminder: Equatable {
         var isSet: Bool
     }
-    /// "Watch", "Resume" when this channel is playing, or "Watch Live" for a programme that starts later.
     var watchTitle: LocalizedStringResource
-    /// False for an idle event slot, which has nothing to play.
     var canWatch = true
+    var canWatchFromStart = false
+    var offersGuideTime = false
+
+    static func canWatchFromStart(channel: LiveTVChannel, headline: LiveTVProgram?, now: Date) -> Bool {
+        guard let headline, LiveTVProgramPhase(program: headline, now: now) == .onNow else { return false }
+        return channel.canReplay(headline, at: now)
+    }
+
+    static func offersGuideTime(channel: LiveTVChannel, isSearching: Bool) -> Bool {
+        !isSearching && channel.replayAvailability != nil
+    }
+
     var upcoming: [LiveTVGlassUpcomingProgram]
 }
 
-#if os(tvOS)
 import CoreUI
 import SwiftUI
 
-/// The right channel panel: header, Now, actions, Upcoming.
 struct LiveTVGlassChannelPanel: View {
     enum Control: Hashable {
-        case remind, watch, multiview, favorite, changeLogo
+        case remind, watch, multiview, favorite, changeLogo, watchFromStart, guideTime
         case upcoming(String)
+
+        static func first(showsReminder: Bool, canWatch: Bool) -> Control {
+            showsReminder ? .remind : canWatch ? .watch : .multiview
+        }
     }
 
     let content: LiveTVGlassChannelPanelContent
@@ -73,22 +72,26 @@ struct LiveTVGlassChannelPanel: View {
     let onWatch: () -> Void
     let onMultiview: () -> Void
     let onToggleFavorite: () -> Void
-    /// "Change Logo" (I4): the existing change-logo sheet. Nil when the channel's logo cannot be changed.
     var onChangeLogo: (() -> Void)?
-    /// Select on the reminder button (I1, a programme that starts later).
     var onRemind: (() -> Void)?
-    /// Select on an upcoming row (nil rows are still focusable for navigation).
+    var onWatchFromStart: (() -> Void)?
+    var onGuideTime: (() -> Void)?
     var onSelectUpcoming: ((String) -> Void)?
     let onClose: () -> Void
 
+    var lastControl: LastControl?
     @FocusState private var focused: Control?
+
+    @MainActor final class LastControl {
+        var control: Control?
+    }
     @Environment(\.liveTVGlassLayout) private var glass
 
     private var contentWidth: CGFloat { LiveTVGlassChannelPanelLayout.contentWidth(glass) }
 
-    /// The reminder button leads when the headlined programme starts later (I1: Select there is a reminder); otherwise Watch does.
     private var showsReminder: Bool { content.reminder != nil && onRemind != nil }
-    private var firstControl: Control { showsReminder ? .remind : .watch }
+    private var showsReplayActions: Bool { onWatchFromStart != nil || onGuideTime != nil }
+    private var firstControl: Control { .first(showsReminder: showsReminder, canWatch: content.canWatch) }
 
     var body: some View {
         let room = LiveTVGlassChannelPanelLayout.upcomingRoom(
@@ -96,7 +99,8 @@ struct LiveTVGlassChannelPanel: View {
             content: LiveTVGlassChannelPanelLayout.content(
                 title: content.now?.title, description: content.now?.description, hasMatchupCard: content.matchup != nil,
                 hasProviders: !content.sourceNames.isEmpty, hasTags: false,
-                isEvent: content.isEvent, hasEventService: !content.channelName.isEmpty, layout: glass),
+                isEvent: content.isEvent, hasEventService: !content.channelName.isEmpty,
+                hasReplayActions: showsReplayActions, layout: glass),
             layout: glass)
         let rows = LiveTVGlassChannelPanelLayout.upcomingRows(content.upcoming, room: room)
         LiveTVGlassUnitScale(scale: glass.uiScale) { panel(rows: rows) }
@@ -107,23 +111,22 @@ struct LiveTVGlassChannelPanel: View {
             header
             nowBlock
             actions
+            if showsReplayActions { replayActions }
             if !rows.isEmpty { upcoming(rows) }
         }
         .padding(LiveTVGlassChannelPanelLayout.padding)
         .frame(width: LiveTVGlassChannelPanelLayout.unitWidth(glass), alignment: .topLeading)
         .liveTVGlassSurface(cornerRadius: LiveTVGlassChannelPanelLayout.cornerRadius)
         .focusSection()
-        .defaultFocus($focused, firstControl)
+        .defaultFocus($focused, lastControl?.control ?? firstControl)
         .onExitCommand { TVBackConsumption.closePanel("channelPanel") { onClose() } }
-        // Left from the panel's first button (Remind Me for a later programme, else Watch) or an Upcoming row closes it; between buttons
-        // it walks. Decided from the focus the press starts from (`LiveTVGlassPanelLeftPress`), never by reading `focused` in a move
-        // handler: the same press also moves native focus, and the order of the two is not defined.
         .background { LiveTVGlassPanelLeftPressObserver(onClose: onClose) }
-        .onAppear { focused = firstControl }
+        .onAppear { focused = lastControl?.control ?? firstControl }
+        .onChange(of: focused) { _, control in
+            if let control { lastControl?.control = control }
+        }
     }
 
-    /// The mockup's header: the logo (left-aligned, 4K at its corner) with `number  name` under it; a channel with no logo shows its
-    /// name in bold over its number; an event shows only the service it streams on. Then the sources, when more than one carry it.
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let matchup = content.matchup {
@@ -132,7 +135,7 @@ struct LiveTVGlassChannelPanel: View {
             } else if content.isEvent {
                 if !content.channelName.isEmpty {
                     Text(content.channelName)
-                        .font(.system(size: 36, weight: .bold))
+                        .font(PlozzTypography.font(size: 36, weight: .bold))
                         .tracking(-0.36)
                         .lineLimit(1)
                         .frame(maxWidth: contentWidth - 60, alignment: .leading)
@@ -148,13 +151,13 @@ struct LiveTVGlassChannelPanel: View {
                 nameLine.padding(.top, 16)
             } else {
                 Text(content.channelName)
-                    .font(.system(size: 36, weight: .bold))
+                    .font(PlozzTypography.font(size: 36, weight: .bold))
                     .tracking(-0.36)
                     .lineLimit(1)
                     .frame(maxWidth: contentWidth - 60, alignment: .leading)
                 if !content.numberText.isEmpty {
                     Text(content.numberText)
-                        .font(.system(size: 27, weight: .semibold))
+                        .font(PlozzTypography.font(size: 27, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.46))
                         .padding(.top, 12)
                 }
@@ -166,7 +169,6 @@ struct LiveTVGlassChannelPanel: View {
         .padding(.bottom, content.isEvent && content.channelName.isEmpty ? 0 : 44)
     }
 
-    /// The header shows `number  name` (a matchup card or a logo above it); the source labels follow the name when they fit, else go under it.
     private var namesFollowNumber: Bool { content.matchup != nil || (!content.isEvent && content.logoURL != nil) }
 
     private var nameLine: some View {
@@ -183,7 +185,7 @@ struct LiveTVGlassChannelPanel: View {
             }
             Text(content.channelName).foregroundStyle(.white.opacity(0.7))
         }
-        .font(.system(size: 27, weight: .semibold))
+        .font(PlozzTypography.font(size: 27, weight: .semibold))
         .lineLimit(1)
     }
 
@@ -192,12 +194,11 @@ struct LiveTVGlassChannelPanel: View {
         if let now = content.now {
             VStack(alignment: .leading, spacing: 0) {
                 Text(now.title)
-                    .font(.system(size: 52, weight: .bold))
+                    .font(PlozzTypography.font(size: 52, weight: .bold))
                     .tracking(-0.78)
                     .lineLimit(LiveTVGlassChannelPanelLayout.titleLineLimit(isEvent: content.isEvent))
                     .lineSpacing(-4.8)
                     .fixedSize(horizontal: false, vertical: true)
-                    // The mockup's line-height 1.1 (57.2 a line); the font's own is 62, and the spacing above only trims between lines.
                     .padding(.vertical, -2.4)
                 HStack(spacing: 16) {
                     if let progress = now.progress {
@@ -208,12 +209,12 @@ struct LiveTVGlassChannelPanel: View {
                     }
                     Text(now.meta).monospacedDigit()
                 }
-                .font(.system(size: 29))
+                .font(PlozzTypography.font(size: 29, weight: .regular))
                 .foregroundStyle(.white.opacity(0.7))
                 .padding(.top, 16)
                 if let description = now.description, !description.isEmpty {
                     Text(description)
-                        .font(.system(size: 29))
+                        .font(PlozzTypography.font(size: 29, weight: .regular))
                         .lineSpacing(4.5)
                         .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(3)
@@ -223,7 +224,7 @@ struct LiveTVGlassChannelPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             Text("No guide information")
-                .font(.system(size: 29))
+                .font(PlozzTypography.font(size: 29, weight: .regular))
                 .foregroundStyle(.white.opacity(0.7))
         }
     }
@@ -245,8 +246,7 @@ struct LiveTVGlassChannelPanel: View {
             .disabled(!content.canWatch)
             .focused($focused, equals: .watch)
             .accessibilityIdentifier("live-tv-panel-watch")
-            .liveTVGlassLeftPressStop(showsReminder ? nil : .firstControl)
-            // A programme that starts later cannot be added to a Multiview (as in the hero), and the row has room for the reminder.
+            .liveTVGlassLeftPressStop(firstControl == .watch ? .firstControl : nil)
             if content.reminder == nil {
                 Button(action: onMultiview) {
                     LiveTVGlassActionLabel(kind: .icon(.multiview))
@@ -254,6 +254,7 @@ struct LiveTVGlassChannelPanel: View {
                 .focused($focused, equals: .multiview)
                 .accessibilityLabel(Text("Add to Multiview"))
                 .accessibilityIdentifier("live-tv-panel-multiview")
+                .liveTVGlassLeftPressStop(firstControl == .multiview ? .firstControl : nil)
             }
             Button(action: onToggleFavorite) {
                 LiveTVGlassActionLabel(kind: .icon(.star, filled: content.isFavorite))
@@ -273,6 +274,32 @@ struct LiveTVGlassChannelPanel: View {
         .buttonStyle(LiveTVGlassButtonStyle())
         .focusEffectDisabled()
         .padding(.top, 40)
+    }
+
+    private var replayActions: some View {
+        HStack(spacing: 16) {
+            if let onWatchFromStart {
+                Button(action: onWatchFromStart) {
+                    LiveTVGlassActionLabel(kind: .symbol("backward.end"))
+                }
+                .focused($focused, equals: .watchFromStart)
+                .accessibilityLabel(Text("Watch from Start"))
+                .accessibilityIdentifier("live-tv-panel-watch-from-start")
+                .liveTVGlassLeftPressStop(.firstControl)
+            }
+            if let onGuideTime {
+                Button(action: onGuideTime) {
+                    LiveTVGlassActionLabel(kind: .symbol("clock"))
+                }
+                .focused($focused, equals: .guideTime)
+                .accessibilityLabel(Text("Guide time"))
+                .accessibilityIdentifier("live-tv-panel-guide-time")
+                .liveTVGlassLeftPressStop(onWatchFromStart == nil ? .firstControl : nil)
+            }
+        }
+        .buttonStyle(LiveTVGlassButtonStyle())
+        .focusEffectDisabled()
+        .padding(.top, 16)
     }
 
     private func upcoming(_ rows: [LiveTVGlassUpcomingRow]) -> some View {
@@ -299,15 +326,13 @@ struct LiveTVGlassChannelPanel: View {
 
     private func sectionLabel(_ text: LocalizedStringResource, height: CGFloat) -> some View {
         Text(text)
-            .font(.system(size: 23, weight: .semibold))
+            .font(PlozzTypography.font(size: 23, weight: .semibold))
             .foregroundStyle(.white.opacity(0.46))
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .bottomLeading)
             .padding(.bottom, 6)
     }
 }
 
-/// The mockup's `.abtn`: Watch is a white pill with dark ink at rest and focused; the round buttons are dark glass at rest and turn white
-/// when focused. Glyphs are the mockup's own, at its 1.7 stroke.
 private struct LiveTVGlassActionLabel: View {
     enum Kind { case pill(LocalizedStringResource), reminder(isSet: Bool), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false), symbol(String) }
     let kind: Kind
@@ -344,14 +369,14 @@ private struct LiveTVGlassActionLabel: View {
         case let .pill(title):
             HStack(spacing: 12) {
                 glyph(.play, size: 27.6, filled: true)
-                Text(title).font(.system(size: 24, weight: .semibold)).tracking(-0.12)
+                Text(title).font(PlozzTypography.font(size: 24, weight: .semibold)).tracking(-0.12)
             }
             .foregroundStyle(Color.black)
             .padding(.leading, 24)
             .padding(.trailing, 30)
         case let .reminder(isSet):
             Image(systemName: isSet ? "bell.fill" : "bell")
-                .font(.system(size: 26, weight: .semibold))
+                .font(PlozzTypography.font(size: 26, weight: .semibold))
                 .foregroundStyle(isFocused ? Color.black : Color.white)
                 .frame(width: 60)
         case let .icon(glyph, filled):
@@ -360,7 +385,7 @@ private struct LiveTVGlassActionLabel: View {
                 .frame(width: 60)
         case let .symbol(name):
             Image(systemName: name)
-                .font(.system(size: 26, weight: .regular))
+                .font(PlozzTypography.font(size: 26, weight: .regular))
                 .foregroundStyle(isFocused ? Color.black : Color.white)
                 .frame(width: 60)
         }
@@ -374,7 +399,6 @@ private struct LiveTVGlassActionLabel: View {
     }
 }
 
-/// The providers that carry the channel (mockup `tag("m", …, 20)`): quiet filled labels, 1.5 em tall, bold, one line.
 struct LiveTVGlassSourceLabels: View {
     let names: [String]
     var fontSize: CGFloat = 20
@@ -383,7 +407,7 @@ struct LiveTVGlassSourceLabels: View {
         HStack(spacing: fontSize * 0.5) {
             ForEach(Array(names.enumerated()), id: \.offset) { _, name in
                 Text(verbatim: name)
-                    .font(.system(size: fontSize, weight: .semibold))
+                    .font(PlozzTypography.font(size: fontSize, weight: .semibold))
                     .tracking(fontSize * 0.01)
                     .foregroundStyle(.white.opacity(0.9))
                     .lineLimit(1)
@@ -403,12 +427,12 @@ private struct LiveTVGlassUpcomingLabel: View {
     var body: some View {
         HStack(spacing: 20) {
             Text(program.title)
-                .font(.system(size: 29, weight: isFocused ? .semibold : .medium))
+                .font(PlozzTypography.font(size: 29, weight: isFocused ? .semibold : .medium))
                 .foregroundStyle(.white.opacity(isFocused ? 1 : 0.85))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(program.timeText)
-                .font(.system(size: 29).monospacedDigit())
+                .font(PlozzTypography.font(size: 29, weight: .regular).monospacedDigit())
                 .foregroundStyle(.white.opacity(isFocused ? 0.7 : 0.46))
         }
         .padding(.horizontal, 20)
@@ -441,5 +465,4 @@ private struct LiveTVGlassUpcomingLabel: View {
     .padding(40)
     .background(Color.black)
 }
-#endif
 #endif

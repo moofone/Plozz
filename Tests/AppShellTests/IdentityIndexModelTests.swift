@@ -4,12 +4,6 @@ import XCTest
 import CoreModels
 @testable import AppShell
 
-/// Unit tests for ``IdentityIndexModel`` — the eager cross-server identity-index
-/// facet split out of ``AppState``. These cover the deterministic seams that don't
-/// require a live ``MediaProvider``: the injected dependency closures are consulted,
-/// an empty active-account set is a safe no-op, and reset leaves an empty snapshot.
-/// The full warm-with-provider fan-out remains covered by the existing AppShell
-/// identity tests exercising it through AppState.
 @MainActor
 final class IdentityIndexModelTests: XCTestCase {
 
@@ -68,6 +62,119 @@ final class IdentityIndexModelTests: XCTestCase {
         let request = try XCTUnwrap(inbox.take(XCTUnwrap(inbox.pendingID), for: "viewer"))
         let results = try await model.resolveMediaLink(request, accounts: [source])
         XCTAssertEqual(results.map(\.id), [show.id])
+    }
+
+    func testSiriRequestPrefersAnExactTitleAndNeverGuessesFromPartOfOne() async throws {
+        final class Source: SiriVideoCatalogSource {
+            var siriVideoSession: SiriVideoCatalog.Session?
+        }
+        let film = MediaItem(id: "1", title: "Scary Movie", kind: .movie, libraryID: "films")
+        let sequel = MediaItem(id: "2", title: "Dune: Part Two", kind: .movie, libraryID: "films")
+        let personNamedFilm = MediaItem(id: "3", title: "Bill Murray", kind: .movie, libraryID: "films")
+        let account = resolved("a", movies: [film, sequel, personNamedFilm])
+        let model = makeModel(accounts: { [account] }).0
+        let source = Source(), catalog = SiriVideoCatalog()
+        catalog.source = source
+        source.siriVideoSession = .init(profile: "A", authorization: "accounts", accounts: [account], disabledLibraries: [], index: model)
+        for (words, expected) in [
+            ("scary movie", ["1"]),
+            ("play scary movie", ["1"]),
+            ("watch dune: part two", ["2"]),
+            ("dune", []),
+            ("comedies", []),
+            ("play comedies with bill murray", [])
+        ] {
+            let found = try await catalog.find(words)
+            XCTAssertEqual(found.map(\.item.id), expected, words)
+        }
+        source.siriVideoSession = nil
+        do {
+            _ = try await catalog.find("scary movie")
+            XCTFail("A locked profile must not answer.")
+        } catch { XCTAssertEqual(error as? AppError, .accessRestricted) }
+    }
+
+    func testSiriPlaySelectionProducesTopHitsConfirmationQueryWithoutAutoPlaying() async throws {
+        final class Source: SiriVideoCatalogSource {
+            var siriVideoSession: SiriVideoCatalog.Session?
+        }
+        let heat = MediaItem(id: "h1", title: "Heat", kind: .movie, libraryID: "films")
+        let scary = MediaItem(id: "s1", title: "Scary Movie", kind: .movie, libraryID: "films")
+        let groundhog = MediaItem(
+            id: "g1", title: "Groundhog Day", kind: .movie, genres: ["Comedy"],
+            providerIDs: ["Tmdb": "137"], libraryID: "films"
+        )
+        let ownedGroundhog = MediaItem(
+            id: "g1", title: "Groundhog Day", kind: .movie, genres: ["Comedy"],
+            providerIDs: ["Tmdb": "137"], locallyValidatedPlayableSource: true,
+            sourceAccountID: "a", libraryID: "films"
+        )
+        let account = resolved("a", movies: [heat, scary, groundhog])
+        let model = makeModel(accounts: { [account] }).0
+        let searchCatalog = MediaSearchCatalog(
+            resolve: { _, filters in
+                var resolvedFilters = filters
+                resolvedFilters.people = [.init(tmdbID: 1532, name: "Bill Murray", role: .cast)]
+                return MediaSearchResolution(filters: resolvedFilters)
+            },
+            discover: { _, kind, _ in
+                guard kind == .movie else { return MediaSearchDiscoveryPage(items: [], next: nil) }
+                return MediaSearchDiscoveryPage(items: [groundhog], next: nil)
+            },
+            matchLibrary: { items in
+                items.map { $0.id == groundhog.id ? ownedGroundhog : $0 }
+            }
+        )
+        let source = Source(), catalog = SiriVideoCatalog()
+        catalog.source = source
+        func session(_ viewer: String) -> SiriVideoCatalog.Session {
+            .init(profile: viewer, authorization: "accounts", accounts: [account],
+                  disabledLibraries: [], index: model, searchCatalog: searchCatalog)
+        }
+        source.siriVideoSession = session("A")
+
+        // Exact title match resolves to the title without enqueueing direct playback.
+        let heatFound = try await catalog.find("Heat")
+        let heatEntry = try XCTUnwrap(heatFound.first)
+        let heatQuery = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+        XCTAssertEqual(heatQuery, "Heat")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Command-prefixed exact match strips the command verb via literal title match.
+        let scaryFound = try await catalog.find("play scary movie")
+        let scaryEntry = try XCTUnwrap(scaryFound.first)
+        let scaryQuery = try await catalog.searchQueryForPlayConfirmation(id: scaryEntry.id, kind: .movie)
+        XCTAssertEqual(scaryQuery, "Scary Movie")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Natural-language request keeps the full phrase so Search displays filtered Top Hits.
+        let comedyFound = try await catalog.find("comedies with Bill Murray")
+        let comedyEntry = try XCTUnwrap(comedyFound.first)
+        XCTAssertEqual(comedyEntry.item.id, "g1")
+        let comedyQuery = try await catalog.searchQueryForPlayConfirmation(id: comedyEntry.id, kind: .movie)
+        XCTAssertEqual(comedyQuery, "comedies with Bill Murray")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Profile switch before confirmation rejects access and leaks nothing.
+        _ = try await catalog.find("Heat")
+        source.siriVideoSession = session("B")
+        do {
+            _ = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+            XCTFail("A switched profile must not resolve the previous viewer's play confirmation")
+        } catch {
+            XCTAssertEqual(error as? AppError, .accessRestricted)
+        }
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Profile lock before confirmation rejects access and leaks nothing.
+        source.siriVideoSession = nil
+        do {
+            _ = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+            XCTFail("A locked profile must not resolve a play confirmation")
+        } catch {
+            XCTAssertEqual(error as? AppError, .accessRestricted)
+        }
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
     }
 
     func testSiriEntitiesAreBoundToViewerCopyAndLiveLibraryScope() async throws {
@@ -210,7 +317,6 @@ final class IdentityIndexModelTests: XCTestCase {
         let b = resolved("b", movies: [movie("123", account: "b", tmdb: "1")])
         let model = makeWarmModel(namespace: uniqueNamespace(), accounts: { [a, b] })
         func link(_ version: String) throws -> MediaDeepLink {
-            // The sending install signed in independently and has a different local UUID.
             let sender = Account(id: UUID().uuidString, from: a.provider.session)
             return try XCTUnwrap(MediaDeepLink.parse(XCTUnwrap(MediaDeepLink.itemURL(
                 accountID: sender.mediaLinkSourceID, itemID: "123", versionID: version
@@ -301,8 +407,6 @@ final class IdentityIndexModelTests: XCTestCase {
 
         model.warmIdentityIndex()
 
-        // The injected active-accounts closure is consulted exactly once, and with
-        // an empty set the warm returns early: nothing publishes, snapshot stays empty.
         XCTAssertEqual(activeAccountsCalls, 1)
         XCTAssertEqual(publishCount(), 0)
         XCTAssertTrue(model.identitySnapshot.isEmpty)
@@ -359,30 +463,17 @@ final class IdentityIndexModelTests: XCTestCase {
         model.reset()
         XCTAssertTrue(model.identitySnapshot.isEmpty)
         XCTAssertTrue(model.identitySnapshotStore.current.isEmpty)
-        // reset must not trigger a publish/outbox re-drain.
         XCTAssertEqual(publishCount(), 0)
     }
 
     func testSourcesProviderIsSendableAndStable() {
         let (model, _) = makeModel()
-        // The @Sendable accessor is derived from the snapshot store; two reads yield
-        // usable closures (the store, not AppState, owns this now).
         let provider = model.identitySourcesProvider
         _ = provider  // callable handle exists without touching AppState
     }
 
     // MARK: - Concurrency-guard coverage (warm lifecycle)
-    //
-    // These drive the real `warmIdentityIndex` async lifecycle through a controllable
-    // fake `MediaProvider`, so the facet's *whole point* — the generation / revision
-    // supersession that keeps a stale or superseded scan from clobbering the live
-    // snapshot — is exercised against observable outcomes (`identitySnapshot` /
-    // `identitySnapshotStore`), not private state. Persistence uses the model's real
-    // `FileIdentityIndexStore` under a unique per-test namespace (cleaned up in
-    // tearDown). The gated-store cases below additionally exercise pending I/O.
 
-    /// Namespaces whose persisted index file this test wrote, removed after each test
-    /// so a real cache file never leaks between runs.
     private var createdNamespaces: [String] = []
 
     override func tearDown() {
@@ -472,10 +563,6 @@ final class IdentityIndexModelTests: XCTestCase {
         )
     }
 
-    /// Polls `condition` on the main actor until it's true or the timeout elapses,
-    /// yielding + briefly sleeping between checks so concurrent warm work (which runs
-    /// off the main actor) can make progress. Returns the final result so callers can
-    /// assert on it.
     @discardableResult
     private func waitUntil(timeout: TimeInterval = 5, _ condition: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -486,20 +573,12 @@ final class IdentityIndexModelTests: XCTestCase {
         return await condition()
     }
 
-    /// Gives an already-released (or superseded/cancelled) warm task a real window to
-    /// run its resumed continuations, so a test asserting a stale wave did NOT publish
-    /// has actually let that wave attempt to.
     private func settle() async {
         for _ in 0..<40 { await Task.yield() }
         try? await Task.sleep(nanoseconds: 8_000_000) // 8ms
         for _ in 0..<40 { await Task.yield() }
     }
 
-    /// A newer warm wave supersedes an older still-in-flight one: the stale wave's
-    /// eventual completion must not overwrite the newer snapshot. Account "a"'s scan is
-    /// gated mid-flight (suspended in `libraries()` before any ingest); a second wave
-    /// for a different active set {b} completes and publishes; releasing the stale "a"
-    /// wave must leave the snapshot at {b}.
     func testNewerWarmWaveSupersedesStaleInFlightWarm() async {
         let namespace = uniqueNamespace()
         let gate = IdentityWarmGate()
@@ -513,13 +592,11 @@ final class IdentityIndexModelTests: XCTestCase {
         XCTAssertTrue(reachedGate, "warm should reach account a's gated scan")
         XCTAssertTrue(model.identitySnapshot.isEmpty, "nothing published yet — a is gated before ingest")
 
-        // Supersede with a newer wave over a different active set.
         active = [resolved("b", kind: .plex, movies: [movie("b1", account: "b", tmdb: "200")])]
         model.warmIdentityIndex()
         let publishedB = await waitUntil { model.identitySnapshot.indexedAccountIDs == ["b"] }
         XCTAssertTrue(publishedB, "the newer wave should publish {b}")
 
-        // Release the superseded wave; it must not clobber the newer snapshot.
         await gate.release()
         await settle()
         await model.waitForIdentityWarm()
@@ -530,9 +607,6 @@ final class IdentityIndexModelTests: XCTestCase {
         XCTAssertFalse(model.identitySnapshot.indexedAccountIDs.contains("a"))
     }
 
-    /// `reset()` (a profile switch) supersedes an in-flight warm: a scan still running
-    /// against the OLD profile's index must not repopulate the freshly-emptied
-    /// snapshot when it resumes.
     func testResetSupersedesInFlightWarmLeavingEmptySnapshot() async {
         let namespace = uniqueNamespace()
         let gate = IdentityWarmGate()
@@ -556,11 +630,6 @@ final class IdentityIndexModelTests: XCTestCase {
         XCTAssertTrue(model.identitySnapshotStore.current.isEmpty)
     }
 
-    /// The first warm of a fresh model restores persisted membership (the B2 seed) and
-    /// prunes it to the still-active accounts (B3): model A warms {a,b} and persists;
-    /// model B — active set narrowed to {a}, with an unavailable provider — can
-    /// only end up with an indexed account via the persisted restore, and "b" must not
-    /// be resurrected.
     func testFirstWarmRestoresPersistedMembershipPrunedToActiveAccounts() async {
         let namespace = uniqueNamespace()
 
@@ -578,8 +647,6 @@ final class IdentityIndexModelTests: XCTestCase {
         let persisted = await waitUntil { FileManager.default.fileExists(atPath: fileURL.path) }
         XCTAssertTrue(persisted, "the warm wave should persist membership to disk")
 
-        // Failed discovery preserves restored membership. A successful empty
-        // inventory would instead authoritatively remove it.
         let modelB = makeWarmModel(namespace: namespace, accounts: {
             [self.resolved("a", movies: [], librariesUnavailable: true)]
         })
@@ -593,8 +660,6 @@ final class IdentityIndexModelTests: XCTestCase {
         )
     }
 
-    /// Concurrent account completions must not publish an older snapshot over a
-    /// newer one. The final snapshot must carry both accounts.
     func testWarmGrowsIndexToIncludeAllActiveAccounts() async {
         let namespace = uniqueNamespace()
         let model = makeWarmModel(namespace: namespace, accounts: {
@@ -610,9 +675,6 @@ final class IdentityIndexModelTests: XCTestCase {
         await model.waitForIdentityWarm()
     }
 
-    /// Repeated `warmIdentityIndex` calls cancel and replace the prior in-flight task
-    /// (no double-publish, no crash): several back-to-back waves must converge on the
-    /// active account and fire the post-publish hook at least once.
     func testRepeatedWarmCancelsPriorTaskAndConvergesWithoutCrash() async {
         let namespace = uniqueNamespace()
         var publishes = 0
@@ -839,9 +901,6 @@ private final class GatedIdentityStore: IdentityIndexStoring, @unchecked Sendabl
     }
 }
 
-/// A one-shot suspension gate an actor-isolated warm can await, so a test can hold a
-/// scan mid-flight, mutate the model (supersede / reset), then release it and assert
-/// the stale wave doesn't clobber the live snapshot.
 private actor IdentityWarmGate {
     private var released = false
     private var waiter: CheckedContinuation<Void, Never>?
@@ -850,7 +909,6 @@ private actor IdentityWarmGate {
 
     func recordScope() { scopes.append(IdentityEnrichment.isBackgroundScan) }
 
-    /// Suspends the caller until `release()` (returns immediately if already released).
     func wait() async {
         didEnter = true
         if released { return }
@@ -864,15 +922,9 @@ private actor IdentityWarmGate {
         waiter = nil
     }
 
-    /// Whether a caller has reached `wait()` yet (the warm has entered the gated scan).
     func entered() -> Bool { didEnter }
 }
 
-/// A minimal `MediaProvider` returning a fixed movie set from a single movie library,
-/// with an optional gate suspending `libraries()` so a test can hold the scan
-/// mid-flight. Everything else is an empty/throwing stub — the identity warm only
-/// consumes `libraries()` + `items(in:kind:page:)` (and `item(id:)` for guid-less
-/// enrichment, which the test items never need).
 private final class FakeIndexProvider: MediaProvider, @unchecked Sendable {
     let kind: ProviderKind
     let session: UserSession

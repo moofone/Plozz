@@ -24,8 +24,6 @@ public struct PlayerEpisodeEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Browses episodes across seasons without fetching an entire long-running show.
-/// The loaded range remains contiguous and expands only when its edges are seen.
 @MainActor
 @Observable
 public final class PlayerEpisodeBrowser {
@@ -42,6 +40,7 @@ public final class PlayerEpisodeBrowser {
     public private(set) var nextSeasonIndex: Int?
 
     private let provider: any MediaProvider
+    private var playingSeriesID: String?
     private var initialSeasonID: String?
     private let initialEpisodeID: String
     private let accountID: String?
@@ -80,8 +79,8 @@ public final class PlayerEpisodeBrowser {
         for task in loads.values { task.cancel() }
     }
 
-    /// A replacement view must wait for the cancelled request to drain, then
-    /// restart it. Returning merely because `isLoading` is true strands its tab.
+    /// A cancelled load can still hold `isLoading` when the replacement view appears. Returning
+    /// early leaves that tab without a request.
     private func runLoad(_ load: Load) async {
         while !Task.isCancelled, !isStopped {
             let task: Task<Void, Never>
@@ -115,7 +114,6 @@ public final class PlayerEpisodeBrowser {
         loadError = nil
         HandoffDiagnostics.emit("episodes LOAD_BEGIN")
         do {
-            // Source selection can retain another server's parent IDs on the opening card.
             let playing = try await provider.item(id: initialEpisodeID)
             try Task.checkCancellation()
             guard playing.id == initialEpisodeID, playing.kind == .episode else {
@@ -125,11 +123,12 @@ public final class PlayerEpisodeBrowser {
                 throw AppError.notFound
             }
             initialSeasonID = playing.seasonID
+            playingSeriesID = seriesID
             let all = try await provider.children(of: seriesID)
             try Task.checkCancellation()
             seasons = all.filter { $0.kind == .season }
             if seasons.isEmpty {
-                episodes = all.filter { $0.kind == .episode }.map {
+                episodes = all.filter(EpisodeSequence.isPlaybackCandidate).map {
                     entry(for: $0, season: nil)
                 }
             } else {
@@ -228,9 +227,11 @@ public final class PlayerEpisodeBrowser {
 
     private func entries(in index: Int) async throws -> [PlayerEpisodeEntry] {
         let season = seasons[index]
-        let members = try await provider.children(of: season.id)
+        let members = try await EpisodeChildListing.fetch(
+            from: provider, containerID: season.id, seriesID: playingSeriesID
+        ).items
         try Task.checkCancellation()
-        return members.filter { $0.kind == .episode }.map {
+        return members.filter(EpisodeSequence.isPlaybackCandidate).map {
             entry(for: $0, season: season)
         }
     }

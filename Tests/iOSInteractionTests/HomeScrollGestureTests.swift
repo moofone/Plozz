@@ -14,7 +14,6 @@ final class HomeScrollGestureTests: XCTestCase {
         profile.doubleTap()
         let edit = app.buttons["home-profile-edit"]
         XCTAssertFalse(app.buttons["home-edit-done"].exists)
-        if !edit.exists { profile.tap() }
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertFalse(app.staticTexts["Dense Home"].exists)
         XCTAssertTrue(app.buttons["home-profile-settings"].exists)
@@ -50,7 +49,6 @@ final class HomeScrollGestureTests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: artwork.coordinate(withNormalizedOffset: .init(dx: 0.2, dy: 0.3)))
             let paged = expectation(for: NSPredicate(format: "value == %@", "Striped Horizon"), evaluatedWith: artwork)
             wait(for: [paged], timeout: 5)
-            // Near the corner of the 44-point control, the active artwork used to take the tap.
             app.buttons["home-profile-menu"].coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
                 .withOffset(.init(dx: 19, dy: 19)).tap()
         } else {
@@ -67,23 +65,35 @@ final class HomeScrollGestureTests: XCTestCase {
         XCTAssertTrue(hero.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertFalse(app.buttons["home-hero-play"].exists)
         XCTAssertFalse(app.buttons["home-hero-artwork-detail"].exists)
-        checkMinuteHero(app, minimumSpan: 0.7)
+        let previewSpan = 0.85 * hero.frame.width / app.frame.width
+        let previewRows = checkMinuteHero(app, minimumSpan: previewSpan)
         tap("home-edit-done")
         let original = app.buttons["home-hero-artwork-detail"].firstMatch
         XCTAssertTrue(original.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertEqual(original.value as? String, "Striped Horizon")
+        if app.frame.height > app.frame.width {
+            let homeRows = checkMinuteHero(app, minimumSpan: 0.7)
+            XCTAssertGreaterThan(homeRows, previewRows, "Done should expand the painted preview into the Home hero")
+        }
     }
 
     func testEditHomeAddsCustomAndExistingRowsFromLeadingToolbarMenu() {
         let (app, tap) = openEditor()
-        let add = app.navigationBars.buttons["home-edit-add"]
+        let add = app.buttons["home-edit-add"]
+        let options = app.buttons["home-edit-options"]
+        let done = app.buttons["home-edit-done"]
         XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(add.label, "Add row")
-        XCTAssertGreaterThan(add.frame.width, app.buttons["home-edit-options"].frame.width + 30,
-                             "The toolbar must show the Add row text, not just a plus.")
-        XCTAssertLessThan(add.frame.midX, app.frame.midX)
-        XCTAssertGreaterThan(app.buttons["home-edit-options"].frame.midX, app.frame.midX)
-        XCTAssertLessThan(app.buttons["home-edit-options"].frame.midX, app.buttons["home-edit-done"].frame.midX)
+        let vertical = options.frame.maxY <= done.frame.minY
+        if vertical {
+            XCTAssertEqual(add.frame.midX, options.frame.midX, accuracy: 2, "Add must not create a second toolbar.")
+            XCTAssertLessThan(add.frame.midY, options.frame.midY)
+        } else {
+            XCTAssertGreaterThan(add.frame.width, options.frame.width + 30)
+            XCTAssertLessThan(add.frame.midX, app.frame.midX)
+            XCTAssertGreaterThan(options.frame.midX, app.frame.midX)
+            XCTAssertLessThan(options.frame.midX, done.frame.midX)
+        }
         XCTAssertFalse(app.buttons["home-edit-hero"].exists, "A disabled hero must not reserve an editor slot.")
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home-edit-home-"))
         let first = rows.firstMatch
@@ -95,7 +105,11 @@ final class HomeScrollGestureTests: XCTestCase {
         XCTAssertNotEqual(app.buttons["home-edit-home-upcoming"].value as? String, empty)
         let frame = first.frame
         XCTAssertEqual(frame.minX, 20, accuracy: 2)
-        XCTAssertEqual(app.frame.maxX - frame.maxX, 20, accuracy: 2)
+        if vertical {
+            XCTAssertLessThan(frame.maxX, options.frame.minX)
+        } else {
+            XCTAssertEqual(app.frame.maxX - frame.maxX, 20, accuracy: 2)
+        }
         XCTAssertEqual(rows.element(boundBy: 1).frame.minY - frame.maxY, frame.minX, accuracy: 1)
         let id = first.identifier
         let restoreID = id.replacingOccurrences(of: "home-edit-", with: "home-add-")
@@ -248,7 +262,6 @@ final class HomeScrollGestureTests: XCTestCase {
         if app.buttons["Cancel"].exists {
             tap("Cancel")
         } else {
-            // The editor and its options sheet each expose a dismiss region on iPad.
             app.coordinate(withNormalizedOffset: .init(dx: 0.05, dy: 0.95)).tap()
         }
         XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
@@ -326,7 +339,6 @@ final class HomeScrollGestureTests: XCTestCase {
 
         var pass = 0
         measure(metrics: [metric], options: options) {
-            // Repeat from the same shelf in the same process, including XCTest's discarded warm-up.
             top.tap()
             let before = snapshot()
             XCTAssertEqual(before["y"], 0)
@@ -334,8 +346,6 @@ final class HomeScrollGestureTests: XCTestCase {
             if pass == 0 { self.checkPaintedPosters(app, name: "before") }
             startMeasuring()
             start.press(forDuration: 0.03, thenDragTo: end, withVelocity: 2500, thenHoldForDuration: 0)
-            // The signpost, not this wait, delimits UIKit's dragging + deceleration.
-            // Don't inspect frames, AX elements, offsets, or screenshots while UIKit is scrolling.
             Thread.sleep(forTimeInterval: 3)
             stopMeasuring()
             let after = snapshot()
@@ -361,9 +371,6 @@ final class HomeScrollGestureTests: XCTestCase {
         try measureDuringPublication(calibrate: true)
     }
 
-    /// One fresh normal process. Six alternating startup swipes; the final pair follows
-    /// the identical path after delivery completes. All eight have endpoint/clock evidence,
-    /// though XCTest discards the first signpost sample as its warm-up.
     func testMinuteHeroProgressiveAndSettledSwipes() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -411,14 +418,10 @@ final class HomeScrollGestureTests: XCTestCase {
         let options = XCTMeasureOptions()
         options.iterationCount = 7
         options.invocationOptions = [.manuallyStart, .manuallyStop]
-        // Aim just before absolute release deadlines. The fixture never knows about
-        // these targets. Only observed UIKit motion + completed publication count.
         let targetMs = [0, 10_400, 19_400, 28_400, 37_400, 49_400, 63_000, 71_000]
         var i = 0, overlaps = 0
         measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
             let forward = i.isMultiple(of: 2), settled = i >= 6
-            // Return paths can coast to a slightly different offset. Reset only between
-            // pairs, outside the interval, to compare forward passes from the same origin.
             if forward && i > 0 { app.buttons["dense-top"].tap() }
             if i == 6 { Thread.sleep(forTimeInterval: max(0, Double(origin + 61_000 - now()) / 1_000)) }
             let before = self.snapshot(inspect)
@@ -473,19 +476,21 @@ final class HomeScrollGestureTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(overlaps, 2, "Require multiple independent in-motion row AND artwork deliveries")
     }
 
-    private func checkMinuteHero(_ app: XCUIApplication, minimumSpan: Double = 0) {
+    @discardableResult
+    private func checkMinuteHero(_ app: XCUIApplication, minimumSpan: Double = 0) -> Int {
         let shot = app.screenshot(), w = 96, h = 144
         let a = XCTAttachment(screenshot: shot)
         a.name = "minute-painted-hero"; a.lifetime = .keepAlways; add(a)
-        guard let image = shot.image.cgImage else { return XCTFail("No hero screenshot") }
+        guard let image = shot.image.cgImage else {
+            XCTFail("No hero screenshot")
+            return 0
+        }
         var rgba = [UInt8](repeating: 0, count: w*h*4)
         let matches = rgba.withUnsafeMutableBytes { raw -> Int in
             guard let c = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
                                     bytesPerRow: w*4, space: CGColorSpaceCreateDeviceRGB(),
                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 0 }
             c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            // A signed magenta/cyan transition repeated across a scan line distinguishes
-            // this specific painted backdrop from labels, skeletons or the shelf bands.
             let bytes = raw.bindMemory(to: UInt8.self)
             return (0..<h).filter { row in
                 var previous = 0, changes = 0, first = w, last = 0
@@ -504,6 +509,7 @@ final class HomeScrollGestureTests: XCTestCase {
             }.count
         }
         XCTAssertGreaterThan(matches, 8, "Shipping hero did not paint the local striped backdrop")
+        return matches
     }
 
     private func snapshot(_ inspect: XCUIElement) -> [String: Int] {
@@ -528,7 +534,6 @@ final class HomeScrollGestureTests: XCTestCase {
         options.invocationOptions = [.manuallyStart, .manuallyStop]
         var processes: Set<Int> = []
         measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric, XCTHitchMetric(application: app)], options: options) {
-            // Fresh process, Home model and decoded-image cache for EVERY traversal, including XCTest's warm-up.
             app.launch()
             defer { app.terminate() }
             let inspect = app.buttons["dense-inspect"]
@@ -553,8 +558,6 @@ final class HomeScrollGestureTests: XCTestCase {
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
             let firstFour = before
             self.checkPaintedPosters(app, name: "cold-before-\(processes.count)")
-            // A model publication can precede layout (including removal of confirmed-empty global rows).
-            // Keep the first observation as evidence; sample the rendered extent after the screenshot.
             before = self.snapshot(inspect)
             XCTAssertEqual(before["rows"], 4)
             XCTAssertEqual(before["loading"], 1)
@@ -587,7 +590,6 @@ final class HomeScrollGestureTests: XCTestCase {
         }
     }
 
-    /// Validate the shipping poster images, not merely the existence of image views (or a loading skeleton).
     private func checkPaintedPosters(_ element: XCUIElement, name: String) {
         let shot = element.screenshot()
         let attachment = XCTAttachment(screenshot: shot)

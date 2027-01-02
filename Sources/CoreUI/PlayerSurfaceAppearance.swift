@@ -27,8 +27,17 @@ public extension EnvironmentValues {
     #endif
 }
 
+#if os(tvOS)
+public extension PlozzFrostedSurface {
+    static func playerFill(raised: Bool = false, reduceTransparency: Bool) -> Color {
+        let level = raised ? 0.36 : transportOpacity
+        let opacity = reduceTransparency ? 1.0 : (raised ? 0.92 : 0.85)
+        return Color(white: level / opacity).opacity(opacity)
+    }
+}
+#endif
+
 public extension View {
-    /// Scope television playback chrome, not the window or the browsing theme.
     @ViewBuilder
     func playerPlatformAppearance() -> some View {
         #if os(tvOS)

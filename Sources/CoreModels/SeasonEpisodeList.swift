@@ -28,6 +28,14 @@ public enum SeasonEpisodeAvailability: Equatable, Sendable {
         }
     }
 
+    public static func localReleaseDay(_ airDate: Date, calendar: Calendar = .current) -> Date? {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = calendar.timeZone
+        return local.date(from: utc.dateComponents([.year, .month, .day], from: airDate))
+    }
+
     public static func scheduled(
         airDate: Date?,
         hasTime: Bool = false,
@@ -40,9 +48,7 @@ public enum SeasonEpisodeAvailability: Equatable, Sendable {
         localCalendar.timeZone = calendar.timeZone
         let localDate: Date
         if !hasTime && calendarDayStoredInUTC {
-            var utc = Calendar(identifier: .gregorian)
-            utc.timeZone = .gmt
-            guard let date = localCalendar.date(from: utc.dateComponents([.year, .month, .day], from: airDate))
+            guard let date = localReleaseDay(airDate, calendar: localCalendar)
             else { return .releaseDateUnknown }
             localDate = date
         } else {
@@ -81,8 +87,6 @@ public struct SeasonEpisodeCoverage: Equatable, Sendable {
     }
 }
 
-/// Matches an authoritative roster to one source's real library entries. A
-/// numbering conflict falls back to the library list instead of inventing gaps.
 public struct SeasonEpisodeList: Equatable, Sendable {
     public let rows: [SeasonEpisodeRow]
     public let coverage: SeasonEpisodeCoverage?
@@ -167,8 +171,6 @@ public struct SeasonEpisodeList: Equatable, Sendable {
                     conflict = true
                     continue
                 }
-                // Only an explicit server range can cover multiple episodes.
-                // Iterate actual metadata entries, never synthesize numeric gaps.
                 for (number, id) in byNumber where number >= start && number <= end {
                     matched[id, default: []].append(episode)
                 }

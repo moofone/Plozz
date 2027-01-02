@@ -25,6 +25,8 @@ public struct ArtworkSettingsControls: View {
                 .settingsHelperText()
             ArtworkPresetPicker(settings: $cards.artwork)
             SettingsControlGroup { customizationLink }
+            SettingsControlGroup { plainTextTitles }
+            SettingsControlGroup { videoPreviews }
         }
         #else
         Section {
@@ -40,7 +42,34 @@ public struct ArtworkSettingsControls: View {
             customizationLink
         }
         .padding(.top, 16)
+        SettingsSectionGroup { plainTextTitles }
+            .settingsSearchGroup(["plain-text-titles"])
+        SettingsSectionGroup { videoPreviews }
+            .settingsSearchGroup(["personal-video-previews"])
         #endif
+    }
+
+    private var videoPreviews: some View {
+        Toggle("Generate thumbnails for Personal Videos", isOn: $cards.artwork.generatesVideoPreviews)
+            .accessibilityIdentifier("personal-video-previews")
+            .settingsSearchAnchor("personal-video-previews")
+    }
+
+    private var plainTextTitles: some View {
+        Toggle(isOn: $cards.artwork.usesPlainTextTitles) {
+            let title = Text("Replace logos with plain text titles")
+            #if os(iOS)
+            ViewThatFits(in: .horizontal) {
+                title.fixedSize()
+                title.fontWidth(.condensed).fixedSize()
+                title
+            }
+            #else
+            title
+            #endif
+        }
+        .accessibilityIdentifier("plain-text-titles")
+        .settingsSearchAnchor("plain-text-titles")
     }
 
     private var customizationLink: some View {

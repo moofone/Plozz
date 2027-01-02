@@ -17,16 +17,11 @@ struct IPTVRecord: Codable, Sendable {
     var guideLanguage: String?
     var channelNumber: Int?
     var isLive = false
-    /// Fingerprint of the provider's listing entry this record was derived from. A refreshed
-    /// listing re-derives only entries whose stamp changed; unchanged ones keep their details.
     var listingStamp: String?
-    /// The movie or series name exactly as the panel lists it, kept so a title without an id can be searched for
-    /// on TMDB with what the cleaned title drops (a second title in its own script, event dates, the `SOC` code).
     var listingName: String?
+    var replay: IPTVReplaySource?
 }
 
-/// Order-independent fingerprint of a whole listing (ids + stamps). Equal fingerprints mean the
-/// provider's catalogue listing did not change, so nothing derived from it needs rebuilding.
 struct IPTVListingFingerprint {
     private(set) var count = 0
     private var sum: UInt64 = 0
@@ -43,18 +38,42 @@ struct IPTVListingFingerprint {
     var text: String { "\(count):\(String(sum, radix: 16))" }
 }
 
-/// Confined to IPTVClient. Pages are decoded on demand; credential-bearing
-/// delivery URLs are sealed separately from the searchable catalogue columns.
+enum IPTVReplaySource: Codable, Sendable {
+    case xtream(LiveTVReplayAvailability, hls: Bool)
+    case playlist(M3UReplayTemplate)
+
+    var availability: LiveTVReplayAvailability {
+        switch self {
+        case .xtream(let availability, _): availability
+        case .playlist(let template): template.availability
+        }
+    }
+}
+
 final class IPTVCatalog {
     enum Table: String { case entries, incoming }
     private(set) var db: OpaquePointer?
+    private(set) var instanceID = UUID()
     private let key: SymmetricKey
+    private let sealer: RepeatableSealer
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }()
+    var importCacheKilobytes = 32_768
+    private static let cacheKilobytes = 4_096
     static let maximumRetainedJournalBytes = 4 * 1_024 * 1_024
     static let maximumLineupBytes = 64 * 1_024 * 1_024
     private let url: URL
     private let storageLifecycle: ApplicationStorageLifecycle?
+    private let isReadOnly: Bool
+    private var knownTables: Set<String> = []
     private var importID: UUID?
     private var importNeedsCleanup = false
+    private var importLibraryWasEmpty = false
+    private var hasIncomingKeep = false
+    private var hasIncomingRefresh = false
     private var writeStatements: [String: OpaquePointer] = [:]
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static let teardownQueue = DispatchQueue(label: "com.plozz.iptv.catalog-teardown", qos: .utility)
@@ -71,12 +90,109 @@ final class IPTVCatalog {
     init(url: URL, key: Data, storageLifecycle: ApplicationStorageLifecycle? = nil) throws {
         self.url = url
         self.key = SymmetricKey(data: key)
+        sealer = RepeatableSealer(key: self.key)
         self.storageLifecycle = storageLifecycle
-        // The owning actor must register before its first database access.
+        self.isReadOnly = false
         if storageLifecycle == nil { try open() }
     }
 
+    private init(
+        url: URL, key: Data, storageLifecycle: ApplicationStorageLifecycle?, readOnlyHandle: OpaquePointer
+    ) {
+        self.url = url
+        self.key = SymmetricKey(data: key)
+        sealer = RepeatableSealer(key: self.key)
+        self.storageLifecycle = storageLifecycle
+        self.isReadOnly = true
+        self.db = readOnlyHandle
+    }
+
+    static func openReadOnly(
+        url: URL, key: Data, storageLifecycle: ApplicationStorageLifecycle? = nil
+    ) throws -> IPTVCatalog? {
+        try storageLifecycle?.checkAccess()
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        IPTVCatalogStorage.retain(url)
+        var handle: OpaquePointer?
+        let status = sqlite3_open_v2(
+            url.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil
+        )
+        guard status == SQLITE_OK, let handle else {
+            let code = handle.map { sqlite3_extended_errcode($0) } ?? status
+            if let handle { Self.retire(handle, url: url) }
+            else { IPTVCatalogStorage.release(url) }
+            if !FileManager.default.fileExists(atPath: url.path) { return nil }
+            throw Self.databaseError(code)
+        }
+        let catalog = IPTVCatalog(url: url, key: key, storageLifecycle: storageLifecycle, readOnlyHandle: handle)
+        do {
+            try catalog.execute("PRAGMA busy_timeout=5000")
+            try catalog.execute("PRAGMA query_only=ON")
+            try catalog.execute("PRAGMA cache_size=-\(Self.cacheKilobytes)")
+            guard try catalog.hasCoreTables() else { return nil }
+            return catalog
+        } catch {
+            throw error
+        }
+    }
+
+    private func hasCoreTables() throws -> Bool {
+        let statement = try prepare("""
+            SELECT name FROM sqlite_master
+            WHERE type = 'table'
+              AND name IN ('entries', 'state', 'lineup', 'details_state', 'played_facts', 'title_matches', 'vod_places')
+            """)
+        defer { sqlite3_finalize(statement) }
+        var present: Set<String> = []
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else {
+                throw Self.databaseError(sqlite3_extended_errcode(db))
+            }
+            if let raw = sqlite3_column_text(statement, 0) {
+                present.insert(String(cString: raw))
+            }
+        }
+        knownTables = present
+        return present.isSuperset(of: ["entries", "state", "lineup"])
+    }
+
+    private func hasTable(_ name: String) throws -> Bool {
+        if !isReadOnly || knownTables.contains(name) { return true }
+        let statement = try prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        defer { sqlite3_finalize(statement) }
+        try bind([name], to: statement)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            knownTables.insert(name)
+            return true
+        case SQLITE_DONE:
+            return false
+        default:
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+    }
+
+    private func hasCompleteSchema() throws -> Bool {
+        let indexNames = (Self.indexes.map(\.0) + ["catalogue_vod_places"]).map { "'\($0)'" }.joined(separator: ", ")
+        let statement = try prepare("""
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE (type = 'table' AND name IN ('entries', 'state', 'details_state', 'lineup', 'played_facts', 'title_matches', 'vod_places'))
+               OR (type = 'index' AND name IN (\(indexNames)))
+            """)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+        return Int(sqlite3_column_int(statement, 0)) == 7 + Self.indexes.count + 1
+    }
+
     private func open() throws {
+        if isReadOnly {
+            guard db != nil else { throw IPTVError.storage }
+            return
+        }
         if let db, sqlite3_get_autocommit(db) == 0 { return }
         try storageLifecycle?.checkAccess()
         guard db == nil else { return }
@@ -91,35 +207,48 @@ final class IPTVCatalog {
             throw error
         }
         db = handle
+        instanceID = UUID()
         do {
-            // A previous connection may still be completing its off-main WAL checkpoint.
             try execute("PRAGMA busy_timeout=15000")
             try execute("PRAGMA journal_mode=WAL")
             try execute("PRAGMA journal_size_limit=\(Self.maximumRetainedJournalBytes)")
             try execute("PRAGMA synchronous=NORMAL")
-            try execute("PRAGMA cache_size=-4096")
+            try execute("PRAGMA cache_size=-\(Self.cacheKilobytes)")
             try execute("PRAGMA temp_store=FILE")
-            try execute("""
-                CREATE TABLE IF NOT EXISTS entries (
-                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, library TEXT NOT NULL,
-                    parent TEXT, title TEXT NOT NULL, year INTEGER NOT NULL, added REAL NOT NULL,
-                    ordinal INTEGER NOT NULL, live INTEGER NOT NULL, payload BLOB NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS details_state (
-                    id TEXT PRIMARY KEY, library TEXT NOT NULL, stamp TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS lineup (
-                    key TEXT PRIMARY KEY, token TEXT NOT NULL, payload BLOB NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS played_facts (
-                    id TEXT PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS title_matches (
-                    id TEXT PRIMARY KEY, query TEXT NOT NULL, tmdb TEXT, checked REAL NOT NULL
-                );
-                """)
-            try createIndexes()
+            if try !hasCompleteSchema() {
+                try execute("BEGIN IMMEDIATE")
+                do {
+                    try execute("""
+                        CREATE TABLE IF NOT EXISTS entries (
+                            id TEXT PRIMARY KEY, kind TEXT NOT NULL, library TEXT NOT NULL,
+                            parent TEXT, title TEXT NOT NULL, year INTEGER NOT NULL, added REAL NOT NULL,
+                            ordinal INTEGER NOT NULL, live INTEGER NOT NULL, payload BLOB NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS details_state (
+                            id TEXT PRIMARY KEY, library TEXT NOT NULL, stamp TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS lineup (
+                            key TEXT PRIMARY KEY, token TEXT NOT NULL, payload BLOB NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS played_facts (
+                            id TEXT PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS title_matches (
+                            id TEXT PRIMARY KEY, query TEXT NOT NULL, tmdb TEXT, checked REAL NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS vod_places (
+                            id TEXT PRIMARY KEY, library TEXT NOT NULL, kind TEXT NOT NULL,
+                            place_kind TEXT NOT NULL, place_id TEXT NOT NULL
+                        );
+                        """)
+                    try createIndexes()
+                    try execute("COMMIT")
+                } catch {
+                    try? execute("ROLLBACK")
+                    throw error
+                }
+            }
         } catch {
             db = nil
             Self.retire(handle, url: url)
@@ -140,8 +269,8 @@ final class IPTVCatalog {
         }
     }
 
-    // Ownership transfers only after the catalogue has stopped using every handle.
-    // SQLite close may checkpoint the WAL; never make view teardown wait for disk I/O.
+    // SQLite close can checkpoint the WAL. Transfer handles only after their last use and keep
+    // that disk work off view teardown.
     private struct ConnectionTeardown: @unchecked Sendable {
         let db: OpaquePointer
         let url: URL
@@ -179,8 +308,6 @@ final class IPTVCatalog {
         }
     }
 
-    /// Run on the client's actor, not during synchronous provider construction.
-    /// A busy reader keeps its snapshot; never unlink or force-reset SQLite files.
     @discardableResult
     func reclaimJournal() -> Bool {
         guard db != nil, storageLifecycle?.isActive != false else { return false }
@@ -194,50 +321,420 @@ final class IPTVCatalog {
         if !overwrite, try contains(record.item.id, in: table) { return }
         let changesLive = try table == .entries && (record.isLive
             || count(where: "id = ? AND live = 1", values: [record.item.id]) > 0)
-        let data = try JSONEncoder().encode(record)
-        guard let sealed = try AES.GCM.seal(data, using: key).combined else { throw IPTVError.storage }
+        try insert(record, sealed: seal(record), overwrite: overwrite, into: table)
+        if changesLive { try invalidateLineup() }
+    }
+
+    private func insert(_ record: IPTVRecord, sealed: Data, overwrite: Bool, into table: Table) throws {
         let item = record.item
+        if overwrite, table == .entries, try updatePayload(record, sealed: sealed) {
+            try upsertVODPlace(record, into: .entries)
+            return
+        }
         let sql = """
             INSERT OR \(overwrite ? "REPLACE" : "IGNORE") INTO \(table.rawValue)
             (id,kind,library,parent,title,year,added,ordinal,live,payload) VALUES(?,?,?,?,?,?,?,?,?,?)
             """
         let statement = try writeStatement(sql)
         defer { resetWriteStatement(statement) }
-        try bind([item.id, item.kind.rawValue, item.libraryID ?? "", record.parentID, item.title,
-                  String(item.productionYear ?? 0), String(item.librarySortValues?.dateAdded?.timeIntervalSince1970 ?? 0),
-                  String(item.episodeNumber ?? item.seasonNumber ?? 0),
-                  record.isLive ? "1" : "0"], to: statement)
+        try bindEntry(record, sealed: sealed, to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+        try upsertVODPlace(record, into: table)
+    }
+
+    static let vodPlacesVersion = "v1"
+
+    private func upsertVODPlace(_ record: IPTVRecord, into table: Table) throws {
+        let item = record.item
+        guard item.kind == .movie || item.kind == .series,
+              let library = item.libraryID,
+              library == "movies" || library == "series" else { return }
+        let placement = IPTVVODClassifier.classify(
+            title: item.title,
+            listingName: record.listingName,
+            edition: item.edition,
+            tags: item.tags,
+            officialRating: item.officialRating
+        )
+        let target = table == .entries ? "vod_places" : "incoming_vod_places"
+        let statement = try writeStatement(
+            "INSERT OR REPLACE INTO \(target)(id,library,kind,place_kind,place_id) VALUES(?,?,?,?,?)"
+        )
+        defer { resetWriteStatement(statement) }
+        try bind([item.id, library, item.kind.rawValue, placement.kindKey, placement.placeID], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+    }
+
+    func vodPlacesAreCurrent() throws -> Bool {
+        if isReadOnly, try !hasTable("vod_places") { return false }
+        return try state("vod-places-version") == Self.vodPlacesVersion
+    }
+
+    private struct VODPlaceSeed: Decodable {
+        struct Item: Decodable {
+            let id: String
+            let kind: MediaItemKind
+            let libraryID: String?
+            let title: String
+            let edition: String?
+            let tags: [String]?
+            let officialRating: String?
+        }
+        let item: Item
+        let listingName: String?
+    }
+
+    private struct ClassifiedVODPlace: Sendable {
+        let id: String
+        let library: String
+        let kind: String
+        let placeKind: String
+        let placeID: String
+    }
+
+    func rebuildVODPlaces() throws {
+        try open()
+        let key = self.key
+        var classified: [ClassifiedVODPlace] = []
+        var afterID = ""
+        let batchLimit = 4_000
+
+        while true {
+            try Task.checkCancellation()
+            try storageLifecycle?.checkAccess()
+            let statement = try prepare("""
+                SELECT id, library, kind, payload FROM entries
+                WHERE id > ? AND library IN ('movies', 'series') AND kind IN ('movie', 'series')
+                ORDER BY id LIMIT ?
+                """)
+            defer { sqlite3_finalize(statement) }
+            try bind([afterID, String(batchLimit)], to: statement)
+            var rawBatch: [(id: String, library: String, kind: String, payload: Data)] = []
+            rawBatch.reserveCapacity(batchLimit)
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else {
+                    throw Self.databaseError(sqlite3_extended_errcode(db))
+                }
+                guard let rawID = sqlite3_column_text(statement, 0),
+                      let rawLibrary = sqlite3_column_text(statement, 1),
+                      let rawKind = sqlite3_column_text(statement, 2),
+                      let rawBlob = sqlite3_column_blob(statement, 3) else { continue }
+                let id = String(cString: rawID)
+                let library = String(cString: rawLibrary)
+                let kind = String(cString: rawKind)
+                let payload = Data(bytes: rawBlob, count: Int(sqlite3_column_bytes(statement, 3)))
+                rawBatch.append((id, library, kind, payload))
+            }
+            if rawBatch.isEmpty { break }
+            afterID = rawBatch[rawBatch.count - 1].id
+
+            try Task.checkCancellation()
+            let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
+            let chunkSize = max(1, (rawBatch.count + workerCount - 1) / workerCount)
+            let sliceCount = (rawBatch.count + chunkSize - 1) / chunkSize
+            var buckets = Array<[ClassifiedVODPlace]>(repeating: [], count: sliceCount)
+            var firstError: (any Error)?
+            let errorLock = NSLock()
+
+            buckets.withUnsafeMutableBufferPointer { bucketBuffer in
+                let bucketBase = bucketBuffer.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: sliceCount) { slice in
+                    let start = slice * chunkSize
+                    let end = min(rawBatch.count, start + chunkSize)
+                    let decoder = JSONDecoder()
+                    var local: [ClassifiedVODPlace] = []
+                    local.reserveCapacity(end - start)
+                    do {
+                        for index in start..<end {
+                            let row = rawBatch[index]
+                            let decrypted = try AES.GCM.open(AES.GCM.SealedBox(combined: row.payload), using: key)
+                            let seed = try decoder.decode(VODPlaceSeed.self, from: decrypted)
+                            let placement = IPTVVODClassifier.classify(
+                                title: seed.item.title,
+                                listingName: seed.listingName,
+                                edition: seed.item.edition,
+                                tags: seed.item.tags ?? [],
+                                officialRating: seed.item.officialRating
+                            )
+                            local.append(ClassifiedVODPlace(
+                                id: row.id,
+                                library: row.library,
+                                kind: row.kind,
+                                placeKind: placement.kindKey,
+                                placeID: placement.placeID
+                            ))
+                        }
+                        bucketBase[slice] = local
+                    } catch {
+                        errorLock.lock()
+                        if firstError == nil { firstError = error }
+                        errorLock.unlock()
+                    }
+                }
+            }
+            if let firstError { throw firstError }
+            for bucket in buckets { classified.append(contentsOf: bucket) }
+            if rawBatch.count < batchLimit { break }
+        }
+
+        try Task.checkCancellation()
+        try storageLifecycle?.checkAccess()
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try execute("DELETE FROM vod_places")
+            let insertSQL = "INSERT OR REPLACE INTO vod_places(id,library,kind,place_kind,place_id) VALUES(?,?,?,?,?)"
+            let statement = try writeStatement(insertSQL)
+            defer { resetWriteStatement(statement) }
+            for row in classified {
+                try Task.checkCancellation()
+                try bind([row.id, row.library, row.kind, row.placeKind, row.placeID], to: statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw Self.databaseError(sqlite3_extended_errcode(db))
+                }
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+            }
+            try setState("vod-places-version", Self.vodPlacesVersion)
+            try execute("COMMIT")
+        } catch {
+            if sqlite3_get_autocommit(db) == 0 { try? execute("ROLLBACK") }
+            throw error
+        }
+    }
+
+    func vodInventory() throws -> IPTVVODInventory {
+        if isReadOnly, try !hasTable("vod_places") { return .empty }
+        let statement = try prepare("""
+            SELECT library, place_kind, place_id, COUNT(*)
+            FROM vod_places
+            WHERE library IN ('movies', 'series') AND kind IN ('movie', 'series')
+            GROUP BY library, place_kind, place_id
+            """)
+        defer { sqlite3_finalize(statement) }
+        var total = 0
+        var movieCount = 0
+        var seriesCount = 0
+        var codeCounts: [String: Int] = [:]
+        var regionCounts: [String: Int] = [:]
+        var groupCounts: [String: Int] = [:]
+        var adultCount = 0
+        while true {
+            try Task.checkCancellation()
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else {
+                throw Self.databaseError(sqlite3_extended_errcode(db))
+            }
+            guard let rawLibrary = sqlite3_column_text(statement, 0),
+                  let rawKind = sqlite3_column_text(statement, 1),
+                  let rawPlace = sqlite3_column_text(statement, 2) else { continue }
+            let library = String(cString: rawLibrary)
+            let kindKey = String(cString: rawKind)
+            let placeID = String(cString: rawPlace)
+            let count = Int(sqlite3_column_int64(statement, 3))
+            guard count > 0 else { continue }
+            total += count
+            if library == "movies" { movieCount += count }
+            else if library == "series" { seriesCount += count }
+            switch kindKey {
+            case "country":
+                codeCounts[placeID, default: 0] += count
+            case "region":
+                regionCounts[placeID, default: 0] += count
+            case "group":
+                groupCounts[placeID, default: 0] += count
+            case "adult":
+                adultCount += count
+            default:
+                break
+            }
+        }
+        let groups = groupCounts.map {
+            IPTVVODInventory.Group(id: $0.key, title: $0.key, count: $0.value)
+        }.sorted { ($0.count, $1.title) > ($1.count, $0.title) }
+        return IPTVVODInventory(
+            total: total,
+            movieCount: movieCount,
+            seriesCount: seriesCount,
+            codeCounts: codeCounts,
+            regionCounts: regionCounts,
+            groups: groups,
+            adultCount: adultCount
+        )
+    }
+
+    static func vodPlacePredicate(_ filter: IPTVVODFilter) -> (sql: String, values: [String])? {
+        guard filter.isFiltering else { return nil }
+        var branches: [String] = []
+        var values: [String] = []
+
+        if filter.includesEveryPlace {
+            branches.append("vp.place_kind = 'country'")
+            branches.append("vp.place_kind = 'region'")
+        } else {
+            let countries = filter.allowedCountryCodes.sorted()
+            if !countries.isEmpty {
+                let placeholders = Array(repeating: "?", count: countries.count).joined(separator: ",")
+                branches.append("(vp.place_kind = 'country' AND vp.place_id IN (\(placeholders)))")
+                values.append(contentsOf: countries)
+            }
+            let regions = filter.allowedRegionIDs.sorted()
+            if !regions.isEmpty {
+                let placeholders = Array(repeating: "?", count: regions.count).joined(separator: ",")
+                branches.append("(vp.place_kind = 'region' AND vp.place_id IN (\(placeholders)))")
+                values.append(contentsOf: regions)
+            }
+        }
+
+        if filter.removedGroupIDs.isEmpty {
+            branches.append("vp.place_kind = 'group'")
+        } else {
+            let removed = filter.removedGroupIDs.sorted()
+            let placeholders = Array(repeating: "?", count: removed.count).joined(separator: ",")
+            branches.append("(vp.place_kind = 'group' AND vp.place_id NOT IN (\(placeholders)))")
+            values.append(contentsOf: removed)
+        }
+
+        if filter.includesAdult {
+            branches.append("vp.place_kind = 'adult'")
+        }
+
+        let inner = branches.isEmpty ? "0 = 1" : branches.joined(separator: " OR ")
+        return (inner, values)
+    }
+
+    static func vodFilterClause(_ filter: IPTVVODFilter) -> (sql: String, values: [String])? {
+        guard let predicate = vodPlacePredicate(filter) else { return nil }
+        return ("EXISTS (SELECT 1 FROM vod_places vp WHERE vp.id = entries.id AND (\(predicate.sql)))", predicate.values)
+    }
+
+    func vodFilteredCount(library: String, kind: MediaItemKind, vodFilter: IPTVVODFilter) throws -> Int {
+        guard let predicate = Self.vodPlacePredicate(vodFilter) else {
+            return try count(where: "library = ? AND kind = ?", values: [library, kind.rawValue])
+        }
+        let statement = try prepare(
+            "SELECT COUNT(*) FROM vod_places vp WHERE vp.library = ? AND vp.kind = ? AND (\(predicate.sql))"
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind([library, kind.rawValue] + predicate.values, to: statement)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    private func updatePayload(_ record: IPTVRecord, sealed: Data) throws -> Bool {
+        let statement = try writeStatement("""
+            UPDATE entries SET payload = ?10 WHERE id = ?1 AND kind = ?2 AND library = ?3 AND parent IS ?4
+            AND title = ?5 AND year = ?6 AND added = ?7 AND ordinal = ?8 AND live = ?9
+            """)
+        defer { resetWriteStatement(statement) }
+        try bindEntry(record, sealed: sealed, to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+        return sqlite3_changes(db) == 1
+    }
+
+    private func bindEntry(_ record: IPTVRecord, sealed: Data, to statement: OpaquePointer) throws {
+        let item = record.item
+        try bind([item.id, item.kind.rawValue, item.libraryID ?? "", record.parentID, item.title], to: statement)
+        guard sqlite3_bind_int64(statement, 6, Int64(item.productionYear ?? 0)) == SQLITE_OK,
+              sqlite3_bind_double(statement, 7, item.librarySortValues?.dateAdded?.timeIntervalSince1970 ?? 0) == SQLITE_OK,
+              sqlite3_bind_int64(statement, 8, Int64(item.episodeNumber ?? item.seasonNumber ?? 0)) == SQLITE_OK,
+              sqlite3_bind_int64(statement, 9, record.isLive ? 1 : 0) == SQLITE_OK else {
+            throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
         let status = sealed.withUnsafeBytes {
             sqlite3_bind_blob(statement, 10, $0.baseAddress, Int32($0.count), Self.transient)
         }
-        guard status == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE else {
-            throw Self.databaseError(sqlite3_extended_errcode(db))
+        guard status == SQLITE_OK else {
+            throw Self.databaseError(status)
         }
-        if changesLive { try invalidateLineup() }
     }
 
-    /// A collision retires the ambiguous legacy ID for every endpoint, independent of playlist order.
-    func insertPlaylistLive(_ record: IPTVRecord, secrets: Set<String>, collidedIDs: inout Set<String>) throws {
+    func stage(_ record: IPTVRecord) throws {
+        try storageLifecycle?.checkAccess()
+        let id = record.item.id
+        let sealed = try seal(record)
+        if hasIncomingRefresh { try deleteRow(id, from: "incoming_refresh") }
+        if !importLibraryWasEmpty, try savedIdentity(id) == sealed.prefix(RepeatableSealer.identityLength) {
+            try deleteRow(id, from: "incoming")
+            try deleteRow(id, from: "incoming_vod_places")
+            try keepForImport(id)
+        } else {
+            if hasIncomingKeep { try deleteRow(id, from: "incoming_keep") }
+            try insert(record, sealed: sealed, overwrite: true, into: .incoming)
+        }
+    }
+
+    private func seal(_ record: IPTVRecord) throws -> Data {
+        try sealer.seal(encoder.encode(record))
+    }
+
+    private func savedIdentity(_ id: String) throws -> Data? {
+        let statement = try writeStatement(
+            "SELECT substr(payload,1,\(RepeatableSealer.identityLength)) FROM entries WHERE id = ?"
+        )
+        defer { resetWriteStatement(statement) }
+        try bind([id], to: statement)
+        switch sqlite3_step(statement) {
+        case SQLITE_DONE: return nil
+        case SQLITE_ROW:
+            guard let bytes = sqlite3_column_blob(statement, 0) else { return nil }
+            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+        default: throw Self.databaseError(sqlite3_extended_errcode(db))
+        }
+    }
+
+    private func deleteRow(_ id: String, from table: String) throws {
+        let statement = try writeStatement("DELETE FROM \(table) WHERE id = ?")
+        defer { resetWriteStatement(statement) }
+        try bind([id], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+    }
+
+    func insertPlaylistLive(
+        _ record: IPTVRecord,
+        secrets: Set<String>,
+        collidedIDs: inout Set<String>,
+        onStaged: (_ stored: IPTVRecord, _ renamedPrevious: (oldID: String, record: IPTVRecord)?) -> Void = { _, _ in }
+    ) throws {
         guard let url = record.streamURL else { throw IPTVError.malformed }
         let legacyID = record.item.id
         let fingerprint = IPTVMapping.playlistEndpointFingerprint(url, secrets: secrets)
+        func collidedID(_ fingerprint: String) throws -> String {
+            if let saved = try records(where: "id = ?", values: [legacyID], limit: 1).first?.streamURL,
+               IPTVMapping.playlistEndpointFingerprint(saved, secrets: secrets) == fingerprint { return legacyID }
+            return legacyID + "-" + fingerprint.prefix(24)
+        }
         var incoming = record
+        var renamedPrevious: (oldID: String, record: IPTVRecord)?
         if !collidedIDs.contains(legacyID), try contains(legacyID, in: .incoming),
            var previous = try records(where: "id = ?", values: [legacyID], limit: 1, in: .incoming).first,
            let previousURL = previous.streamURL {
             let previousFingerprint = IPTVMapping.playlistEndpointFingerprint(previousURL, secrets: secrets)
             if previousFingerprint != fingerprint {
                 collidedIDs.insert(legacyID)
-                previous.item.id = legacyID + "-" + previousFingerprint.prefix(24)
-                try insert(previous, into: .incoming)
-                try dropFromImport(legacyID)
+                previous.item.id = try collidedID(previousFingerprint)
+                if previous.item.id != legacyID {
+                    try insert(previous, into: .incoming)
+                    try dropFromImport(legacyID)
+                    renamedPrevious = (legacyID, previous)
+                }
             }
         }
-        if collidedIDs.contains(legacyID) { incoming.item.id = legacyID + "-" + fingerprint.prefix(24) }
+        if collidedIDs.contains(legacyID) { incoming.item.id = try collidedID(fingerprint) }
         try insert(incoming, into: .incoming)
+        onStaged(incoming, renamedPrevious)
     }
 
-    /// Changes when another connection commits to the catalogue.
     func dataVersion() throws -> Int64 {
         let statement = try prepare("PRAGMA data_version")
         defer { sqlite3_finalize(statement) }
@@ -245,8 +742,7 @@ final class IPTVCatalog {
         return sqlite3_column_int64(statement, 0)
     }
 
-    /// The saved lineup, if one was written for exactly this catalogue state.
-    func lineup(token: String) throws -> [IPTVLineupEntry]? {
+    func lineup(token: String, includePosterURLs: Bool = true) throws -> [IPTVLineupEntry]? {
         let statement = try prepare("SELECT payload FROM lineup WHERE key = 'live' AND token = ?")
         defer { sqlite3_finalize(statement) }
         try bind([token], to: statement)
@@ -255,10 +751,56 @@ final class IPTVCatalog {
         guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
         guard let bytes = sqlite3_column_blob(statement, 0) else { return nil }
         let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-        // An unreadable copy is a miss: the sealed records remain the source of truth.
         guard let box = try? AES.GCM.SealedBox(combined: data),
               let opened = try? AES.GCM.open(box, using: key) else { return nil }
-        return IPTVLineupEntry.decode(opened)
+        return IPTVLineupEntry.decode(opened, includePosterURLs: includePosterURLs)
+    }
+
+    func liveLineupEntries() throws -> [IPTVLineupEntry] {
+        let statement = try prepare("SELECT payload FROM entries WHERE live = 1 ORDER BY title COLLATE NOCASE, id")
+        defer { sqlite3_finalize(statement) }
+        let decoder = JSONDecoder()
+        var entries: [IPTVLineupEntry] = []
+        var rowCount = 0
+        while true {
+            if rowCount & 255 == 0 { try Task.checkCancellation() }
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return entries }
+            guard status == SQLITE_ROW else {
+                throw Self.databaseError(sqlite3_extended_errcode(db))
+            }
+            guard let bytes = sqlite3_column_blob(statement, 0) else { throw IPTVError.storage }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+            let decoded = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
+            entries.append(IPTVLineupEntry(try decoder.decode(IPTVRecord.self, from: decoded)))
+            rowCount += 1
+        }
+    }
+
+    private func orderedLiveLineupEntries(
+        stagedLiveEntries: [String: IPTVLineupEntry]
+    ) throws -> [IPTVLineupEntry] {
+        let statement = try prepare("SELECT id FROM entries WHERE live = 1 ORDER BY title COLLATE NOCASE, id")
+        defer { sqlite3_finalize(statement) }
+        var ordered: [IPTVLineupEntry] = []
+        ordered.reserveCapacity(stagedLiveEntries.count)
+        var rowCount = 0
+        while true {
+            if rowCount & 255 == 0 { try Task.checkCancellation() }
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return ordered }
+            guard status == SQLITE_ROW else {
+                throw Self.databaseError(sqlite3_extended_errcode(db))
+            }
+            guard let rawID = sqlite3_column_text(statement, 0) else { throw IPTVError.storage }
+            let id = String(cString: rawID)
+            if let entry = stagedLiveEntries[id] {
+                ordered.append(entry)
+            } else {
+                ordered.append(IPTVLineupEntry(try record(id)))
+            }
+            rowCount += 1
+        }
     }
 
     func saveLineup(_ entries: [IPTVLineupEntry], token: String) throws {
@@ -282,10 +824,50 @@ final class IPTVCatalog {
     }
 
     func record(_ id: String) throws -> IPTVRecord {
-        guard let result = try records(where: "id = ?", values: [id], limit: 1).first else {
-            throw AppError.notFound
+        let statement = try writeStatement("SELECT payload FROM entries WHERE id = ?")
+        defer { resetWriteStatement(statement) }
+        try bind([id], to: statement)
+        let result = sqlite3_step(statement)
+        if result == SQLITE_DONE { throw AppError.notFound }
+        guard result == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        guard let bytes = sqlite3_column_blob(statement, 0) else { throw IPTVError.storage }
+        let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+        let decoded = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
+        return try JSONDecoder().decode(IPTVRecord.self, from: decoded)
+    }
+
+    func searchVOD(
+        _ query: String, libraries: [String], limit: Int, vodFilter: IPTVVODFilter = .standard
+    ) throws -> [MediaItem] {
+        let scopes = libraries.compactMap { library -> [String]? in
+            switch library {
+            case "movies": [library, MediaItemKind.movie.rawValue]
+            case "series": [library, MediaItemKind.series.rawValue]
+            default: nil
+            }
         }
-        return result
+        let budget = min(limit, 2_000)
+        guard budget > 0, !scopes.isEmpty, !query.isEmpty else { return [] }
+        let filterClause = Self.vodFilterClause(vodFilter)
+
+        func matches(_ predicate: String, value: String, count: Int) throws -> [MediaItem] {
+            let filterSQL = filterClause.map { " AND \($0.sql)" } ?? ""
+            let filterValues = filterClause?.values ?? []
+            let branch = "SELECT id, title COLLATE NOCASE AS name FROM entries WHERE library = ? AND kind = ? AND \(predicate)\(filterSQL)"
+            let branches = Array(repeating: branch, count: scopes.count).joined(separator: " UNION ALL ")
+            return try records(
+                where: "id IN (SELECT id FROM (\(branches) ORDER BY name, id LIMIT ?))",
+                values: scopes.flatMap { $0 + [value] + filterValues } + [String(count)], limit: count
+            ).map(\.item)
+        }
+
+        let prefix = query.replacingOccurrences(of: "!", with: "!!")
+            .replacingOccurrences(of: "%", with: "!%").replacingOccurrences(of: "_", with: "!_") + "%"
+        var items = try matches("title LIKE ? ESCAPE '!'", value: prefix, count: budget)
+        if items.count < budget {
+            items += try matches("instr(lower(title), lower(?)) > 1", value: query, count: budget - items.count)
+        }
+        return items
     }
 
     func records(
@@ -322,8 +904,8 @@ final class IPTVCatalog {
     }
 
     func state(_ name: String) throws -> String? {
-        let statement = try prepare("SELECT value FROM state WHERE key = ?")
-        defer { sqlite3_finalize(statement) }
+        let statement = try writeStatement("SELECT value FROM state WHERE key = ?")
+        defer { resetWriteStatement(statement) }
         try bind([name], to: statement)
         let result = sqlite3_step(statement)
         if result == SQLITE_DONE { return nil }
@@ -346,8 +928,8 @@ final class IPTVCatalog {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
-    /// The listing stamp an item's final details were fetched under; nil if never fetched.
     func detailsStamp(_ id: String) throws -> String? {
+        if isReadOnly, try !hasTable("details_state") { return nil }
         let statement = try writeStatement("SELECT stamp FROM details_state WHERE id = ?")
         defer { resetWriteStatement(statement) }
         try bind([id], to: statement)
@@ -360,7 +942,6 @@ final class IPTVCatalog {
 
     func detailsFetched(_ id: String) throws -> Bool { try detailsStamp(id) != nil }
 
-    /// Final details are stored once; this marker is what stops every later request for them.
     func markDetailsFetched(_ id: String, library: String, stamp: String) throws {
         let statement = try writeStatement("INSERT OR REPLACE INTO details_state(id,library,stamp) VALUES(?,?,?)")
         defer { resetWriteStatement(statement) }
@@ -368,32 +949,36 @@ final class IPTVCatalog {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
-    /// Manual rebuild: forget every details marker (and the saved listing fingerprints) so the next
-    /// read fetches details again.
     func clearDetailsState() throws {
         try execute("DELETE FROM details_state")
         try execute("DELETE FROM state WHERE key LIKE '%-listing'")
     }
 
-    /// Marks an incoming listing entry as unchanged since its details were fetched, so the
-    /// committed catalogue keeps its stored row (and any seasons/episodes beneath it).
     func keepForImport(_ id: String) throws {
+        hasIncomingKeep = true
         let statement = try writeStatement("INSERT OR IGNORE INTO incoming_keep(id) VALUES(?)")
         defer { resetWriteStatement(statement) }
         try bind([id], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
-    /// Most files whose played facts are kept. Playing another one drops the file played longest ago.
+    func refreshForImport(_ record: IPTVRecord, stamp: String) throws {
+        try stage(record)
+        try keepForImport(record.item.id)
+        hasIncomingRefresh = true
+        let statement = try writeStatement("INSERT OR REPLACE INTO incoming_refresh(id,stamp) VALUES(?,?)")
+        defer { resetWriteStatement(statement) }
+        try bind([record.item.id, stamp], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+    }
+
     static let maximumPlayedFacts = 8_192
 
-    /// Keeps what playback learned about a file. Listing imports leave the table alone.
     func storePlayedFacts(_ payload: String, id: String, revision: String, limit: Int = maximumPlayedFacts) throws {
         let statement = try writeStatement("INSERT OR REPLACE INTO played_facts(id,revision,payload) VALUES(?,?,?)")
         defer { resetWriteStatement(statement) }
         try bind([id, revision, payload], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
-        // A replaced row is inserted again with the highest rowid, so rowid order is the order files were last played.
         try execute("""
             DELETE FROM played_facts WHERE rowid IN (
                 SELECT rowid FROM played_facts ORDER BY rowid DESC LIMIT -1 OFFSET \(max(limit, 0))
@@ -401,8 +986,6 @@ final class IPTVCatalog {
             """)
     }
 
-    /// Keeps what a TMDB search found for a title listed without an id: the id, or nil for no exact match.
-    /// Listing imports leave the table alone, so a refresh does not search again.
     func storeTitleMatch(id: String, query: String, tmdb: String?, checked: Date) throws {
         let statement = try writeStatement("INSERT OR REPLACE INTO title_matches(id,query,tmdb,checked) VALUES(?,?,?,?)")
         defer { resetWriteStatement(statement) }
@@ -410,8 +993,8 @@ final class IPTVCatalog {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
-    /// Every saved title search, by item id.
     func titleMatches() throws -> [String: (query: String, tmdb: String?, checked: Date)] {
+        if isReadOnly, try !hasTable("title_matches") { return [:] }
         let statement = try prepare("SELECT id, query, tmdb, checked FROM title_matches")
         defer { sqlite3_finalize(statement) }
         var result: [String: (query: String, tmdb: String?, checked: Date)] = [:]
@@ -429,8 +1012,9 @@ final class IPTVCatalog {
         }
     }
 
-    /// The TMDB ids found for these items.
     func matchedTMDBIDs(ids: [String]) throws -> [String: String] {
+        guard !ids.isEmpty else { return [:] }
+        if isReadOnly, try !hasTable("title_matches") { return [:] }
         var result: [String: String] = [:]
         var start = 0
         while start < ids.count {
@@ -455,6 +1039,8 @@ final class IPTVCatalog {
     }
 
     func playedFacts(ids: [String]) throws -> [String: (revision: String, payload: String)] {
+        guard !ids.isEmpty else { return [:] }
+        if isReadOnly, try !hasTable("played_facts") { return [:] }
         var result: [String: (revision: String, payload: String)] = [:]
         var start = 0
         while start < ids.count {
@@ -477,15 +1063,49 @@ final class IPTVCatalog {
         return result
     }
 
-    /// Leaves an incoming listing entry out of the committed catalogue, together with its stored row and anything
-    /// stored beneath it.
     func dropFromImport(_ id: String) throws {
-        for sql in ["DELETE FROM incoming WHERE id = ?", "DELETE FROM incoming_keep WHERE id = ?"] {
-            let statement = try writeStatement(sql)
-            defer { resetWriteStatement(statement) }
-            try bind([id], to: statement)
-            guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        for table in Self.importTables { try deleteRow(id, from: table) }
+    }
+
+    func restartImport() throws {
+        for table in Self.importTables { try execute("DELETE FROM \(table)") }
+        hasIncomingKeep = false
+        hasIncomingRefresh = false
+    }
+
+    private static let importTables = ["incoming", "incoming_vod_places", "incoming_keep", "incoming_refresh"]
+
+    func withStagingBatch(_ body: () throws -> Void) throws {
+        try open()
+        guard let db, sqlite3_get_autocommit(db) != 0 else {
+            try body()
+            return
         }
+        try execute("BEGIN")
+        do {
+            try body()
+            try execute("COMMIT")
+        } catch {
+            if let db = self.db, sqlite3_get_autocommit(db) == 0 {
+                try? execute("ROLLBACK")
+            }
+            throw error
+        }
+    }
+
+    private func isLibraryEmpty(_ library: String?) throws -> Bool {
+        let statement: OpaquePointer
+        if let library {
+            statement = try prepare("SELECT 1 FROM entries WHERE library = ? LIMIT 1")
+            try bind([library], to: statement)
+        } else {
+            statement = try prepare("SELECT 1 FROM entries LIMIT 1")
+        }
+        defer { sqlite3_finalize(statement) }
+        let status = sqlite3_step(statement)
+        if status == SQLITE_DONE { return true }
+        if status == SQLITE_ROW { return false }
+        throw Self.databaseError(sqlite3_extended_errcode(db))
     }
 
     func remove(library: String) throws {
@@ -493,23 +1113,43 @@ final class IPTVCatalog {
         defer { sqlite3_finalize(statement) }
         try bind([library], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        let vodStatement = try prepare("DELETE FROM vod_places WHERE library = ?")
+        defer { sqlite3_finalize(vodStatement) }
+        try bind([library], to: vodStatement)
+        guard sqlite3_step(vodStatement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
     @discardableResult
-    func beginImport() throws -> UUID {
+    func beginImport(library: String? = nil) throws -> UUID {
         if importNeedsCleanup, importID == nil { try removeImportTable() }
-        try execute("""
-            CREATE TEMP TABLE incoming (
-                id TEXT PRIMARY KEY, kind TEXT NOT NULL, library TEXT NOT NULL,
-                parent TEXT, title TEXT NOT NULL, year INTEGER NOT NULL, added REAL NOT NULL,
-                ordinal INTEGER NOT NULL, live INTEGER NOT NULL, payload BLOB NOT NULL
-            )
-            """)
-        try execute("CREATE TEMP TABLE incoming_keep (id TEXT PRIMARY KEY)")
-        let id = UUID()
-        importID = id
-        importNeedsCleanup = true
-        return id
+        try execute("PRAGMA temp.cache_size=-\(importCacheKilobytes)")
+        do {
+            try execute("""
+                CREATE TEMP TABLE incoming (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, library TEXT NOT NULL,
+                    parent TEXT, title TEXT NOT NULL, year INTEGER NOT NULL, added REAL NOT NULL,
+                    ordinal INTEGER NOT NULL, live INTEGER NOT NULL, payload BLOB NOT NULL
+                )
+                """)
+            try execute("""
+                CREATE TEMP TABLE incoming_vod_places (
+                    id TEXT PRIMARY KEY, library TEXT NOT NULL, kind TEXT NOT NULL,
+                    place_kind TEXT NOT NULL, place_id TEXT NOT NULL
+                )
+                """)
+            try execute("CREATE TEMP TABLE incoming_keep (id TEXT PRIMARY KEY)")
+            try execute("CREATE TEMP TABLE incoming_refresh (id TEXT PRIMARY KEY, stamp TEXT NOT NULL)")
+            importLibraryWasEmpty = try isLibraryEmpty(library)
+            hasIncomingKeep = false
+            hasIncomingRefresh = false
+            let id = UUID()
+            importID = id
+            importNeedsCleanup = true
+            return id
+        } catch {
+            try? execute("PRAGMA cache_size=-\(Self.cacheKilobytes)")
+            throw error
+        }
     }
 
     func checkImport(_ id: UUID) throws {
@@ -521,11 +1161,15 @@ final class IPTVCatalog {
     func discardImport(_ id: UUID? = nil) {
         if let id, id != importID { return }
         importID = nil
+        hasIncomingKeep = false
+        hasIncomingRefresh = false
+        importLibraryWasEmpty = false
         guard db != nil else { return }
         do {
             if storageLifecycle?.isActive == false { try closeForSuspension() }
             else {
                 try removeImportTable()
+                try execute("PRAGMA cache_size=-\(Self.cacheKilobytes)")
                 reclaimJournal()
             }
         } catch { PlozzLog.networking.error("IPTV temporary catalogue could not be removed") }
@@ -534,8 +1178,7 @@ final class IPTVCatalog {
     private func removeImportTable() throws {
         for statement in writeStatements.values { sqlite3_finalize(statement) }
         writeStatements.removeAll()
-        try execute("DROP TABLE IF EXISTS incoming")
-        try execute("DROP TABLE IF EXISTS incoming_keep")
+        for table in Self.importTables { try execute("DROP TABLE IF EXISTS \(table)") }
         importNeedsCleanup = false
     }
 
@@ -552,14 +1195,17 @@ final class IPTVCatalog {
         let result = sqlite3_close(db)
         guard result == SQLITE_OK else { throw Self.databaseError(result) }
         self.db = nil
+        knownTables.removeAll()
         importNeedsCleanup = false
         IPTVCatalogStorage.release(url)
     }
 
+    @discardableResult
     func commitImport(
         library: String?, scope: String, listingFingerprint: String? = nil,
+        stagedLiveEntries: [String: IPTVLineupEntry]? = nil,
         progress: (Int) throws -> Void = { _ in }
-    ) throws {
+    ) throws -> Bool {
         let performance = PerformanceDiagnostics.shared.begin(.playlistCommit, provider: .iptv)
         var outcome = PerformanceDiagnostics.Outcome.failed
         var copied = 0
@@ -568,20 +1214,26 @@ final class IPTVCatalog {
         }
         try Task.checkCancellation()
         try progress(0)
+        try execute("PRAGMA cache_size=-\(importCacheKilobytes)")
+        defer {
+            do {
+                try execute("PRAGMA cache_size=-\(Self.cacheKilobytes)")
+                try execute("PRAGMA temp.cache_size=-\(Self.cacheKilobytes)")
+            } catch { PlozzLog.networking.error("IPTV catalogue cache size could not be restored") }
+        }
         try execute("BEGIN IMMEDIATE")
         do {
-            // A movie or series import leaves the saved live lineup valid.
             let replacesLive = try library.map {
                 try count(where: "library = ? AND live = 1", values: [$0]) > 0
             } ?? true
-            if try replacesLive || count(where: "live = 1", in: .incoming) > 0 { try invalidateLineup() }
+            let liveChanged = try replacesLive || count(where: "live = 1", in: .incoming) > 0
+            if liveChanged { try invalidateLineup() }
+            try keepUnchangedEntries()
+            let changed = try count(where: "id NOT IN (SELECT id FROM incoming_keep)", in: .incoming)
+            let rebuildsIndexes = try changed * 4 >= count(where: "1 = 1")
+            if rebuildsIndexes { for (name, _) in Self.indexes { try execute("DROP INDEX \(name)") } }
             if let library { try removeReplacedEntries(library: library) }
-            else {
-                // Rebuild secondary indexes once, inside the same atomic replacement.
-                for (name, _) in Self.indexes { try execute("DROP INDEX \(name)") }
-                try execute("DELETE FROM entries")
-            }
-            // Report completed batches without publishing a partially replaced catalogue.
+            else { try execute("DELETE FROM entries WHERE id NOT IN (SELECT id FROM incoming_keep)") }
             var lastRowID: Int64 = 0
             while let nextRowID = try lastImportRow(after: lastRowID) {
                 try Task.checkCancellation()
@@ -595,16 +1247,53 @@ final class IPTVCatalog {
                 lastRowID = nextRowID
                 try progress(copied)
             }
-            if library == nil { try createIndexes() }
+            try execute("""
+                INSERT OR REPLACE INTO entries SELECT * FROM incoming WHERE id IN (SELECT id FROM incoming_refresh);
+                UPDATE details_state SET stamp = (SELECT stamp FROM incoming_refresh WHERE id = details_state.id)
+                WHERE id IN (SELECT id FROM incoming_refresh)
+                """)
+            if let library {
+                let statement = try prepare("DELETE FROM vod_places WHERE library = ? AND id NOT IN (SELECT id FROM incoming_keep)")
+                defer { sqlite3_finalize(statement) }
+                try bind([library], to: statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+            } else {
+                try execute("DELETE FROM vod_places WHERE id NOT IN (SELECT id FROM incoming_keep)")
+            }
+            try execute("""
+                INSERT OR REPLACE INTO vod_places SELECT * FROM incoming_vod_places
+                WHERE id NOT IN (SELECT id FROM incoming_keep) OR id IN (SELECT id FROM incoming_refresh)
+                """)
+            if try state("vod-places-version") == nil {
+                let missingStatement = try prepare("""
+                    SELECT 1 FROM entries
+                    WHERE library IN ('movies', 'series') AND kind IN ('movie', 'series')
+                      AND id NOT IN (SELECT id FROM vod_places)
+                    LIMIT 1
+                    """)
+                defer { sqlite3_finalize(missingStatement) }
+                if sqlite3_step(missingStatement) == SQLITE_DONE {
+                    try setState("vod-places-version", Self.vodPlacesVersion)
+                }
+            }
+            if rebuildsIndexes { try createIndexes() }
             try Task.checkCancellation()
             try storageLifecycle?.checkAccess()
             if let library { try forgetDetailsOfReplacedEntries(library: library) }
             if let listingFingerprint { try setState("\(scope)-listing", listingFingerprint) }
             try setState(scope, String(Date().timeIntervalSince1970))
             try setState("\(scope)-revision", UUID().uuidString)
+            var wroteLineup = false
+            if liveChanged, let stagedLiveEntries, !stagedLiveEntries.isEmpty {
+                let orderedEntries = try orderedLiveLineupEntries(stagedLiveEntries: stagedLiveEntries)
+                let token = try IPTVCatalogReader.liveLineupToken(using: self)
+                try saveLineup(orderedEntries, token: token)
+                wroteLineup = true
+            }
             try execute("COMMIT")
             outcome = .succeeded
             reclaimJournal()
+            return wroteLineup
         } catch {
             outcome = IPTVPerformanceMetrics.outcome(for: error)
             if sqlite3_get_autocommit(db) == 0 {
@@ -615,8 +1304,6 @@ final class IPTVCatalog {
         }
     }
 
-    /// Replaces a library's rows except entries whose listing is unchanged since their details were
-    /// fetched, together with the seasons and episodes stored beneath those entries.
     private func removeReplacedEntries(library: String) throws {
         for kind in ["season", "episode"] {
             let statement = try prepare("""
@@ -634,7 +1321,15 @@ final class IPTVCatalog {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
-    /// Details whose listing entry changed or disappeared are no longer final.
+    private func keepUnchangedEntries() throws {
+        try execute("""
+            INSERT OR IGNORE INTO incoming_keep(id)
+            SELECT incoming.id FROM incoming JOIN entries ON entries.id = incoming.id
+            WHERE substr(entries.payload,1,\(RepeatableSealer.identityLength))
+                = substr(incoming.payload,1,\(RepeatableSealer.identityLength))
+            """)
+    }
+
     private func forgetDetailsOfReplacedEntries(library: String) throws {
         let statement = try prepare("DELETE FROM details_state WHERE library = ? AND id NOT IN (SELECT id FROM incoming_keep)")
         defer { sqlite3_finalize(statement) }
@@ -647,6 +1342,8 @@ final class IPTVCatalog {
             try Task.checkCancellation()
             try execute("CREATE INDEX IF NOT EXISTS \(name) ON entries(\(columns))", cancellable: true)
         }
+        try Task.checkCancellation()
+        try execute("CREATE INDEX IF NOT EXISTS catalogue_vod_places ON vod_places(library, kind, place_kind, place_id)", cancellable: true)
     }
 
     private func lastImportRow(after rowID: Int64) throws -> Int64? {
@@ -705,7 +1402,8 @@ final class IPTVCatalog {
     }
 
     private static func databaseError(_ code: Int32) -> IPTVError {
-        // SQLite messages can contain provider-supplied values; retain only the numeric code.
+        // SQLite error text can contain provider-supplied values, so log only the numeric
+        // code.
         PlozzLog.networking.error("IPTV catalogue SQLite failure code=\(code)")
         HandoffDiagnostics.emit("IPTV catalogue SQLite failure code=\(code)")
         return .database(code)

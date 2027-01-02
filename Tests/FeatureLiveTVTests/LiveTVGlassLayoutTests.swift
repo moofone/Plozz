@@ -16,9 +16,10 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let l = LiveTVGlassLayout.uhd4K
         let table: [(String, CGFloat, CGFloat)] = [
             ("rowH", l.rowHeight, 82), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 24),
-            ("rulerH (the mockup's 50, raised to hold the filter heading)", l.rulerHeight, 72), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
-            ("fsCell", l.cellFontSize, 28), ("fsRuler", l.rulerFontSize, 24)]
+            ("rulerH (the mockup's 50, raised to hold the filter heading)", l.rulerHeight, 72), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8)]
         for (name, value, mockup) in table { XCTAssertEqual(value, mockup * u, accuracy: 0.001, name) }
+        // Text is a point larger than the mockup's 21 and 18.
+        XCTAssertEqual([l.cellFontSize, l.rulerFontSize], [22, 19])
         // The plate scales its parts by rowHeight / 82, so the reference values give pPad 8 and logoPad 22 once scaled.
         let scale = l.rowHeight / 82
         XCTAssertEqual(l.plateLeadingInset * scale, 8 * u, accuracy: 0.001)
@@ -63,7 +64,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let pitch = layout.rowHeight + layout.rowGap
         let browsingRows = Int(((available - lead + layout.rowGap) / pitch).rounded(.down))
         // The block drop leaves room for exactly the guide's nine rows (it was ten, capped to nine, with empty screen under them).
-        XCTAssertEqual(browsingRows, PrototypeLayout.guideVisibleRows)
+        XCTAssertEqual(browsingRows, LiveTVLayout.guideVisibleRows)
         let sheetPlan = PrototypeGuideSheetPlan(glass: layout, canvas: canvas, rowCount: 50, displayScale: 2)
         XCTAssertEqual(sheetPlan.fitRows, 9)
         XCTAssertEqual(layout.windowSeconds, 3 * 3_600)

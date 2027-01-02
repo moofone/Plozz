@@ -4,13 +4,18 @@ import Foundation
 
 extension MALClient {
     func historySnapshot(
-        accessToken: String, connectionID: String,
+        accessToken: String, connectionID: String, viewerID: Int? = nil,
         expectedOwner: Int? = nil, target: (id: Int, type: String)? = nil,
         validateScope: @escaping @Sendable () async throws -> Void
     ) async throws -> TrackerHistorySnapshot {
-        let owner: MALHistoryOwner = try await historyRead(
-            path: "/users/@me", accessToken: accessToken, validateScope: validateScope
-        )
+        let owner: MALHistoryOwner
+        if let viewerID {
+            owner = .init(id: viewerID)
+        } else {
+            owner = try await historyRead(
+                path: "/users/@me", accessToken: accessToken, validateScope: validateScope
+            )
+        }
         guard owner.id > 0 else { throw TrackerHistoryError.invalidObservation }
         guard expectedOwner.map({ $0 == owner.id }) ?? true else { throw TrackerHistoryError.scopeChanged }
         var observations: [TrackerHistoryObservation] = []
@@ -95,7 +100,8 @@ extension MALClient {
         let offsets = items.filter { $0.name == "offset" }
         guard offsets.count == 1, let raw = offsets.first?.value,
               raw == String(expected) else { throw TrackerHistoryError.incompleteSnapshot }
-        // Only the checked offset is reused. Credentials never follow the supplied URL.
+        // Reuse only the validated offset. Never send credentials to a supplied pagination
+        // URL.
         return expected
     }
 }

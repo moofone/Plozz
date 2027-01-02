@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Stored only in the account's Keychain token, never in account/profile metadata.
+/// Keep IPTV credentials in the account’s Keychain token, never in account or profile metadata.
 public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConvertible {
     public enum Mode: String, Codable, Sendable, CaseIterable {
         case playlist, xtream, file
@@ -14,11 +14,9 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
     public let headers: [String: String]
     public let guideURL: URL?
     private let additionalGuideURLs: [URL]?
-    /// Guides the user added next to the provider's own guide; absent in credentials saved before they existed.
     private var mergedGuideURLs: [URL]?
     private let configuredGuideHeaders: [String: String]?
     private let discoversPlaylistGuides: Bool?
-    /// Optional backup/failover server URLs for remote IPTV accounts; absent in older credentials.
     private var configuredAlternateAddresses: [URL]?
     public let identity: UUID
     public let catalogKey: Data
@@ -132,20 +130,16 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         portalAddresses.contains(where: { Self.sameOrigin($0, url) }) ? headers : [:]
     }
 
-    /// Backup/failover server URLs configured for a remote IPTV provider account.
     public var alternateAddresses: [URL] { configuredAlternateAddresses ?? [] }
 
-    /// Normalized server base address for `address` (origin root for playlist URLs, cleaned server base for account logins).
     public var primaryServerAddress: URL {
         Self.serverBaseAddress(for: address, mode: mode)
     }
 
-    /// Primary server address followed by any configured backup server addresses.
     public var portalAddresses: [URL] {
         mode != .file ? [primaryServerAddress] + alternateAddresses : [address]
     }
 
-    /// The same credential, identity and catalogue key included, with another set of backup server addresses.
     public func replacingAlternateAddresses(_ urls: [URL]) throws -> IPTVCredential {
         guard mode != .file else { throw AppError.invalidResponse }
         let normalized = try Self.normalizeAlternateAddresses(urls, primary: primaryServerAddress)
@@ -154,7 +148,6 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         return copy
     }
 
-    /// Normalizes a provider server address (scheme/host required, strips trailing slashes, `.php` file, and query).
     public static func normalizedServerAddress(_ url: URL) throws -> URL {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
@@ -225,11 +218,8 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         return "\(scheme)://\(host):\(port)\(path)"
     }
 
-    /// Guide addresses added by the user. Their listings fill channels the provider's guide has none for; they never
-    /// replace it (unlike `explicitGuideURLs`).
     public var extraGuideURLs: [URL] { mergedGuideURLs ?? [] }
 
-    /// The same credential, identity and catalogue key included, with another set of extra guides.
     public func replacingExtraGuideURLs(_ urls: [URL]) throws -> IPTVCredential {
         guard Self.areValidExtraGuides(urls) else { throw AppError.invalidResponse }
         var copy = self
@@ -244,7 +234,6 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
 
     public var explicitGuideURLs: [URL] { (guideURL.map { [$0] } ?? []) + (additionalGuideURLs ?? []) }
     public var explicitGuideHeaders: [String: String] { configuredGuideHeaders ?? [:] }
-    /// Retained for decoding old credentials and identifying catalogues imported with discovery disabled.
     public var automaticallyDiscoversGuides: Bool { discoversPlaylistGuides ?? true }
 
     public func guideHeaders(for url: URL) -> [String: String] {

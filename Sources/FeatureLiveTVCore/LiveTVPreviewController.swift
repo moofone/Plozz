@@ -7,8 +7,6 @@ public struct LiveTVPreviewRequest: Equatable, Sendable {
     public let focusedAt: ContinuousClock.Instant
 }
 
-/// Focus requests are committed only after the view's cancellable settling delay.
-/// Opening or closing the guide changes presentation, not the active channel.
 @MainActor
 @Observable
 public final class LiveTVPreviewController {
@@ -25,7 +23,7 @@ public final class LiveTVPreviewController {
     public private(set) var restoresPlaybackFocus = true
     public private(set) var guideFocusMayScroll = true
     public private(set) var hasRequestedInitialGuideFocus = false
-    private let model: LiveTVPrototypeModel
+    private let model: LiveTVModel
     private var focusedChannelID: String?
     private var browsingActive = true
     private var hasExplicitPlayback = false
@@ -36,7 +34,7 @@ public final class LiveTVPreviewController {
     }
 
     public init(
-        model: LiveTVPrototypeModel,
+        model: LiveTVModel,
         followsFocus: Bool = true,
         keepWatchingWhileBrowsing: Bool = false
     ) {
@@ -155,7 +153,6 @@ public final class LiveTVPreviewController {
         schedulePreview()
     }
 
-    /// Supplies the final focus synchronously, before SwiftUI's selection observer runs.
     public func completeGuideFocusRestore(_ request: Int, focusedChannelID: String?) {
         guard request == focusRestoreRequest, isRestoringGuideFocus else { return }
         self.focusedChannelID = focusedChannelID

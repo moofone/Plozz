@@ -159,14 +159,47 @@ final class LiveTVRemoteNavigationRemoteTests: XCTestCase {
         select("favourite:off", "R9 Select on Favourite toggles it off", stays: ID.favourite)
         step(.right, ID.info, "R2")
         select("info", "R9 Select on Info", stays: ID.info)
-        // R10: holding Select does nothing beyond what Select does; focus stays in the row.
-        let before = Int(app.staticTexts["nav-count-probe"].label) ?? -1
-        XCUIRemote.shared.press(.select, forDuration: 1.0)
-        Thread.sleep(forTimeInterval: 0.65)
-        let after = Int(app.staticTexts["nav-count-probe"].label) ?? -1
-        record("R10 hold Select on Info: focus=\(focusedIdentifier()) actions \(before) -> \(after)")
-        XCTAssertEqual(focusedIdentifier(), ID.info, "R10 hold keeps focus on Info")
-        XCTAssertLessThanOrEqual(after - before, 1, "R10 hold must not add behaviour beyond one Select")
+    }
+
+    /// R10: a held Select asks for the Smart Guide list once, from the guide and from every button of the row, and its release is
+    /// never a Select.
+    func testR10_HoldingSelectAnywhereAsksForTheSmartGuideListAndItsReleaseDoesNothing() {
+        launch()
+        // Where focus starts and the order of the buttons are not this test's: it holds wherever each press lands.
+        var visited: Set<String> = []
+        var count = Int(app.staticTexts["nav-count-probe"].label) ?? -1
+        func hold(_ place: String) {
+            let focused = focusedIdentifier()
+            guard visited.insert(focused).inserted else { return }
+            XCUIRemote.shared.press(.select, forDuration: 1.0)
+            Thread.sleep(forTimeInterval: 0.65)
+            let after = Int(app.staticTexts["nav-count-probe"].label) ?? -1
+            let action = app.staticTexts["nav-action-probe"].label
+            record("R10 hold on \(place) \(focused): focus=\(focusedIdentifier()) action=\(action) actions \(count) -> \(after)")
+            XCTAssertEqual(focusedIdentifier(), focused, "R10 a hold on \(focused) leaves focus there")
+            XCTAssertEqual(action, "hold", "R10 \(focused)")
+            XCTAssertEqual(after, count + 1, "R10 \(focused): only the hold, no Select on release")
+            count = after
+        }
+        func press(_ button: XCUIRemote.Button) {
+            XCUIRemote.shared.press(button)
+            Thread.sleep(forTimeInterval: 0.65)
+        }
+        hold("the row")
+        for _ in 0..<5 { press(.right); hold("the row") }
+        press(.down)
+        hold("the guide")
+        press(.right)
+        hold("the guide")
+        for _ in 0..<3 { press(.left) }
+        hold("the guide")
+        XCTAssertTrue(visited.isSuperset(of: [ID.watch, ID.multiview, ID.favourite, ID.info]), "\(visited)")
+        XCTAssertTrue(visited.contains { $0.hasPrefix("live-tv-programme-") }, "\(visited)")
+        // A short press after the holds still acts, once.
+        let place = focusedIdentifier()
+        press(.select)
+        XCTAssertNotEqual(app.staticTexts["nav-action-probe"].label, "hold", "a short Select on \(place)")
+        XCTAssertEqual(Int(app.staticTexts["nav-count-probe"].label), count + 1, "a short Select on \(place)")
     }
 
     // MARK: G6, G8, R7, I2: Select and Play/Pause

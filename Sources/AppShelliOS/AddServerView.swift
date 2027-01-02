@@ -53,8 +53,6 @@ struct AddServerView: View {
         self.initialIPTVAccount = initialIPTVAccount
         _initialGeneration = State(initialValue: appModel.profiles.selectionGeneration)
         self.initialIPTVMode = initialIPTVMode
-        // Pre-fill the address when adopting a server synced from another device, so
-        // the user only has to sign in. Plex is account-based (no address field).
         _address = State(initialValue: initialProvider == .plex ? "" : initialAddress)
     }
 
@@ -379,6 +377,7 @@ struct ManagedServerSignInView: View {
                 server: server,
                 appModel: appModel,
                 http: http,
+                verificationOnly: verificationOnly,
                 onAuthenticated: onAuthenticated,
                 onUseQuickConnect: server.provider == .jellyfin
                     ? { usesPassword = false }
@@ -484,6 +483,7 @@ struct PasswordServerSignInView: View {
         server: MediaServer,
         appModel: PlozziOSAppModel,
         http: any HTTPClient = URLSessionHTTPClient(),
+        verificationOnly: Bool = false,
         onAuthenticated: @escaping (UserSession) throws -> Void,
         onUseQuickConnect: (() -> Void)? = nil
     ) {
@@ -496,6 +496,11 @@ struct PasswordServerSignInView: View {
                     deviceID: appModel.deviceID,
                     http: http
                 ),
+                onEmbySetup: { session, password in
+                    guard !verificationOnly,
+                          (!appModel.profiles.firstRunProfileSetupComplete || appModel.profileOnboardingID != nil) else { return }
+                    appModel.seerService.prepareEmbySignIn(session, password: password, accounts: appModel.accountsProviders.accounts)
+                },
                 onAuthenticated: onAuthenticated
             )
         )

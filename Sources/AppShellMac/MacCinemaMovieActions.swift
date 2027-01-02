@@ -64,7 +64,7 @@ final class MacCinemaBookmark: MediaItemActionHandling {
 
     func load(_ item: MediaItem) async {
         guard isCurrent(), let owner, owner.supportsFavorites,
-              owner.universal != nil || owner.provider.kind != .plex || item.providerIDs["PlexGuid"] != nil,
+              owner.universal != nil || owner.provider.kind != .plex || item.providerID(.plexGuid) != nil,
               item.sourceAccountID == owner.account.id || owner.canToggleFavorite(item) else { return }
         let revision = revision
         failed = false

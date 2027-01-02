@@ -59,7 +59,6 @@ package enum MacPlaybackRequest {
                     do { try await source.releaseVideoPlaybackSession(itemID: video.item.id, sessionID: sessionID) }
                     catch { PlozzLog.playback.error("Couldn’t release the Mac video session.") }
                 }
-                // A stop report or explicit video release already closes this same encoding.
                 if sessionID == video.streamingSessionID { return }
             }
             if let source = provider as? any StreamingQualityProviding, video.streamingSessionID != nil {
@@ -149,8 +148,8 @@ package final class MacPlayer {
         let position = pendingPosition ?? engine.currentTime
         guard canChangeStream, position.isFinite else { return nil }
         let audio = menuTracks(engine.audioTracks, route: engine.videoRoute, audio: true)
-        // Pending menu sidecars have provider IDs which can collide with decoder IDs.
-        // Only registered server files can follow a replacement; imports are session-local.
+        // Pending sidecars use provider IDs that can collide with decoder indices. Only
+        // registered server files survive replacement, not session-local imports.
         let subtitles = menuTracks(engine.subtitleTracks, route: engine.videoRoute, audio: false).compactMap { track -> MediaTrack? in
             guard track.deliverySource == nil else { return nil }
             guard track.isExternal else { return track }
@@ -263,8 +262,20 @@ package final class MacPlayer {
     }
     var sidecars: [MediaTrack] {
         guard case .video(let video) = request else { return [] }
-        return video.subtitleTracks.filter { $0.isExternal && $0.deliverySource != nil && registered[$0.id] == nil }
+        return video.subtitleTracks.filter { track in
+            guard track.isExternal, track.deliverySource != nil, registered[track.id] == nil else { return false }
+            guard let clip = track.discClipID else { return true }
+            return engine.selectedDiscTitle?.clips.contains { $0.clipID == clip } == true
+        }
     }
+
+    fileprivate func captionCues(_ cues: [CoreModels.SubtitleCue], trackID: Int?) -> [CoreModels.SubtitleCue] {
+        guard let trackID, case .video(let video) = request,
+              let clip = video.subtitleTracks.first(where: { $0.isExternal && registered[$0.id] == trackID })?.discClipID
+        else { return cues }
+        return cues.placedInPlaylist(engine.selectedDiscTitle?.subtitleClipRanges[clip] ?? [])
+    }
+
     var backward: SkipInterval { settings.skipBackwardInterval }
     var forward: SkipInterval { settings.skipForwardInterval }
     package var isLive: Bool {
@@ -289,6 +300,48 @@ package final class MacPlayer {
     package var isMusic: Bool {
         if case .audio = request { return true }
         return false
+    }
+    package static func videoSize(for version: MediaVersion?, metadata: MediaSourceMetadata? = nil) -> CGSize? {
+        let streams = [metadata?.video, version?.sourceMetadata?.video].compactMap { $0 }
+        for stream in streams {
+            if let ratio = stream.displayAspectRatio, ratio.isFinite, ratio > 0 {
+                return CGSize(width: ratio, height: 1)
+            }
+        }
+        for stream in streams {
+            if let width = stream.width, let height = stream.height, width > 0, height > 0 {
+                return CGSize(width: width, height: height)
+            }
+        }
+        guard let width = version?.width, let height = version?.height, width > 0, height > 0 else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    package var initialVideoSize: CGSize? {
+        guard case .video(let video) = request, !video.usesUnidentifiedDiscTimeline else { return nil }
+        let selected = streamMenu?.versions.first { $0.id == streamMenu?.selectedID } ?? video.item.selectedVersion
+        return Self.videoSize(for: selected, metadata: video.sourceMetadata)
+    }
+
+    package var awaitingWindowFit: Bool {
+        get { timeline.awaitingWindowFit }
+        set { timeline.awaitingWindowFit = newValue }
+    }
+
+    package var videoPresentationSizes: AnyPublisher<(display: CGSize, probe: CGSize, ready: Bool), Never> {
+        let native = engine.$currentAVPlayerItem.map { item -> AnyPublisher<CGSize, Never> in
+            guard let item else { return Just(.zero).eraseToAnyPublisher() }
+            return item.publisher(for: \.presentationSize).eraseToAnyPublisher()
+        }.switchToLatest()
+        return engine.$softwareDisplaySize.combineLatest(native, engine.$sourceVideoHeight, engine.$hasFirstFrameReadyForDisplay)
+            .receive(on: DispatchQueue.main)
+            .compactMap { [weak engine] software, native, _, ready in
+                guard let engine else { return nil }
+                let probe = CGSize(width: Double(engine.sourceVideoWidth) * engine.sourceVideoPixelAspectRatio,
+                                   height: Double(engine.sourceVideoHeight))
+                return (display: software ?? native, probe: probe, ready: ready)
+            }
+            .eraseToAnyPublisher()
     }
     package var musicPaused: Bool { isMusic && state == .paused }
     package var previewPosition: TimeInterval { engine.currentTime }
@@ -329,7 +382,6 @@ package final class MacPlayer {
     fileprivate var previewOffset: TimeInterval { previewTimeline?.offset ?? 0 }
     package var previewDurations: [TimeInterval]? {
         guard var previewTimeline else { return nil }
-        // Keyboard skips still use the decoder's length when the slider is hidden.
         let measured = engine.duration
         if measured.isFinite, measured > 0 { previewTimeline.durations[previewTimeline.index] = measured }
         return previewTimeline.durations
@@ -342,8 +394,8 @@ package final class MacPlayer {
     }
 
     package func enableSystemPlayback(acceptsCommands: @escaping @MainActor () -> Bool) {
-        // Mac uses the engine's own surface, not AVPlayerViewController. Keep exactly
-        // one system publisher across the native, software and audio-only routes.
+        // Mac uses the engine's surface without AVPlayerViewController. Keep one system Now
+        // Playing publisher across all routes.
         engine.ownsAudioNowPlaying = true
         engine.ownsVideoNowPlayingSession = true
         engine.ownsVideoNowPlayingCommands = true
@@ -434,6 +486,7 @@ package final class MacPlayer {
     @ObservationIgnored private var lastReportPosition: TimeInterval?
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var started = false
+    package var hasStartedPlayback: Bool { started }
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
     @ObservationIgnored private var displayActivity: DisplayActivity?
     package private(set) var playing = false
@@ -457,25 +510,24 @@ package final class MacPlayer {
             if !Task.isCancelled { PlozzLog.playback.error("Couldn’t load skip markers.") }
         }
     }
-    // The shell supplies profile settings and device defaults after initialization.
     private var controlsVisibility: Bool?
     fileprivate var hasPresentedControls: Bool { controlsVisibility != nil }
     package var showsVideoControls: Bool {
-        controlsVisibility ?? (isMusic || panelSettings.controlsAutoHide == .never ||
-            PlaybackControlsDelay.seconds(after: .initialPresentation, in: deviceDefaults) > 0)
+        failed || (controlsVisibility ?? (isMusic || panelSettings.controlsAutoHide == .never))
     }
-    // A seek requests controls immediately, even while their first layout is pending.
     var controls: Bool { showsVideoControls || seekReveal != nil }
     package private(set) var failed = false
     private(set) var state = PlaybackState.idle
-    var preparingDiscResume: Bool { timeline.preparingDiscResume }
+    var preparingDiscResume: Bool { timeline.playAfterDiscResume != nil }
+    fileprivate var intendsPlayback: Bool { timeline.playAfterDiscResume ?? playing }
     package enum MusicOutput {
         case native(AVPlayer)
         case system
     }
 
     private struct TimelineInteraction {
-        var preparingDiscResume = false
+        var awaitingWindowFit = false
+        var playAfterDiscResume: Bool?
         var scrubbing = false
         var expanded = false
         var restartsSong = false
@@ -601,7 +653,10 @@ package final class MacPlayer {
             sidecarLoad = nil
         }
         if secondary {
-            if let id { engine.selectSecondarySubtitleTrack(index: id) }
+            if let id {
+                engine.selectSecondarySubtitleTrack(index: id)
+                if engine.activeSecondarySubtitleTrackIndex == id { CommunityInsights.shared.record(.dual) }
+            }
             else { engine.clearSecondarySubtitle() }
         } else if let id { engine.selectSubtitleTrack(index: id) }
         else { engine.clearSubtitle() }
@@ -637,7 +692,8 @@ package final class MacPlayer {
     }
 
     private func confirmSidecar(_ id: Int, track: MediaTrack, manual: Bool) {
-        // The engine publishes the external ID before the file has decoded.
+        // Aether publishes the external subtitle ID before decoding finishes. Wait for
+        // loading to settle before treating the file as ready.
         sidecarLoad = engine.$isLoadingSubtitles.first { !$0 }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -662,7 +718,6 @@ package final class MacPlayer {
     func startPlayback() {
         guard playbackTask == nil, !stopped else { return }
         if isMusic {
-            // Publish only threshold crossings, not clock ticks, to the dock and system controls.
             musicRestartObserver = seekPosition.combineLatest(engine.clock.$currentTime)
                 .map { target, time in MusicTransportCommand.restartsCurrentSong(at: target ?? time) }
                 .removeDuplicates()
@@ -697,6 +752,11 @@ package final class MacPlayer {
     func onDemandLoadOptions() -> LoadOptions {
         let lossless = LosslessAudioSettingsStore(defaults: deviceDefaults).load()
         var options = LoadOptions(audioBridgeMode: lossless ? .lossless : .surroundCompat)
+        let eligible = if case .video(let video) = request { video.supportsDolbyVisionConversion } else { request == nil }
+        options.applyDolbyVision(
+            eligible ? settings.dolbyVisionProfile7 : nil,
+            convertHDR10Plus: eligible && deviceDefaults.bool(forKey: HDR10PlusConversion.storageKey)
+        )
         guard case .video(let video) = request else {
             options.applyUpscaling(PlaybackVideoUpscaling(settings.videoUpscaling))
             return options
@@ -722,6 +782,7 @@ package final class MacPlayer {
                     let probe = PlozzigenLiveSourceProbe()
                     defer { probe.cancel() }
                     format = try await probe.format(url: url, headers: [:])
+                    await probe.finish()
                     try Task.checkCancellation()
                     guard !stopped else { return }
                 } else {
@@ -762,7 +823,6 @@ package final class MacPlayer {
                 }
                 let source: MediaSource
                 if case .video(let video) = request, case .networkDisc(let disc) = video.playbackSource {
-                    // One admission spans every clip, title change and independent seek reader.
                     discAdmission = resolved
                     let reader = try TransportDiscDirectoryReader.playbackReader(for: disc, resolver: resolver, request: video)
                     discReader = reader
@@ -774,21 +834,13 @@ package final class MacPlayer {
                 }
                 let position = request?.startPosition ?? 0
                 if discReader != nil, position > 0 {
-                    // A clip can restart its timestamps. Seek on the assembled title
-                    // timeline rather than opening the demuxer at a clip-local time.
-                    let autoplay = options.autoplay
-                    timeline.preparingDiscResume = true
-                    defer { timeline.preparingDiscResume = false }
-                    options.autoplay = false
-                    try await engine.load(source: source, options: options, audioSourceStreamIndex: audioIndex)
-                    let ready = engine.$hasFirstFrameReadyForDisplay.filter { $0 }.first()
-                        .timeout(.seconds(15), scheduler: DispatchQueue.main)
-                    var frames = ready.values.makeAsyncIterator()
-                    guard await frames.next() == true else { throw AppError.invalidResponse }
+                    timeline.playAfterDiscResume = options.autoplay
+                    defer { timeline.playAfterDiscResume = nil }
+                    try await engine.prepareDiscResume(
+                        source: source, position: position, options: options, audioSourceStreamIndex: audioIndex
+                    ) { !stopped && lastSeekTarget == nil }
                     guard !stopped, !Task.isCancelled, lastSeekTarget == nil else { return }
-                    await engine.seek(to: position)
-                    guard !stopped, !Task.isCancelled else { return }
-                    if autoplay { engine.play() }
+                    if intendsPlayback { engine.play() }
                 } else {
                     try await engine.load(source: source, startPosition: position > 0 ? position : nil,
                                           options: options, audioSourceStreamIndex: audioIndex)
@@ -849,6 +901,16 @@ package final class MacPlayer {
             if !isMusic && displayActivity == nil { displayActivity = DisplayActivity() }
             if !started {
                 started = true
+                switch request {
+                case .video(let video): CommunityInsights.shared.playback(video, provider: provider)
+                case .audio:
+                    CommunityInsights.shared.record(.music)
+                    CommunityInsights.shared.source(provider: provider)
+                case .live:
+                    CommunityInsights.shared.record(.live)
+                    CommunityInsights.shared.source(provider?.kind)
+                case nil: break
+                }
                 if case .video(let video) = request, !video.suppressOrdinaryWatchReporting,
                    !panelSettings.trackerOnlyWatchHistory { onVideoStart?(video.item) }
                 onVideoStart = nil
@@ -860,13 +922,11 @@ package final class MacPlayer {
         case .ended, .idle: endActivity()
         case .error:
             failed = true
-            controlsVisibility = true
             stop()
             return
         default: break
         }
         if streamContinuation != nil, next == .playing || next == .paused {
-            // A rate write before the engine commits its published pause would start playback.
             Task { @MainActor [weak self] in
                 guard let self, !stopped, let previous = streamContinuation,
                       engine.state == .paused || engine.state == .playing else { return }
@@ -876,8 +936,8 @@ package final class MacPlayer {
         }
         updateSongs()
         guard next != .seeking else { return }
-        if firstPresentation, !wasSeeking, next != .paused, !controls { return }
-        reveal(after: wasSeeking ? .interaction : firstPresentation ? .initialPresentation : .playPause)
+        if firstPresentation, next != .paused, !controls { return }
+        reveal(after: wasSeeking || (firstPresentation && controlsVisibility == true) ? .interaction : .playPause)
     }
 
     func updateSongs() {
@@ -1006,7 +1066,6 @@ package final class MacPlayer {
         if case .share = input {
             let previous = lastReport
             lastReport = Task {
-                // A resolver may finish after cancellation, before a reader exists.
                 if let reader {
                     await reader.waitForFinalShutdown()
                 } else if let admission {
@@ -1032,7 +1091,6 @@ package final class MacPlayer {
         }
         let now = ProcessInfo.processInfo.systemUptime
         inactivity.recordInteraction(at: now)
-        // Coalesce pointer movement, but replace a countdown when its grace changes.
         guard hideTask == nil || hideTrigger != trigger else { return }
         hideTask?.cancel()
         hideTrigger = trigger
@@ -1061,11 +1119,15 @@ package final class MacPlayer {
     }
 
     private var canToggle: Bool {
-        !stopped && previewTimeline?.interacting != true && (state == .playing || state == .paused)
+        !stopped && previewTimeline?.interacting != true && (preparingDiscResume || state == .playing || state == .paused)
     }
 
     package func setPlaying(_ play: Bool) throws {
         guard canToggle else { throw AppError.accessRestricted }
+        if preparingDiscResume {
+            timeline.playAfterDiscResume = play
+            return
+        }
         guard (state == .playing) != play else { return }
         previewTimeline?.paused = !play
         if play { engine.play() } else { engine.pause() }
@@ -1074,6 +1136,10 @@ package final class MacPlayer {
 
     package func toggle() {
         guard canToggle else { return }
+        if preparingDiscResume {
+            timeline.playAfterDiscResume = !intendsPlayback
+            return
+        }
         previewTimeline?.paused = state == .playing
         engine.togglePlayPause()
         reveal(after: .playPause)
@@ -1107,8 +1173,8 @@ package final class MacPlayer {
         songs.stop()
         pendingPosition = target
         if !controls, engine.currentAVPlayer != nil, !isMusic {
-            // Native seeks prepare the landing off-main, then publish the target clock
-            // before AVPlayer lands. Don't block that handoff with first-use layout.
+            // Native seeks publish the target clock before AVPlayer lands. First-use
+            // layout must not block that handoff.
             seekReveal = engine.clock.$currentTime.dropFirst().first().sink { [weak self] _ in
                 self?.reveal()
             }
@@ -1116,7 +1182,8 @@ package final class MacPlayer {
             reveal()
         }
         if let seekTask { return seekTask }
-        // Repeated keys move the thumb immediately, but only one decoder seek may be in flight.
+        // Repeated keys can move the thumb immediately, but only one decoder seek may be in
+        // flight.
         let drain: @MainActor @Sendable () async -> Void = { [weak self, engine] in
             while !Task.isCancelled, let next = self?.pendingPosition {
                 await engine.seek(to: next)
@@ -1128,12 +1195,10 @@ package final class MacPlayer {
         }
         let operation: Task<Void, Never>
         if #available(macOS 26, *), !isMusic {
-            // Start preparing the first target in this input event.
             operation = Task.immediate(priority: .userInitiated) { await drain() }
         } else {
             operation = Task(priority: .userInitiated) { await drain() }
         }
-        // An immediate task can finish synchronously if the engine rejects a seek.
         if pendingPosition != nil { seekTask = operation }
         return operation
     }
@@ -1151,8 +1216,6 @@ extension MacPlayer {
             && panel == nil && subtitlePresentation == nil && editingQuality == nil
     }
 
-    /// Subscribe only while the HUD is visible. Use the engine's existing 1 Hz tick,
-    /// not a second player observer or synchronous AVFoundation log reads.
     package var diagnosticSnapshots: AnyPublisher<PlaybackDiagnostics, Never> {
         engine.diagnostics.$liveTelemetry.compactMap { [weak self] telemetry -> PlaybackDiagnostics? in
             guard let self, !stopped, !isLive, !isMusic else { return nil }
@@ -1163,8 +1226,8 @@ extension MacPlayer {
             }
             guard engine.isSessionReady else { return sample }
 
-            // The engine probes the playing rendition. Never copy the original file's
-            // metadata, track titles, server name or authenticated URL into the HUD.
+            // Diagnostics describe the playing rendition, not the original file.
+            // Exclude titles, server names and authenticated URLs.
             sample.videoCodec = PlaybackDiagnostics.friendlyCodecName(engine.sourceVideoCodecName)
             sample.frameRate = engine.sourceVideoFrameRate
             if engine.sourceVideoWidth > 0, engine.sourceVideoHeight > 0 {
@@ -1241,14 +1304,14 @@ package struct MacPlayerView: View {
             Color.black
             AetherPlayerSurface(engine: player.engine)
                 .allowsHitTesting(false)
-            if player.preparingDiscResume { Color.black.allowsHitTesting(false) }
+            if player.preparingDiscResume || (!tiled && player.awaitingWindowFit) {
+                Color.black.allowsHitTesting(false)
+            }
             if !tiled {
-                Color.clear.contentShape(.rect)
-                    .onTapGesture(count: 2, perform: player.toggleFullscreen)
-                    .onTapGesture(perform: player.toggle)
+                VideoWindowSurface(player: player)
                 MacVideoChrome(player: player, visible: player.showsVideoControls, close: close, multiview: multiview)
             } else {
-                MacCaptions(engine: player.engine, style: player.captionStyle, delay: player.subtitleDelay, controlsInset: 0)
+                MacCaptions(player: player, style: player.captionStyle, delay: player.subtitleDelay, controlsInset: 0)
                     .allowsHitTesting(false)
                 MacPlaybackStatus(engine: player.engine).frame(width: 32, height: 32).allowsHitTesting(false)
             }
@@ -1275,6 +1338,61 @@ package struct MacPlayerView: View {
         .onReceive(player.engine.$videoRoute.removeDuplicates().receive(on: DispatchQueue.main)) { [weak player] _ in
             player?.updateSongs()
         }
+    }
+}
+
+private struct VideoWindowSurface: NSViewRepresentable {
+    let player: MacPlayer
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) {
+        if view.player !== player {
+            view.cancelPress()
+            view.player = player
+        }
+    }
+
+    final class Surface: NSView {
+        weak var player: MacPlayer?
+        private var press: CGPoint?
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            cancelPress()
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func cancelPress() {
+            press = nil
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(toggle), object: nil)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { cancelPress() }
+            press = event.locationInWindow
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let press else { return }
+            let point = event.locationInWindow
+            guard hypot(point.x - press.x, point.y - press.y) >= 4 else { return }
+            self.press = nil
+            guard let window, window.isMovable, !window.styleMask.contains(.fullScreen) else { return }
+            window.performDrag(with: event)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard press != nil else { return }
+            press = nil
+            if event.clickCount == 2 {
+                player?.toggleFullscreen()
+            } else if event.clickCount == 1 {
+                perform(#selector(toggle), with: nil, afterDelay: NSEvent.doubleClickInterval)
+            }
+        }
+
+        @objc private func toggle() { player?.toggle() }
     }
 }
 
@@ -1309,8 +1427,6 @@ package struct MacPlayerGlass<Surface: Shape>: ViewModifier {
     }
 }
 
-/// Separate from the rendering surface so hosted tests can put a deterministic
-/// bright frame behind the native controls. AVPlayerLayer isn't in a cacheDisplay bitmap.
 struct MacVideoChrome: View {
     let player: MacPlayer
     let visible: Bool
@@ -1332,7 +1448,7 @@ struct MacVideoChrome: View {
         let showTransport = visible && !editing
         ZStack {
             if !player.pip.active {
-                MacCaptions(engine: player.engine, style: player.captionStyle, delay: player.subtitleDelay,
+                MacCaptions(player: player, style: player.captionStyle, delay: player.subtitleDelay,
                             controlsInset: showTransport ? MacVideoLayout.captionInset : 0,
                             editing: editing, samplePage: editing ? previewPage : nil, paused: editing && player.state == .paused)
                     .allowsHitTesting(false)
@@ -1362,10 +1478,10 @@ struct MacVideoChrome: View {
                 .focusable(false)
                 .accessibilityHidden(true)
             }
-            // Fit the header and menus once, then retain them across auto-hide.
             if visible || player.hasPresentedControls {
                 VStack(spacing: 0) {
-                    MacPlayerHeader(player: player, close: close, hover: hover(.window))
+                    MacPlayerHeader(player: player, interactive: showTransport && !player.scrubbing,
+                                    close: close, hover: hover(.window))
                         .padding(.top, 8)
                         .opacity(player.scrubbing ? 0 : 1)
                         .allowsHitTesting(!player.scrubbing)
@@ -1418,7 +1534,7 @@ struct MacVideoChrome: View {
         }
     }
 
-    // AppKit can retain the final hover callback after the player closes.
+    // AppKit can retain the final hover callback after player teardown.
     private func hover(_ region: Region) -> (Bool) -> Void {
         { [hovered = $hovered] inside in
             if inside { hovered.wrappedValue = region }
@@ -1427,8 +1543,6 @@ struct MacVideoChrome: View {
     }
 }
 
-/// Track the actual control bounds, including transparent padding. Pointer
-/// tracking never becomes the hit target of the button or its native menu.
 struct MacPlayerTrackingArea: NSViewRepresentable {
     @Binding var hovered: Bool
     var identifier: String?
@@ -1517,7 +1631,6 @@ package struct MacVideoButtonStyle: ButtonStyle {
             }
         }
 
-        // The symbol's ink, not its layout frame, determines the visible inset.
         var scale: CGSize {
             switch self {
             case .mode: .init(width: 0.9, height: 0.9)
@@ -1599,8 +1712,8 @@ private struct MacVideoTransport: View {
             if !player.isLive {
                 MacJumpButton(player: player, forward: false)
             }
-            Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
-                .help(player.playing ? "Pause" : "Play")
+            Button(player.intendsPlayback ? "Pause" : "Play", systemImage: player.intendsPlayback ? "pause.fill" : "play.fill", action: player.toggle)
+                .help(player.intendsPlayback ? "Pause" : "Play")
             if !player.isLive {
                 MacJumpButton(player: player, forward: true)
                 if visible {
@@ -1684,13 +1797,38 @@ package struct MacMusicTimeline: View {
     }
 }
 
+private class MacPlayerSlider: NSSlider {
+    weak var player: MacPlayer?
+    var adjustmentStep: Double { 1 }
+
+    override func keyDown(with event: NSEvent) {
+        guard isEnabled, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              event.specialKey == .leftArrow || event.specialKey == .rightArrow else {
+            super.keyDown(with: event)
+            return
+        }
+        let forward = (event.specialKey == .rightArrow) == (userInterfaceLayoutDirection == .leftToRight)
+        _ = adjust(by: forward ? adjustmentStep : -adjustmentStep)
+    }
+
+    override func accessibilityPerformIncrement() -> Bool { adjust(by: adjustmentStep) }
+    override func accessibilityPerformDecrement() -> Bool { adjust(by: -adjustmentStep) }
+
+    private func adjust(by amount: Double) -> Bool {
+        guard isEnabled, let player, !player.scrubbing else { return false }
+        let next = min(maxValue, max(minValue, doubleValue + amount))
+        guard next != doubleValue else { return false }
+        doubleValue = next
+        return sendAction(action, to: target)
+    }
+}
+
 private struct MacTimeline: NSViewRepresentable {
     let player: MacPlayer
     var expansion: CGFloat = 0
     var fullPlayer = false
 
-    class Position: NSSlider {
-        weak var player: MacPlayer?
+    class Position: MacPlayerSlider {
         let elapsed = NSTextField(labelWithString: "")
         let total = NSTextField(labelWithString: "")
         var labelLocale: Locale?
@@ -1700,28 +1838,6 @@ private struct MacTimeline: NSViewRepresentable {
         private var timePattern: Duration.TimeFormatStyle.Pattern {
             if duration.rounded() >= 3_600 { return .hourMinuteSecond }
             return player?.isMusic == true && duration.rounded() < 600 ? .minuteSecond : .minuteSecond(padMinuteToLength: 2)
-        }
-
-        override func keyDown(with event: NSEvent) {
-            guard isEnabled, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                  event.specialKey == .leftArrow || event.specialKey == .rightArrow else {
-                super.keyDown(with: event)
-                return
-            }
-            let forward = (event.specialKey == .rightArrow) == (userInterfaceLayoutDirection == .leftToRight)
-            _ = adjust(by: forward ? 1 : -1)
-        }
-
-        override func accessibilityPerformIncrement() -> Bool { adjust(by: 1) }
-        override func accessibilityPerformDecrement() -> Bool { adjust(by: -1) }
-
-        private func adjust(by seconds: Double) -> Bool {
-            guard isEnabled, let player, !player.scrubbing else { return false }
-            let next = min(maxValue, max(minValue, doubleValue + seconds))
-            guard next != doubleValue else { return false }
-            doubleValue = next
-            changed()
-            return true
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -1762,7 +1878,6 @@ private struct MacTimeline: NSViewRepresentable {
         }
     }
 
-    // The timestamp row overlaps the mini-player's artwork button.
     final class MusicStack: NSStackView {
         override func hitTest(_ point: NSPoint) -> NSView? {
             super.hitTest(point) as? MusicPosition
@@ -1788,7 +1903,6 @@ private struct MacTimeline: NSViewRepresentable {
 
         override func mouseMoved(with event: NSEvent) {
             guard isEnabled, !hovered else { return }
-            // Keep the full click target, but don't hide metadata while reading the artist.
             let y = convert(event.locationInWindow, from: nil).y
             guard (isFlipped ? bounds.maxY - y : y - bounds.minY) <= Self.hoverHeight else {
                 cancelHover()
@@ -1851,7 +1965,6 @@ private struct MacTimeline: NSViewRepresentable {
             CGRect(x: x, y: track.minY, width: width, height: height).fill()
         }
 
-        // A knobless track maps both edges directly to time, without a native thumb inset.
         private func preview(_ event: NSEvent) {
             guard bounds.width > 0 else { return }
             let x = convert(event.locationInWindow, from: nil).x
@@ -1899,7 +2012,6 @@ private struct MacTimeline: NSViewRepresentable {
         slider.setAccessibilityIdentifier("playback-position")
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         slider.controlSize = .small
-        // The visual track can shrink without shrinking the pointer target.
         let extensionHeight = player.isMusic && !fullPlayer ? MacVideoLayout.dockTargetExtension : 0
         slider.heightAnchor.constraint(equalToConstant: MacVideoLayout.sliderTarget + extensionHeight).isActive = true
         slider.trackFillColor = .labelColor
@@ -1966,32 +2078,113 @@ private struct MacTimeline: NSViewRepresentable {
     }
 }
 
-package struct MacPlayerVolume: View {
+package struct MacPlayerVolume: NSViewRepresentable {
     let width: CGFloat
     let player: MacPlayer
+    let leading: CGFloat
+    let trailing: CGFloat
 
-    package init(width: CGFloat, player: MacPlayer) {
+    package init(width: CGFloat, player: MacPlayer, leading: CGFloat = 0, trailing: CGFloat = 0) {
         self.width = width
         self.player = player
+        self.leading = leading
+        self.trailing = trailing
     }
 
-    package var body: some View {
-        HStack(spacing: 8) {
-            if !player.isMusic { speaker }
-            // A focused slider's key handler can outlive its presentation.
-            Slider(value: Binding(get: { [weak player] in player?.volume ?? 0 },
-                                  set: { [weak player] in player?.volume = $0 }))
-                .controlSize(.small)
-                .frame(width: width, height: MacVideoLayout.sliderTarget)
-                .accessibilityLabel("Volume").help("Volume")
-            if player.isMusic { speaker.font(.title2) }
+    package final class Surface: NSStackView {
+        fileprivate let slider = Control()
+        let speaker = NSImageView()
+        let audible = NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: nil)
+        let muted = NSImage(systemSymbolName: "speaker.slash.fill", accessibilityDescription: nil)
+
+        package override func hitTest(_ point: NSPoint) -> NSView? {
+            super.hitTest(point) == nil ? nil : slider
         }
-        .font(.headline)
     }
 
-    private var speaker: some View {
-        Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-            .accessibilityHidden(true)
+    fileprivate final class Control: MacPlayerSlider {
+        override var adjustmentStep: Double { 0.05 }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        private var grabOffset: CGFloat?
+
+        override func mouseDown(with event: NSEvent) {
+            grabOffset = nil
+            track(event)
+        }
+
+        override func mouseDragged(with event: NSEvent) { track(event) }
+
+        override func mouseUp(with event: NSEvent) {
+            guard grabOffset != nil else { return }
+            track(event)
+            grabOffset = nil
+            player?.reveal()
+        }
+
+        private func track(_ event: NSEvent) {
+            guard isEnabled, let cell = cell as? NSSliderCell else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            let knob = cell.knobRect(flipped: isFlipped)
+            if grabOffset == nil {
+                guard bounds.contains(point) else { return }
+                grabOffset = event.type == .leftMouseDown && knob.contains(point) ? point.x - knob.midX : 0
+            }
+            let rail = cell.barRect(flipped: isFlipped).insetBy(dx: knob.width / 2, dy: 0)
+            guard let grabOffset, rail.width > 0 else { return }
+            let fraction = min(1, max(0, (point.x - grabOffset - rail.minX) / rail.width))
+            let value = userInterfaceLayoutDirection == .rightToLeft ? 1 - fraction : fraction
+            guard doubleValue != value else { return }
+            doubleValue = value
+            sendAction(action, to: target)
+        }
+
+        @objc func changed() { player?.volume = doubleValue }
+    }
+
+    package func makeNSView(context: Context) -> Surface {
+        let surface = Surface()
+        let slider = surface.slider
+        slider.maxValue = 1
+        slider.controlSize = .small
+        slider.trackFillColor = .labelColor
+        slider.isContinuous = true
+        slider.target = slider
+        slider.action = #selector(Control.changed)
+        slider.setAccessibilityIdentifier("playback-volume")
+        slider.widthAnchor.constraint(equalToConstant: width).isActive = true
+        slider.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let speaker = surface.speaker
+        speaker.symbolConfiguration = .init(textStyle: player.isMusic ? .title2 : .headline)
+        speaker.image = surface.audible
+        speaker.widthAnchor.constraint(equalToConstant: speaker.intrinsicContentSize.width).isActive = true
+        speaker.contentTintColor = .labelColor
+        speaker.setAccessibilityElement(false)
+        surface.orientation = .horizontal
+        surface.alignment = .centerY
+        surface.spacing = 8
+        surface.addArrangedSubview(player.isMusic ? slider : speaker)
+        surface.addArrangedSubview(player.isMusic ? speaker : slider)
+        return surface
+    }
+
+    package func sizeThatFits(_ proposal: ProposedViewSize, nsView: Surface, context: Context) -> CGSize? {
+        nsView.fittingSize
+    }
+
+    package func updateNSView(_ surface: Surface, context: Context) {
+        let rtl = context.environment.layoutDirection == .rightToLeft
+        surface.edgeInsets = .init(top: 0, left: rtl ? trailing : leading, bottom: 0, right: rtl ? leading : trailing)
+        surface.speaker.image = player.volume == 0 ? surface.muted : surface.audible
+        let slider = surface.slider
+        slider.player = player
+        slider.isEnabled = context.environment.isEnabled
+        if slider.doubleValue != player.volume { slider.doubleValue = player.volume }
+        let locale = context.environment.locale
+        let label = LocalizedStringResource("Volume").macString(locale: locale)
+        slider.setAccessibilityLabel(label)
+        slider.setAccessibilityValueDescription(player.volume.formatted(.percent.precision(.fractionLength(0)).locale(locale)))
+        slider.toolTip = label
     }
 }
 
@@ -2045,6 +2238,7 @@ struct MacPlayerMenuButton<Content: View>: View {
 
     var body: some View {
         Menu(content: content) { Image(systemName: symbol) }
+            .labelStyle(.titleAndIcon)
             .menuStyle(.button)
             .menuIndicator(.hidden)
             .buttonStyle(MacVideoButtonStyle())
@@ -2239,7 +2433,8 @@ extension MacPlayer {
     }
 
     func selectMenuTrack(_ option: MacTrackOption, secondary: Bool) {
-        // Native menus can stay open while the decoder replaces its inventory.
+        // Revalidate a menu choice at activation because the decoder can replace its track
+        // inventory while the native menu remains open.
         guard !stopped else { return }
         let audio = option.track.kind == .audio
         let current = menuTracks(audio ? engine.audioTracks : engine.subtitleTracks, route: engine.videoRoute, audio: audio)
@@ -2289,7 +2484,6 @@ extension MacPlayer {
 }
 
 struct MacTrackOption: Identifiable {
-    // Unregistered sidecars have provider IDs, not decoder indices.
     enum ID: Hashable { case decoder(Int), sidecar(Int) }
     var id: ID { track.deliverySource == nil ? .decoder(track.id) : .sidecar(track.id) }
     let track: MediaTrack
@@ -2339,7 +2533,6 @@ struct MacTrackOption: Identifiable {
                 )
             }
         }
-        // Match the mobile picker: distinguish text formats before falling back to track numbers.
         let subtitles = tracks.first?.kind == .subtitle
         if subtitles {
             let groups = Dictionary(grouping: labels.indices, by: { title(labels[$0]) })
@@ -2372,7 +2565,8 @@ struct MacTrackOption: Identifiable {
 }
 
 private struct MacCaptions: View {
-    let engine: AetherEngine
+    let player: MacPlayer
+    private var engine: AetherEngine { player.engine }
     let style: SubtitleStyle
     let delay: Double
     let controlsInset: CGFloat
@@ -2382,25 +2576,39 @@ private struct MacCaptions: View {
     @State private var cues: [CoreModels.SubtitleCue] = []
     @State private var secondary: [CoreModels.SubtitleCue] = []
     @State private var dual = false
-    @State private var time: Double = 0
+    @State private var primaryTime: Double = 0
+    @State private var secondaryTime: Double = 0
     @State private var videoSize = CGSize.zero
+
+    private func captionTime(_ id: Int?, source: Double, elapsed: Double) -> Double {
+        engine.subtitleTracks.contains { $0.id == id && $0.isExternal } ? elapsed : source
+    }
+
+    private func updateTimes(source: Double, elapsed: Double) {
+        func changed(_ cues: [CoreModels.SubtitleCue], from old: Double, to new: Double) -> Bool {
+            cues.contains { cue in
+                let wasVisible = cue.start <= old - delay && old - delay < cue.end
+                let visible = cue.start <= new - delay && new - delay < cue.end
+                return wasVisible != visible
+            }
+        }
+        let first = captionTime(engine.activeSubtitleTrackIndex, source: source, elapsed: elapsed)
+        let second = captionTime(engine.activeSecondarySubtitleTrackIndex, source: source, elapsed: elapsed)
+        if changed(cues, from: primaryTime, to: first) { primaryTime = first }
+        if changed(secondary, from: secondaryTime, to: second) { secondaryTime = second }
+    }
 
     var body: some View {
         ZStack {
             if samplePage != nil || !cues.isEmpty || !secondary.isEmpty {
-                // Don't flash sample dialogue between lines during normal playback.
                 let canSample = paused || (engine.activeSubtitleTrackIndex == nil && !dual)
                 MacCaptionStack(style: style, size: 28, dual: dual || !secondary.isEmpty,
-                                primary: cues.active(at: time, offset: delay), secondary: secondary.active(at: time, offset: delay),
+                                primary: cues.active(at: primaryTime, offset: delay),
+                                secondary: secondary.active(at: secondaryTime, offset: delay),
                                 videoSize: videoSize, controlsInset: controlsInset,
                                 editing: editing, samplePage: canSample ? samplePage : nil)
-                    .onReceive(engine.clock.$sourceTime) { now in
-                        let changed: (CoreModels.SubtitleCue) -> Bool = { cue in
-                            let wasVisible = cue.start <= time - delay && time - delay < cue.end
-                            let visible = cue.start <= now - delay && now - delay < cue.end
-                            return wasVisible != visible
-                        }
-                        if cues.contains(where: changed) || secondary.contains(where: changed) { time = now }
+                    .onReceive(engine.clock.$sourceTime.combineLatest(engine.clock.$currentTime)) { source, elapsed in
+                        updateTimes(source: source, elapsed: elapsed)
                     }
             }
         }
@@ -2408,9 +2616,16 @@ private struct MacCaptions: View {
             videoSize = size ?? CGSize(width: Double(width) * engine.sourceVideoPixelAspectRatio, height: Double(height))
         }
         .onReceive(engine.$isSecondarySubtitleActive) { dual = $0 }
-        .onReceive(engine.$subtitleCues) { cues = $0.map(CoreModels.SubtitleCue.init(decoding:)); time = engine.clock.sourceTime }
-        .onReceive(engine.$secondarySubtitleCues) { secondary = $0.map(CoreModels.SubtitleCue.init(decoding:)); time = engine.clock.sourceTime }
-        .onChange(of: delay) { time = engine.clock.sourceTime }
+        .onReceive(engine.$subtitleCues) {
+            cues = player.captionCues($0.map(CoreModels.SubtitleCue.init(decoding:)), trackID: engine.activeSubtitleTrackIndex)
+            primaryTime = captionTime(engine.activeSubtitleTrackIndex, source: engine.sourceTime, elapsed: engine.currentTime)
+        }
+        .onReceive(engine.$secondarySubtitleCues) {
+            let id = engine.activeSecondarySubtitleTrackIndex
+            secondary = player.captionCues($0.map(CoreModels.SubtitleCue.init(decoding:)), trackID: id)
+            secondaryTime = captionTime(id, source: engine.sourceTime, elapsed: engine.currentTime)
+        }
+        .onChange(of: delay) { updateTimes(source: engine.sourceTime, elapsed: engine.currentTime) }
     }
 }
 
@@ -2466,7 +2681,8 @@ struct PlayerWindow: NSViewRepresentable {
             guard self.controlsVisible != controlsVisible else { return }
             self.controlsVisible = controlsVisible
             guard !controlsVisible, overVideo() else { restoreCursor(); return }
-            // AppKit restores the cursor on the first movement, even before SwiftUI redraws.
+            // AppKit restores the cursor on the first movement, before SwiftUI
+            // necessarily redraws.
             setCursorHidden(true)
             cursorHidden = true
         }
@@ -2479,7 +2695,6 @@ struct PlayerWindow: NSViewRepresentable {
 
         @objc private func windowResignedKey(_ notification: Notification) { restoreCursor() }
 
-        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
         override func mouseMoved(with event: NSEvent) {
             restoreCursor()
             player?.reveal()

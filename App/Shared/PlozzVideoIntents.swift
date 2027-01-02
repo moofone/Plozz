@@ -1,5 +1,8 @@
 import AppIntents
 import CoreModels
+#if os(tvOS)
+import FeatureLiveTVCore
+#endif
 
 @MainActor
 private func submitVideoAction(_ name: String, action: MediaDeepLink.VideoAction) async throws {
@@ -19,8 +22,21 @@ struct PlayPlozzVideoIntent: PlayVideoIntent {
     @Parameter(title: "Title") var term: String
 
     @MainActor func perform() async throws -> some IntentResult {
+        #if os(tvOS)
+        let cleaned = LiveTVSiriSnapshot.searchTerm(term).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw AppError.notFound }
+        SearchPlozzIntent.inbox.submit(cleaned)
+        return .result()
+        #elseif os(iOS)
+        let cleaned = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw AppError.notFound }
+        try await requestConfirmation(dialog: "Play “\(cleaned)” in Plozz?")
         try await submitVideoAction(term, action: .play)
         return .result()
+        #else
+        try await submitVideoAction(term, action: .play)
+        return .result()
+        #endif
     }
 }
 
@@ -74,8 +90,6 @@ struct PlozzVideoShortcuts: AppShortcutsProvider {
             phrases: [
                 "Watch \(\.$channel) in \(.applicationName)",
                 "Watch \(\.$channel) on \(.applicationName)",
-                "Play \(\.$channel) in \(.applicationName)",
-                "Put on \(\.$channel) in \(.applicationName)",
                 "Tune \(.applicationName) to \(\.$channel)"
             ],
             shortTitle: "Watch Channel",
@@ -114,8 +128,20 @@ struct PlozzVideoShortcuts: AppShortcutsProvider {
             systemImageName: "list.bullet.rectangle"
         )
         #endif
+        #if os(tvOS)
+        AppShortcut(
+            intent: PlayPlozzVideoIntent(),
+            phrases: [
+                "Play a title in \(.applicationName)",
+                "Play a title on \(.applicationName)"
+            ],
+            shortTitle: "Play a Title",
+            systemImageName: "play.fill"
+        )
+        #else
         AppShortcut(intent: PlayPlozzVideoIntent(), phrases: ["Play a title in \(.applicationName)"],
                     shortTitle: "Play a Title", systemImageName: "play.fill")
+        #endif
         AppShortcut(intent: PlayPlozzTrailerIntent(), phrases: ["Play a trailer in \(.applicationName)"],
                     shortTitle: "Play a Trailer", systemImageName: "film")
         AppShortcut(intent: AddToPlozzWatchlistIntent(), phrases: ["Add to my \(.applicationName) watchlist"],

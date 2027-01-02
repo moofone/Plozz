@@ -1,6 +1,6 @@
 import XCTest
 
-/// Local-only real-data smoke check (never CI): opens a Live TV search link in the Plozz already installed on the owner's
+/// Local-only real-data smoke check (never CI): opens a Live TV search link in the Plozz already installed on a developer's
 /// simulator and waits for the guides it holds to answer with programmes, not only channel names. It skips unless
 /// `PLOZZ_REAL_DATA_SMOKE=1` is in the runner environment; `PLOZZ_SMOKE_QUERY` names the search (default "news").
 final class LiveTVRealDataProgramSearchSmokeTests: XCTestCase {

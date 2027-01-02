@@ -4,21 +4,21 @@ import MetadataKit
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Tag derivation on rows copied from the provider export (`channels-ca-us-full.json`), through the model so that the
+/// Tag derivation on rows in the formats playlists use, through the model so that the
 /// name's prefix has filled country and language as it does in the app.
 @MainActor
 final class LiveTVChannelTaggingTests: XCTestCase {
     private func tags(_ name: String, groups: [String] = [], measured: LiveChannelResolutionLabel? = nil) -> Set<String> {
-        let model = LiveTVPrototypeModel(channels: [channel("a", name, groups: groups)])
+        let model = LiveTVModel(channels: [channel("a", name, groups: groups)])
         let named = model.channel(id: "a")!
         return Set(LiveTVChannelTagIndex.storedTagIDs(of: named, measured: measured))
     }
 
     func testParallelIndexMatchesSerialIndex() {
-        let fixtures = LiveTVPrototypeModel(channels: [
-            channel("ca", "CA EN: CBC HALIFAX HD", groups: ["CA| GENERAL EN"]),
+        let fixtures = LiveTVModel(channels: [
+            channel("ca", "CA EN: CBC HALIFAX HD", groups: ["CA| ENTERTAINMENT EN"]),
             channel("fr", "FR: FRANCE 3 BRETAGNE", groups: ["FR| GENERAL"]),
-            channel("sport", "CA FR: RDS UHD", groups: ["CA| SPORTS FR"]),
+            channel("sport", "CA FR: RDS UHD", groups: ["CA| SPORTS TV FR"]),
             channel("loop", "24/7 FRIENDS", groups: ["24/7 TV SHOWS"]),
             channel("radio", "BBC RADIO 1", groups: ["UK| RADIO"]),
             channel("news", "US: CNN", groups: ["US| NEWS"])
@@ -36,28 +36,28 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testCanadianEnglishChannelGetsCountryLanguageAndNetwork() {
-        let result = tags("CA EN: CTV HD", groups: ["CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
+        let result = tags("CA EN: CTV HD", groups: ["CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ"])
         XCTAssertTrue(result.isSuperset(of: ["canada", "english", "ctv"]), "\(result)")
         XCTAssertFalse(result.contains("4k"))
-        XCTAssertTrue(tags("CA EN: CTV2 BARRIE HD", groups: ["CA| GENERAL EN"]).isSuperset(of: ["canada", "ctv", "region-barrie"]))
-        XCTAssertTrue(tags("CA FR: TSN/RDS EXTRA 1", groups: ["CA| SPORTS FR"]).isSuperset(of: ["canada", "french", "tsn", "sports"]))
+        XCTAssertTrue(tags("CA EN: CTV2 BARRIE HD", groups: ["CA| ENTERTAINMENT EN"]).isSuperset(of: ["canada", "ctv", "region-barrie"]))
+        XCTAssertTrue(tags("CA FR: TSN/RDS EXTRA 7", groups: ["CA| SPORTS TV FR"]).isSuperset(of: ["canada", "french", "tsn", "sports"]))
     }
 
-    /// Regression: a provider files CBC's Windsor station under `CA| NEWS EN` and names it `CBC WINDSOR NEWS`; it is a local
+    /// Regression: a list files CBC's Windsor station under `CA| NEWS TV EN` and names it `CBC WINDSOR NEWS`; it is a local
     /// station, not a news channel. The networks' news services and news feeds stay News.
     func testLocalNetworkStationInANewsGroupIsNotNews() {
-        let windsor = tags("CA EN: CBC WINDSOR NEWS HD", groups: ["CA| NEWS EN"])
+        let windsor = tags("CA EN: CBC WINDSOR NEWS HD", groups: ["CA| NEWS TV EN"])
         XCTAssertFalse(windsor.contains("news"), "\(windsor)")
         XCTAssertTrue(windsor.isSuperset(of: ["canada", "english", "cbc"]), "\(windsor)")
-        XCTAssertFalse(tags("CA EN: CTV TORONTO NEWS HD", groups: ["CA| NEWS EN"]).contains("news"))
-        XCTAssertTrue(tags("CA EN: CTV NEWS CHANNEL HD", groups: ["CA| NEWS EN"]).contains("news"))
-        XCTAssertTrue(tags("CA EN: CBC NEWS NETWORK HD", groups: ["CA| NEWS EN"]).contains("news"))
-        XCTAssertTrue(tags("CA EN: BBC WORLD NEWS HD", groups: ["CA| NEWS EN"]).contains("news"))
-        XCTAssertTrue(tags("CA EN: CP24", groups: ["CA| NEWS EN"]).contains("news"))
+        XCTAssertFalse(tags("CA EN: CTV TORONTO NEWS HD", groups: ["CA| NEWS TV EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CTV NEWS CHANNEL HD", groups: ["CA| NEWS TV EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CBC NEWS NETWORK HD", groups: ["CA| NEWS TV EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: BBC WORLD NEWS HD", groups: ["CA| NEWS TV EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CP24", groups: ["CA| NEWS TV EN"]).contains("news"))
     }
 
     func testFrenchCanadianChannel() {
-        let result = tags("CA FR: AHC", groups: ["CA| DOCUMENTARY FR"])
+        let result = tags("CA FR: AHC", groups: ["CA| DOCUMENTARY TV FR"])
         XCTAssertTrue(result.isSuperset(of: ["canada", "french", "documentary"]), "\(result)")
     }
 
@@ -67,7 +67,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         // France (single prefix and group-only)
         XCTAssertTrue(tags("FR: TF1 HD", groups: ["FR| GENERAL"]).isSuperset(of: ["france", "french", "entertainment"]))
         XCTAssertTrue(tags("TF1 HD", groups: ["FR| FRANCE HD"]).isSuperset(of: ["france", "french"]))
-        XCTAssertTrue(tags("FR: CANAL+ UHD", groups: ["4K| ᵁᴴᴰ ³⁸⁴⁰ᴾ"]).isSuperset(of: ["france", "french", "4k", "canalplus"]))
+        XCTAssertTrue(tags("FR: CANAL+ UHD", groups: ["4K| ᵁᴴᴰ ²¹⁶⁰ᴾ"]).isSuperset(of: ["france", "french", "4k", "canalplus"]))
 
         // Other single-language countries
         XCTAssertTrue(tags("DE: ZDF HD", groups: ["DE| GENERAL"]).isSuperset(of: ["germany", "german"]))
@@ -85,13 +85,13 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertTrue(tags("UK: BBC ONE", groups: ["UK| ENTERTAINMENT"]).isSuperset(of: ["united-kingdom", "english", "bbc"]))
 
         // Multilingual countries rely on explicit prefix or group language tokens
-        XCTAssertTrue(tags("TVA SPORTS", groups: ["CA| SPORTS FR"]).isSuperset(of: ["canada", "french", "sports"]))
+        XCTAssertTrue(tags("TVA SPORTS", groups: ["CA| SPORTS TV FR"]).isSuperset(of: ["canada", "french", "sports"]))
         XCTAssertTrue(tags("NOOVO", groups: ["CA| QUEBEC"]).isSuperset(of: ["canada", "french"]))
         XCTAssertTrue(tags("LA UNE", groups: ["BE| FRENCH"]).isSuperset(of: ["belgium", "french"]))
         XCTAssertTrue(tags("RTS UN", groups: ["CH| FRENCH"]).isSuperset(of: ["switzerland", "french"]))
         XCTAssertTrue(tags("SRF 1", groups: ["CH| DE"]).isSuperset(of: ["switzerland", "german"]))
         XCTAssertTrue(tags("RSI LA 1", groups: ["CH| IT"]).isSuperset(of: ["switzerland", "italian"]))
-        XCTAssertTrue(tags("ZEE TV", groups: ["ASIA| HINDI"]).contains("hindi"))
+        XCTAssertTrue(tags("ZEE TV", groups: ["ASIA| HINDI TV"]).contains("hindi"))
 
         // Unmarked Canadian rows default to English (unless a French-Canadian brand/marker matches)
         let unmarkedCanada = tags("CA: UNKNOWN CHANNEL", groups: ["CA| GENERAL"])
@@ -166,7 +166,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertFalse(ukManchester.contains("region-manchester"), "\(ukManchester)")
 
         // US and Canadian channels still receive their regional market tags
-        XCTAssertTrue(tags("CA EN: CBC HALIFAX HD", groups: ["CA| GENERAL EN"]).contains("region-halifax"))
+        XCTAssertTrue(tags("CA EN: CBC HALIFAX HD", groups: ["CA| ENTERTAINMENT EN"]).contains("region-halifax"))
         XCTAssertTrue(tags("US: NBC WASHINGTON HD", groups: ["US| LOCAL"]).contains("region-washington"))
     }
 
@@ -174,7 +174,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     /// labels like `FR| ENFANTS` / `FR| JEUNESSE` and kids brands inside generic groups like `FR| FRANCE HD`),
     /// never returning `0 channels`.
     func testFranceFrenchKidsAndFamilyFilterMatchesFrenchKidsChannels() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("fr-gulli", "FR: GULLI HD", groups: ["FR| ENFANTS"]),
             channel("fr-tiji", "FR: TIJI", groups: ["FR| JEUNESSE"]),
             channel("fr-disney", "FR: DISNEY CHANNEL", groups: ["FR| FRANCE HD"]),
@@ -182,7 +182,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
             channel("fr-piwi", "FR: PIWI+", groups: ["FR| GENERAL"]),
             channel("fr-teletoon", "FR: TELETOON+", groups: ["FR| GENERAL"]),
             channel("fr-tf1", "FR: TF1 HD", groups: ["FR| GÉNÉRALISTE"]),
-            channel("ca-yoopa", "CA FR: YOOPA HD", groups: ["CA| KIDS FR"]),
+            channel("ca-yoopa", "CA FR: YOOPA HD", groups: ["CA| KIDS TV FR"]),
             channel("us-cnn", "US: CNN HD", groups: ["US| NEWS"])
         ])
 
@@ -195,7 +195,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     /// `Sport`, and `Genre` to tags that actually have matching channels — never offering `BBC`, `ITV`, `CBC`, `CTV`,
     /// `TSN`, `Sportsnet`, `Jackson`, or `Washington` under France.
     func testPickerNarrowsNetworksRegionsCountriesAndGenresToSelectedTags() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("fr-tf1", "FR: TF1 HD", groups: ["FR| GÉNÉRALISTE"]),
             channel("fr-f2", "FR: FRANCE 2 HD", groups: ["FR| GÉNÉRALISTE"]),
             channel("fr-m6", "FR: M6 HD", groups: ["FR| DIVERTISSEMENT"]),
@@ -204,9 +204,9 @@ final class LiveTVChannelTaggingTests: XCTestCase {
             channel("fr-canal", "FR: CANAL+ HD", groups: ["FR| CINÉMA"]),
             channel("fr-gulli", "FR: GULLI HD", groups: ["FR| ENFANTS"]),
             channel("fr-mj", "FR: MICHAEL JACKSON", groups: ["FR| MUSIQUE"]),
-            channel("ca-cbc", "CA EN: CBC HALIFAX HD", groups: ["CA| NEWS EN"]),
-            channel("ca-tsn", "CA EN: TSN 1 HD", groups: ["CA| SPORTS EN"]),
-            channel("ca-tva", "CA FR: TVA MONTREAL", groups: ["CA| GENERAL FR"]),
+            channel("ca-cbc", "CA EN: CBC HALIFAX HD", groups: ["CA| NEWS TV EN"]),
+            channel("ca-tsn", "CA EN: TSN 1 HD", groups: ["CA| SPORTS TV EN"]),
+            channel("ca-tva", "CA FR: TVA MONTREAL", groups: ["CA| ENTERTAINMENT FR"]),
             channel("uk-bbc", "UK: BBC ONE HD", groups: ["UK| ENTERTAINMENT"]),
             channel("uk-itv", "UK: ITV 1 HD", groups: ["UK| ENTERTAINMENT"]),
             channel("us-nbc", "US: NBC WASHINGTON HD", groups: ["US| NEWS"])
@@ -244,17 +244,17 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     /// and appear in the picker under France without leaking US/CA regions or false-matching national brands (`Paris Première`).
     func testFrenchRegionalFeedsGetFrenchRegionTagsAndStayScopedToFrance() {
         let cases: [(String, String, String?)] = [
-            ("VIP: FRANCE 3 BRETAGNE", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Bretagne"),
-            ("VIP: FRANCE 3 PARIS IDF", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Paris Île-de-France"),
-            ("VIP: FRANCE 3 COTE D-AZUR", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Côte d'Azur"),
-            ("VIP: FRANCE 3 BNORMANDIE", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Basse-Normandie"),
-            ("FR: BFM Lyon 4K", "FR| GÉNÉRAL HD/4K", "Lyon"),
-            ("FR: BFM Paris HEVC", "FR| FRANCE HEVC VIP", "Paris Île-de-France"),
-            ("VIP: BFM NICE COTE D'AZUR ᴿᴬᵂ", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Côte d'Azur"),
-            ("VIP: BFM GRAND LILLE ᴴᴰ", "FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ", "Lille"),
-            ("FR: GUADELOUPE 1ERE HD", "FR| CARIBBEAN HD/4K", "Guadeloupe"),
-            ("FR: MARTINIQUE 1ERE", "FR| CARIBBEAN HD/4K", "Martinique"),
-            ("FR: PARIS PREMIERE HD", "FR| GÉNÉRAL HD/4K", nil),
+            ("GOLD: FRANCE 3 BRETAGNE", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Bretagne"),
+            ("GOLD: FRANCE 3 PARIS IDF", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Paris Île-de-France"),
+            ("GOLD: FRANCE 3 COTE D-AZUR", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Côte d'Azur"),
+            ("GOLD: FRANCE 3 BNORMANDIE", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Basse-Normandie"),
+            ("FR: BFM Lyon FHD", "FR| GÉNÉRAL FHD", "Lyon"),
+            ("FR: BFM Paris FHD", "FR| FRANCE HEVC FHD", "Paris Île-de-France"),
+            ("GOLD: BFM NICE COTE D'AZUR ᴿᴬᵂ", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Côte d'Azur"),
+            ("GOLD: BFM GRAND LILLE ᴴᴰ", "FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ", "Lille"),
+            ("FR: GUADELOUPE 1ERE HD", "FR| CARIBBEAN FHD", "Guadeloupe"),
+            ("FR: MARTINIQUE 1ERE", "FR| CARIBBEAN FHD", "Martinique"),
+            ("FR: PARIS PREMIERE HD", "FR| GÉNÉRAL FHD", nil),
             ("FR: MICHAEL JACKSON", "FR| MUSIQUE", nil),
             ("FR: WASHINGTON POST TV", "FR| INFO", nil)
         ]
@@ -270,10 +270,10 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         }
 
         // Picker scoping: France shows French regions only, Canada shows Canadian regions only
-        let model = LiveTVPrototypeModel(channels: [
-            channel("fr-bzh", "VIP: FRANCE 3 BRETAGNE", groups: ["FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ"]),
-            channel("fr-lyon", "FR: BFM Lyon 4K", groups: ["FR| GÉNÉRAL HD/4K"]),
-            channel("ca-hfx", "CA EN: CBC HALIFAX HD", groups: ["CA| GENERAL EN"]),
+        let model = LiveTVModel(channels: [
+            channel("fr-bzh", "GOLD: FRANCE 3 BRETAGNE", groups: ["FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ"]),
+            channel("fr-lyon", "FR: BFM Lyon FHD", groups: ["FR| GÉNÉRAL FHD"]),
+            channel("ca-hfx", "CA EN: CBC HALIFAX HD", groups: ["CA| ENTERTAINMENT EN"]),
             channel("us-dc", "US: NBC WASHINGTON HD", groups: ["US| NEWS"])
         ])
         let frRegions = Set(model.filterTagSections(selectedTagIDs: ["france"]).first { $0.id == LiveTVFilterTag.Section.region.rawValue }?.tags.map(\.tag.title) ?? [])
@@ -296,11 +296,11 @@ final class LiveTVChannelTaggingTests: XCTestCase {
             "Martinique1ere.mq@SD": ["Martinique la 1ère", "Martinique 1ere"]
         ]
         let index = LiveTVGuideStationIndex(guideChannels: stations)
-        XCTAssertEqual(index.resolve(name: "VIP: FRANCE 3 BRETAGNE", country: "FR"), "France3.fr@Bretagne")
-        XCTAssertEqual(index.resolve(name: "VIP: FRANCE 3 ALSACE", country: "FR"), "France3.fr@Alsace")
-        XCTAssertEqual(index.resolve(name: "VIP: FRANCE 3 COTE D-AZUR", country: "FR"), "France3.fr@CotedAzur")
-        XCTAssertEqual(index.resolve(name: "VIP: FRANCE 3 PARIS IDF", country: "FR"), "France3.fr@ParisIledeFrance")
-        XCTAssertEqual(index.resolve(name: "FR: BFM Lyon 4K", country: "FR"), "BFMLyon.fr@SD")
+        XCTAssertEqual(index.resolve(name: "GOLD: FRANCE 3 BRETAGNE", country: "FR"), "France3.fr@Bretagne")
+        XCTAssertEqual(index.resolve(name: "GOLD: FRANCE 3 ALSACE", country: "FR"), "France3.fr@Alsace")
+        XCTAssertEqual(index.resolve(name: "GOLD: FRANCE 3 COTE D-AZUR", country: "FR"), "France3.fr@CotedAzur")
+        XCTAssertEqual(index.resolve(name: "GOLD: FRANCE 3 PARIS IDF", country: "FR"), "France3.fr@ParisIledeFrance")
+        XCTAssertEqual(index.resolve(name: "FR: BFM Lyon FHD", country: "FR"), "BFMLyon.fr@SD")
         XCTAssertEqual(index.resolve(name: "FR: GUADELOUPE 1ERE HD", country: "FR"), "Guadeloupe1ere.gp@SD")
         XCTAssertEqual(index.resolve(name: "FR: MARTINIQUE 1ERE", country: "FR"), "Martinique1ere.mq@SD")
     }
@@ -312,49 +312,49 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         func placed(_ name: String, _ group: String) -> LiveTVLineupClassifier.Placement {
             classifier.placement(of: channel(name, name, groups: [group]))
         }
-        XCTAssertEqual(placed("UA: 1PLUS1", "UK| UKRAINE HD/4K"), .country("UA"))
-        XCTAssertEqual(placed("CN: CCTV 4", "CH| CHINA"), .country("CN"))
-        XCTAssertEqual(placed("MT-VIP: ANGLI 24/7", "MA| MALTA VIP"), .country("MT"))
-        XCTAssertEqual(placed("MY: ANIMAL PLANET", "MA| MALAYSIA"), .country("MY"))
-        XCTAssertEqual(placed("TN: CTS AMERICA", "TN| TAIWAN HD/4K"), .country("TW"))
-        XCTAssertEqual(placed("AFG: 1TV HD", "AG| AFGHANISTAN HD/4K"), .country("AF"))
-        XCTAssertEqual(placed("VN: BEN TRE", "VI| VIETNAM"), .country("VN"))
-        XCTAssertEqual(placed("HT: CANAL BLEU", "CR| HAITI"), .country("HT"))
-        XCTAssertEqual(placed("AMP: CARIBBEAN", "CR| CARIBBEAN AMP"), .region("region.caribbean"))
-        XCTAssertEqual(placed("HR: ATG LIVE", "HR| HORSE RACING HD/4K"), .group("HR| HORSE RACING HD/4K"))
-        XCTAssertEqual(placed("AF: A+ IVOIRE", "FR| CANAL+ AFRICA"), .region("region.africa"))
-        XCTAssertEqual(placed("AR: ALGERIA A3", "AR| ALGERIE +6H USA ⎋"), .country("DZ"))
-        XCTAssertEqual(placed("AR: DUBAI TV", "AR| EMIRATES +6H USA ⎋"), .country("AE"))
-        XCTAssertEqual(placed("AR: MBC 1", "AR| MBC +6H USA ⎋"), .region("region.arabic"))
-        XCTAssertEqual(placed("AR: SAUDI 1", "AR| SAUDI 4K ▶ السعودية"), .country("SA"))
-        XCTAssertEqual(placed("AR: PALESTINE", "AR| PALESTINE 4K ▶ فلسطين"), .country("PS"))
+        XCTAssertEqual(placed("UA: 1PLUS1", "UK| UKRAINE FHD"), .country("UA"))
+        XCTAssertEqual(placed("CN: CCTV 4", "CH| CHINA TV"), .country("CN"))
+        XCTAssertEqual(placed("MT-VIP: ANGLI 24/7", "MA| MALTA FHD"), .country("MT"))
+        XCTAssertEqual(placed("MY: ANIMAL PLANET", "MA| MALAYSIA TV"), .country("MY"))
+        XCTAssertEqual(placed("TN: CTS AMERICA", "TN| TAIWAN FHD"), .country("TW"))
+        XCTAssertEqual(placed("AFG: ARIANA TV HD", "AG| AFGHANISTAN FHD"), .country("AF"))
+        XCTAssertEqual(placed("VN: BEN TRE", "VI| VIETNAM TV"), .country("VN"))
+        XCTAssertEqual(placed("HT: CANAL BLEU", "CR| HAITI TV"), .country("HT"))
+        XCTAssertEqual(placed("SUN: CARIBBEAN", "CR| CARIBBEAN SUN"), .region("region.caribbean"))
+        XCTAssertEqual(placed("HR: ATG LIVE", "HR| HORSE RACING FHD"), .group("HR| HORSE RACING FHD"))
+        XCTAssertEqual(placed("AF: A+ IVOIRE", "FR| CANAL+ AFRICA FHD"), .region("region.africa"))
+        XCTAssertEqual(placed("AR: ALGERIA A3", "AR| ALGERIE +5H USA ↗"), .country("DZ"))
+        XCTAssertEqual(placed("AR: DUBAI TV", "AR| EMIRATES +5H USA ↗"), .country("AE"))
+        XCTAssertEqual(placed("AR: MBC 1", "AR| MBC +5H USA ↗"), .region("region.arabic"))
+        XCTAssertEqual(placed("AR: SAUDI 1", "AR| SAUDI HD ● السعودية"), .country("SA"))
+        XCTAssertEqual(placed("AR: PALESTINE", "AR| PALESTINE HD ● فلسطين"), .country("PS"))
         // Non-colliding legitimate groups stay untouched
-        XCTAssertEqual(placed("CH: SRF 1", "CH| SWITZERLAND HD/4K"), .country("CH"))
-        XCTAssertEqual(placed("DE: SKY SPORT AUSTRIA 1", "DE| SKY SPORT AUSTRIA HD/4K"), .country("DE"))
+        XCTAssertEqual(placed("CH: SRF 1", "CH| SWITZERLAND FHD"), .country("CH"))
+        XCTAssertEqual(placed("DE: SKY SPORT AUSTRIA 1", "DE| SKY SPORT AUSTRIA FHD"), .country("DE"))
 
         // US state prefix (`CA: BAKERSFIELD`) inside `US| LATIN UNIVISION` stays United States + Spanish (never Canada!)
-        let univision = tags("CA: BAKERSFIELD: UNIVISION 39 KABE-CD ᴿᴬᵂ", groups: ["US| LATIN UNIVISION ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
+        let univision = tags("CA: FRESNO: UNIVISION 21 KFTV-DT ᴿᴬᵂ", groups: ["US| LATIN UNIVISION ᶠᴴᴰ ⁶⁰ᶠᵖˢ"])
         XCTAssertTrue(univision.contains("united-states"))
         XCTAssertTrue(univision.contains("spanish"))
         XCTAssertFalse(univision.contains("canada"))
         XCTAssertFalse(univision.contains("english"))
 
         // Bilingual Canada language tagging: French-Canadian brands -> French, English CA -> English
-        XCTAssertTrue(tags("CA: TSN 1 ᴿᴬᵂ", groups: ["CA| TSN SPORT ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]).contains("english"))
-        XCTAssertTrue(tags("PRIME: GLOBAL BC ᴿᴬᵂ", groups: ["CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]).contains("english"))
-        XCTAssertTrue(tags("CA: CBC TORONTO", groups: ["CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]).contains("english"))
+        XCTAssertTrue(tags("CA: TSN 2 ᶠᴴᴰ", groups: ["CA| TSN SPORT ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]).contains("english"))
+        XCTAssertTrue(tags("PRIME: GLOBAL REGINA ᴿᴬᵂ", groups: ["CA| PRIME ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]).contains("english"))
+        XCTAssertTrue(tags("CA: CBC TORONTO", groups: ["CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]).contains("english"))
         for frCA in ["CA: ICI RDI", "CA: TVA SPORTS", "CA: RDS 1", "CA: TELE QUEBEC", "CA: YOOPA", "CA: TELEMAGINO", "CA: FRISSON"] {
-            let t = tags(frCA, groups: ["CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
+            let t = tags(frCA, groups: ["CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ"])
             XCTAssertTrue(t.contains("french"), "\(frCA) -> \(t)")
             XCTAssertFalse(t.contains("english"), "\(frCA) -> \(t)")
         }
 
         // Broken prefixes & superscript U+1DA6 (`ᶦ`) in IPTVChannelName.split
-        XCTAssertEqual(IPTVChannelName.split("Uk:  ITV Channel Islands 4K ◉").name, "ITV Channel Islands")
-        XCTAssertEqual(IPTVChannelName.split("UK : ITV QUIZ 4K").name, "ITV QUIZ")
+        XCTAssertEqual(IPTVChannelName.split("Uk:  ITV Channel Islands FHD ◉").name, "ITV Channel Islands")
+        XCTAssertEqual(IPTVChannelName.split("UK : ITV QUIZ FHD").name, "ITV QUIZ")
         XCTAssertEqual(IPTVChannelName.split("UK:: NATIONAL GEOGRAPHIC 4K").name, "NATIONAL GEOGRAPHIC")
         XCTAssertEqual(IPTVChannelName.split("UK; Baby TV HEVC 4K").name, "Baby TV")
-        XCTAssertEqual(IPTVChannelName.split("UK: UK: SKY ONE HEVC 4K").name, "SKY ONE")
+        XCTAssertEqual(IPTVChannelName.split("UK: UK: SKY MIX HEVC 4K").name, "SKY MIX")
         XCTAssertEqual(IPTVChannelName.foldingSuperscripts("ᶜ\u{1DA6}ᵗʸ"), "city")
     }
 
@@ -363,18 +363,18 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     func testRound1Top10CountryScopedRegionalParsing() {
         let cases: [(String, String, String?)] = [
             // GB
-            ("UK: BBC ONE YORKSHIRE ◉", "UK| GENERAL ᴴᴰ/ᴿᴬᵂ", "Yorkshire"),
-            ("Uk:  ITV Channel Islands 4K ◉", "UK| GENERAL ᴴᴰ/ᴿᴬᵂ", "Channel Islands"),
-            ("UK: ITV1 GRANADA +1 ◉", "UK| GENERAL ᴴᴰ/ᴿᴬᵂ", "Granada"),
-            ("UK: COMEDY CENTRAL HD", "UK| GENERAL ᴴᴰ/ᴿᴬᵂ", nil),
+            ("UK: BBC ONE YORKSHIRE ◉", "UK| GENERAL ᶠᴴᴰ", "Yorkshire"),
+            ("Uk:  ITV Channel Islands FHD ◉", "UK| GENERAL ᶠᴴᴰ", "Channel Islands"),
+            ("UK: ITV1 GRANADA +1 ◉", "UK| GENERAL ᶠᴴᴰ", "Granada"),
+            ("UK: COMEDY CENTRAL HD", "UK| GENERAL ᶠᴴᴰ", nil),
             // DE
-            ("DE: WDR HD KÖLN", "DE| GERMANY", "Köln"),
+            ("DE: WDR FHD KÖLN", "DE| GERMANY", "Köln"),
             ("DE: MDR HD S-ANHALT", "DE| GERMANY", "Sachsen-Anhalt"),
             ("DE: SAT.1 HAMBURG / SCHLESWIG-HOLSTEIN", "DE| GERMANY", "Hamburg-Schleswig-Holstein"),
             ("DE: FC BAYERN TV", "DE| SPORT", nil),
             // AT
-            ("AT: ORF 2 KÄRNTEN ᴿᴬᵂ", "AT| AUSTRIA", "Kärnten"),
-            ("AT: ORF2St HD", "AT| AUSTRIA", "Steiermark"),
+            ("AT: ORF 2 KÄRNTEN ᶠᴴᴰ", "AT| AUSTRIA", "Kärnten"),
+            ("AT: ORF2St FHD", "AT| AUSTRIA", "Steiermark"),
             ("AT: RED BULL SALZBURG", "AT| SPORT", nil),
             // ES
             ("ES: TELEMADRID HD", "ES| TDT", "Madrid"),
@@ -382,21 +382,21 @@ final class LiveTVChannelTaggingTests: XCTestCase {
             ("ES: REAL MADRID TV HD", "ES| SPORT", nil),
             // NL
             ("NL: OMROEP BRABANT HD", "NL| ALGEMEEN", "Noord-Brabant"),
-            ("NL: AT5 ᴿᴬᵂ", "NL| ALGEMEEN", "Amsterdam"),
+            ("NL: AT5 ᶠᴴᴰ", "NL| ALGEMEEN", "Amsterdam"),
             ("NL: WILD WEST TV", "NL| ALGEMEEN", nil),
             // MX
-            ("VIP: AZTECA 7 (AGUASCALIENTES)", "MX| MEXICO ⱽᴵᴾ", "Aguascalientes"),
-            ("MX: MULTIMEDIOS MONTERREY HD", "MX| MEXICO", "Monterrey"),
-            ("MX: ACAPULCO SHORE", "MX| MEXICO", nil),
+            ("VIP: CANAL 6 (AGUASCALIENTES)", "MX| MEXICO ᶠᴴᴰ ⱽᴵᴾ", "Aguascalientes"),
+            ("MX: MULTIMEDIOS MONTERREY HD", "MX| MEXICO TV", "Monterrey"),
+            ("MX: ACAPULCO SHORE", "MX| MEXICO TV", nil),
             // BR
-            ("BR: SBT(GO)", "BR| BRAZIL", "Goiás"),
+            ("BR: RECORD(GO)", "BR| BRAZIL", "Goiás"),
             ("BR: GLOBO RBS PORTO ALGRE", "BR| BRAZIL", "Porto Alegre"),
             // AU
-            ("AU: 9NOW CHANNEL 9 (QLD) ᴿᴬᵂ", "AU| AUSTRALIA", "Queensland"),
+            ("AU: CHANNEL 7 (QLD) ᴿᴬᵂ", "AU| AUSTRALIA", "Queensland"),
             ("AU: 10 SHAKE PERTH", "AU| AUSTRALIA", "Perth"),
             // PL (including Polish Ł/ł folding)
             ("PL: TVP3 LODZ ᴴᴰ", "PL| REGIONALNE", "Łódź"),
-            ("PL: TVP3 WROCLAW ᴴᴰ (NA)", "PL| KANAŁY (NA) ᴿᴬᵂ", "Wrocław")
+            ("PL: TVP3 WROCLAW ᶠᴴᴰ (NA)", "PL| KANAŁY (NA) ᶠᴴᴰ", "Wrocław")
         ]
         for (name, group, expected) in cases {
             let ch = channel(name, name, groups: [group])
@@ -416,13 +416,13 @@ final class LiveTVChannelTaggingTests: XCTestCase {
             name: "End | Atlético de Madrid - Real Madrid | FR: DISNEY+ PPV 2",
             groups: ["FR| DISNEY+ PPV ⱽᴵᴾ"], reference: ref)
         XCTAssertEqual(endPrefix?.isIdle, true)
-        XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "AFL TV | No Scheduled Event", groups: ["AU| AFL PPV"], reference: ref)?.isIdle, true)
+        XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "AFL TV | No Scheduled Event", groups: ["AU| AFL EVENTS PPV"], reference: ref)?.isIdle, true)
         XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "Setanta | Event 12", groups: ["IE| SETANTA PPV"], reference: ref)?.isIdle, true)
-        XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "NFL | 4K -", groups: ["US| NFL PPV"], reference: ref)?.isIdle, true)
+        XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "NFL | 4K -", groups: ["US| NFL EVENTS PPV"], reference: ref)?.isIdle, true)
         XCTAssertEqual(LiveTVEventSlotClassifier.classify(name: "(MLS) 01 | TBD vs. TBD", groups: ["US| MLS PPV"], reference: ref)?.isIdle, true)
         let upcoming = LiveTVEventSlotClassifier.classify(
             name: "Next | AC Milan vs. Parme | Serie A | 2026-12-06 | 19:45 (GMT) | FR: DAZN PPV 97",
-            groups: ["FR| DAZN PPV"], reference: ref)
+            groups: ["FR| DAZN EVENTS PPV"], reference: ref)
         XCTAssertEqual(upcoming?.isIdle, false)
         XCTAssertNotNil(upcoming?.start)
 
@@ -433,29 +433,29 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         let tntSport = tags("UK: TNT SPORT 1 HD", groups: ["UK| TNT SPORT HD"])
         XCTAssertTrue(tntSport.contains("sports"))
         XCTAssertFalse(tntSport.contains("entertainment"))
-        let beinCinema = tags("FR: BEIN CINEMA 1", groups: ["FR| 24/7 BEIN CINEMA ᴿᴬᵂ"])
+        let beinCinema = tags("FR: BEIN CINEMA 1", groups: ["FR| 24/7 BEIN CINEMA ᶠᴴᴰ"])
         XCTAssertTrue(beinCinema.contains("movies"))
         XCTAssertFalse(beinCinema.contains("bein-sports"))
 
         // P2 French News + Sports + Polish/Dutch multilingual genres
-        XCTAssertTrue(tags("FR: BFM TV HD", groups: ["FR| GÉNÉRAL HD/4K"]).contains("news"))
-        XCTAssertTrue(tags("FR: CNEWS HD", groups: ["FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ"]).contains("news"))
-        XCTAssertTrue(tags("FR: LCI HD", groups: ["FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ"]).contains("news"))
-        XCTAssertTrue(tags("FR: LIGUE1+ 1 ⱽᴵᴾ ᴴᴰ", groups: ["FR| LIGUE1+ ⱽᴵᴾ ᴿᴬᵂ"]).isSuperset(of: ["sports", "football", "ligue1plus"]))
-        XCTAssertTrue(tags("PL: TVP 1", groups: ["PL| OGÓLNOTEMATYCZNE ᴴᴰ/ᴿᴬᵂ"]).contains("entertainment"))
-        XCTAssertTrue(tags("PL: MINI MINI+", groups: ["PL| DLA DZIECI ᴴᴰ/ᴿᴬᵂ"]).contains("kids"))
+        XCTAssertTrue(tags("FR: BFM TV HD", groups: ["FR| GÉNÉRAL FHD"]).contains("news"))
+        XCTAssertTrue(tags("FR: CNEWS HD", groups: ["FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ"]).contains("news"))
+        XCTAssertTrue(tags("FR: LCI HD", groups: ["FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ"]).contains("news"))
+        XCTAssertTrue(tags("FR: LIGUE1+ 2 ⱽᴵᴾ ᶠᴴᴰ", groups: ["FR| LIGUE1+ ᶠᴴᴰ ⱽᴵᴾ"]).isSuperset(of: ["sports", "football", "ligue1plus"]))
+        XCTAssertTrue(tags("PL: TVP 1", groups: ["PL| OGÓLNOTEMATYCZNE ᶠᴴᴰ"]).contains("entertainment"))
+        XCTAssertTrue(tags("PL: MINI MINI+", groups: ["PL| DLA DZIECI ᶠᴴᴰ"]).contains("kids"))
         XCTAssertTrue(tags("NL: RTL 4", groups: ["NL| TELE2 VERMAAK"]).contains("entertainment"))
     }
 
     /// Round 1 Regression (Pillar D): logo matcher country inference beyond 7 Anglophone codes, emoji/HEVC/timeshift cleanup,
     /// curated Wikidata QID resolution, and uncorrupted `STINGRAY CLASSICA`.
     func testRound1LogoMatcherGlobalCountryNormalizationAndCuratedQID() {
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "VIP: FRANCE 3 BRETAGNE", groups: ["FR| FRANCE ⱽᴵᴾ ᴿᴬᵂ"])), "FR")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "DE: WDR HD KÖLN", groups: ["DE| GERMANY"])), "DE")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "UA: 1PLUS1", groups: ["UK| UKRAINE HD/4K"])), "UA")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "GOLD: FRANCE 3 BRETAGNE", groups: ["FR| FRANCE ᴳᴼᴸᴰ ᶠᴴᴰ"])), "FR")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "DE: WDR FHD KÖLN", groups: ["DE| GERMANY"])), "DE")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "UA: 1PLUS1", groups: ["UK| UKRAINE FHD"])), "UA")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("UK: BEIN SP⚽RTS 1 HEVC ◉"), "BEIN SPORTS 1")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("UK: ALIBI +1 ◉"), "ALIBI")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("VIP: FRANCE 3 BRETAGNE"), "FRANCE 3")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("UK: ALIBI +1 ᶠᴴᴰ ◉"), "ALIBI")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("VIP: FRANCE 3 BRETAGNE HD"), "FRANCE 3")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA FR: STINGRAY CLASSICA"), "STINGRAY CLASSICA")
         XCTAssertEqual(
             LiveTVTMDbLogoMatcher.curatedWikidataQID(for: .init(name: "US: SPECTRUM NEWS 1 NY", groups: ["US| NEWS"]), country: "US"),
@@ -464,19 +464,19 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testRound2FalsePositiveFixesShowLoopAndEventParsers() {
-        // 1. ASIA| UK Indian channels must not default to English
-        let asiaUK = tags("IN: AAJ TAK", groups: ["ASIA| UK"])
+        // 1. ASIA| UK TV Indian channels must not default to English
+        let asiaUK = tags("IN: AAJ TAK", groups: ["ASIA| UK TV"])
         XCTAssertFalse(asiaUK.contains("english"))
         // 2. US| TELEMUNDO NETWORK -> Spanish (not English)
         let telemundo = tags("US: TELEMUNDO 52", groups: ["US| TELEMUNDO NETWORK"])
         XCTAssertTrue(telemundo.contains("spanish"))
         XCTAssertFalse(telemundo.contains("english"))
         // 3. Super League Basketball must NOT be tagged Rugby
-        let slb = tags("DAZN 01 | Super League Basketball: London Lions vs Cheshire", groups: ["UK| DAZN PPV"])
+        let slb = tags("DAZN 01 | Super League Basketball: London Lions vs Cheshire", groups: ["UK| DAZN EVENTS PPV"])
         XCTAssertTrue(slb.contains("basketball"))
         XCTAssertFalse(slb.contains("rugby"))
         // 4. HR| HORSE RACING must NOT be tagged Croatia / Croatian, while keeping genuine US/UK prefixes
-        let hr = tags("HR: DUBAI RACING", groups: ["HR| HORSE RACING HD/4K"])
+        let hr = tags("HR: DUBAI RACING", groups: ["HR| HORSE RACING FHD"])
         XCTAssertFalse(hr.contains("croatia"))
         XCTAssertFalse(hr.contains("croatian"))
         XCTAssertTrue(hr.contains("sports"))
@@ -487,14 +487,14 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertFalse(lnp.contains("golf"))
         // 6. Finnish MTV & PPV sponsors must NOT trigger Music
         XCTAssertFalse(tags("FL: MTV URHEILU 1", groups: ["8K| SPORT ON AIR"]).contains("music"))
-        XCTAssertFalse(tags("DAZN 05 | Allianz MTV Stuttgart", groups: ["DE| DAZN PPV"]).contains("music"))
+        XCTAssertFalse(tags("DAZN 05 | Allianz MTV Stuttgart", groups: ["DE| DAZN EVENTS PPV"]).contains("music"))
         // 7. Global Youth Sevens must NOT match Canadian Global network
-        XCTAssertFalse(tags("STAN 01 | Global Youth Sevens 2026", groups: ["AU| STAN PPV"]).contains("global"))
+        XCTAssertFalse(tags("STAN 01 | Global Youth Sevens 2026", groups: ["AU| STAN EVENTS PPV"]).contains("global"))
         // 8. US station call signs WRC / WSBK must NOT trigger Motorsport
         XCTAssertFalse(tags("US: NBC (WRC) WASHINGTON DC", groups: ["US| NBC"]).contains("motorsport"))
-        XCTAssertFalse(tags("US: CBS (WSBK) BOSTON HD", groups: ["US| CBS"]).contains("motorsport"))
+        XCTAssertFalse(tags("US: CBS (WSBK) BOSTON FHD", groups: ["US| CBS"]).contains("motorsport"))
         // 9. 24/7 ShowLoop titles & beIN Documentary/KDS must NOT trigger Sports
-        let fb = tags("24/7: FRUITS BASKET", groups: ["US| 24/7 CARTOON"])
+        let fb = tags("24/7: FRUIT BASKET", groups: ["US| 24/7 CARTOON"])
         XCTAssertTrue(fb.contains("24-7"))
         XCTAssertFalse(fb.contains("basketball"))
         XCTAssertFalse(fb.contains("sports"))
@@ -505,13 +505,13 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertEqual(LiveTVLineupPlace.countryPrefixAliases["FL"], "FI")
         // ShowLoop / FAST upgrades
         XCTAssertEqual(LiveTVChannelKind.classify(name: "US: TOM HANKS", groups: ["US| 24/7 MOVIES/ACTORS"]), .showLoop)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "TR: ADA MASALI 4K", groups: ["TR| DIZILER 4K"]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "TR: ADA MASALI 4K", groups: ["TR| DIZILER FHD"]), .showLoop)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "FR: ANGELO", groups: ["FR| LUXPLAY"]), .showLoop)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "FR: LUXPLAY ACTION", groups: ["FR| LUXPLAY"]), .fast)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "UK: PRIME VIDEO SERIE 1", groups: ["UK| PRIME VIDEO SERIES"]), .fast)
         // Event parser fixes: 24h+PM, March Madness empty slot, - DD/MM HH:MM, // UK, start:ISO, | Ended, PSC Match N
         let ref = Date(timeIntervalSince1970: 1_796_570_000) // Dec 6 2026
-        let max24h = LiveTVEventSlotClassifier.classify(name: "MAX 01 | Ligue 1 @ Sep 6 14:30 PM", groups: ["FR| MAX PPV VIP"], reference: ref)
+        let max24h = LiveTVEventSlotClassifier.classify(name: "MAX 01 | Ligue 1 @ Sep 6 14:30 PM", groups: ["FR| MAX EVENTS PPV VIP"], reference: ref)
         XCTAssertNotNil(max24h?.start)
         let mmIdle = LiveTVEventSlotClassifier.classify(name: "March Madness 01:", groups: ["US| NCAA MARCH MADNESS VIP"], reference: ref)
         XCTAssertEqual(mmIdle?.isIdle, true)
@@ -519,8 +519,24 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertNotNil(flo?.start)
         let endedPipe = LiveTVEventSlotClassifier.classify(name: "RFEF 01 | PRÓXIMO | Ended 06/12 15:00", groups: ["ES| RFEF PPV"], reference: ref)
         XCTAssertEqual(endedPipe?.isIdle, true)
-        let psc = LiveTVEventSlotClassifier.classify(name: "PSF 23 | PSC Match 23", groups: ["UK| PSF PPV"], reference: ref)
+        let psc = LiveTVEventSlotClassifier.classify(name: "PSF 23 | PSC Match 23", groups: ["UK| PSF EVENTS PPV"], reference: ref)
         XCTAssertEqual(psc?.isIdle, true)
+    }
+
+    func testEventTimesNamedByPlaceFollowItsSummerClock() {
+        let summer = Date(timeIntervalSince1970: 1_784_073_600) // 2026-07-15 00:00 UTC
+        let winter = Date(timeIntervalSince1970: 1_796_570_000) // 2026-12-06
+        func start(_ name: String, _ reference: Date) -> String? {
+            LiveTVEventSlotClassifier.classify(name: name, groups: ["CA| CFL PPV"], reference: reference)?.start?.formatted(.iso8601)
+        }
+        XCTAssertEqual(start("CFL 01: Lions vs Elks | Sat 18th Jul 6:30 PM ET", summer), "2026-07-18T22:30:00Z")
+        XCTAssertEqual(start("CFL 01: Lions vs Elks | Sat 5th Dec 6:30 PM ET", winter), "2026-12-05T23:30:00Z")
+        XCTAssertEqual(start("CFL 01: Lions vs Elks | 18-07-2026 | 18:30 (PT)", summer), "2026-07-19T01:30:00Z")
+        XCTAssertEqual(start("League 4 | Barrow vs Wrexham // UK Sat 18 Jul 3:00pm // ET Sat 18 Jul 10:00am", summer), "2026-07-18T14:00:00Z")
+        XCTAssertEqual(start("League 4 | Barrow vs Wrexham // ET Sat 18 Jul 10:00am", summer), "2026-07-18T14:00:00Z")
+        XCTAssertEqual(start("League 4 | Barrow vs Wrexham // UK Sat 5 Dec 3:00pm", winter), "2026-12-05T15:00:00Z")
+        // A name that states the season keeps the offset it states.
+        XCTAssertEqual(start("CFL 01: Lions vs Elks | Sat 18th Jul 6:30 PM EDT", summer), "2026-07-18T22:30:00Z")
     }
 
     func testRound2GuideStationRoutingAndLogoPrecedence() {
@@ -546,18 +562,18 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertEqual(index.resolve(name: "UK: ITV 1", country: "GB"), "ITV1.uk@London")
         XCTAssertEqual(index.resolve(name: "UK: GB NEWS 4K", country: "GB"), "GBNews.uk@SD")
         XCTAssertEqual(index.resolve(name: "UK: SKY SPORTS PL", country: "GB"), "SkySportsPremierLeague.uk@HD")
-        XCTAssertEqual(index.resolve(name: "DE: WDR HD KÖLN", country: "DE"), "WDRFernsehen.de@Koln")
+        XCTAssertEqual(index.resolve(name: "DE: WDR FHD KÖLN", country: "DE"), "WDRFernsehen.de@Koln")
         XCTAssertEqual(index.resolve(name: "AT: ORF 3", country: "AT"), "ORFIII.at@HD")
         XCTAssertEqual(index.resolve(name: "AU: 9GEM NSW", country: "AU"), "9Gem.au@Sydney")
         XCTAssertEqual(index.resolve(name: "NL: RTV NOORD", country: "NL"), "TVNoord.nl@SD")
         XCTAssertFalse(LiveTVGuideStationIndex.isTimeShiftedStation("CanalPlus1.pl@SD"))
         XCTAssertFalse(LiveTVGuideStationIndex.isTimeShifted("UK: BBC ONE NORTH WEST"))
 
-        // Logo matcher: exact vs descriptor curated QID split, CANAL+LIVE split, ASIA| UK country, THE FIRST 48 guard
+        // Logo matcher: exact vs descriptor curated QID split, CANAL+LIVE split, ASIA| UK TV country, THE FIRST 48 guard
         XCTAssertNil(LiveTVTMDbLogoMatcher.exactCuratedWikidataQID(for: .init(name: "UK: SKY SPORTS MAIN EVENT", groups: ["UK| SKY SPORTS"]), country: "GB"))
         XCTAssertEqual(LiveTVTMDbLogoMatcher.descriptorCuratedWikidataQID(for: .init(name: "UK: SKY SPORTS F1", groups: ["UK| SKY SPORTS"]), country: "GB"), "Q1340204")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.descriptorCuratedWikidataQID(for: .init(name: "FR: CANAL+LIVE 5", groups: ["FR| CANAL+"]), country: "FR"), "Q1032540")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "IN: KTV", groups: ["ASIA| UK"])), "IN")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.country(for: .init(name: "IN: KTV", groups: ["ASIA| UK TV"])), "IN")
         let firstMatcher = LiveTVWikidataLogoMatcher(entries: [
             WikidataLogoEntry(qid: "Q100976339", label: "The First TV", altLabels: ["The First"], file: "The First TV logo.png")
         ])
@@ -568,7 +584,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         // 1. pipeWeekdayDateRegex 24-hour time MUST capture EST/CET timezone (not drop space before TZ)
         let ref = Date(timeIntervalSince1970: 1_796_586_300) // 2026-12-06 19:45:00 UTC
         let estEvent = LiveTVEventSlotClassifier.classify(
-            name: "ESPN+ 01 | College Basketball | Sun 06 Dec 12:15 EST", groups: ["US| ESPN+ PPV"], reference: ref
+            name: "ESPN+ 01 | College Basketball | Sun 06 Dec 12:15 EST", groups: ["US| ESPN+ EVENTS PPV"], reference: ref
         )
         // 12:15 EST = 17:15 UTC (2.5h before 19:45 UTC -> still within 3h live window!)
         XCTAssertNotNil(estEvent?.start)
@@ -592,11 +608,11 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         let uni = tags("US: UNIVISION NOW", groups: ["US| PRIME"])
         XCTAssertTrue(uni.contains("spanish"))
         XCTAssertFalse(uni.contains("english"))
-        XCTAssertTrue(tags("IN: PTC PUNJABI", groups: ["ASIA| UK"]).contains("punjabi"))
-        let lux = tags("FR: LUXPLAY HORREUR 1", groups: ["FR| LUXPLAY ᴿᴬᵂ"])
+        XCTAssertTrue(tags("IN: PTC PUNJABI", groups: ["ASIA| UK TV"]).contains("punjabi"))
+        let lux = tags("FR: LUXPLAY HORREUR 1", groups: ["FR| LUXPLAY ᶠᴴᴰ"])
         XCTAssertTrue(lux.isSuperset(of: ["24-7", "movies"]))
-        XCTAssertFalse(tags("US: NIGHT SKY ᴿᴬᵂ", groups: ["US| 24/7 PRIME VIDEO"]).contains("sky"))
-        XCTAssertFalse(tags("IN: ITV GOLD", groups: ["ASIA| UK"]).contains("itv"))
+        XCTAssertFalse(tags("US: OCTOBER SKY ᴿᴬᵂ", groups: ["US| 24/7 PRIME VIDEO"]).contains("sky"))
+        XCTAssertFalse(tags("IN: ITV GOLD", groups: ["ASIA| UK TV"]).contains("itv"))
         // 6. Guide index edge cases: @IrelandPlus1 -> IE, @Plus1Freeview shifted, US @Georgia stays US
         let guideIndex = LiveTVGuideStationIndex(guideChannels: [
             "Channel4.uk@IrelandPlus1": ["Channel 4 +1 Ireland"],
@@ -609,17 +625,17 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testProviderGroupGivesTheGenreOnce() {
-        XCTAssertTrue(tags("CA EN: CBC EDMONTON HD", groups: ["CA| KIDS EN"]).isSuperset(of: ["kids", "cbc"]))
-        XCTAssertTrue(tags("CA EN: CTV CALARY NEWS", groups: ["CA| NEWS EN"]).contains("news"))
-        XCTAssertTrue(tags("CA EN: CBC CALGARY HD", groups: ["CA| GENERAL EN"]).contains("entertainment"))
-        XCTAssertTrue(tags("US EN: X", groups: ["US| 24/7 KIDS/FAMILY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]).isSuperset(of: ["kids", "family", "24-7"]))
+        XCTAssertTrue(tags("CA EN: CBC EDMONTON HD", groups: ["CA| KIDS TV EN"]).isSuperset(of: ["kids", "cbc"]))
+        XCTAssertTrue(tags("CA EN: CTV CALARY NEWS", groups: ["CA| NEWS TV EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CBC CALGARY HD", groups: ["CA| ENTERTAINMENT EN"]).contains("entertainment"))
+        XCTAssertTrue(tags("US EN: X", groups: ["US| 24/7 KIDS/FAMILY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]).isSuperset(of: ["kids", "family", "24-7"]))
     }
 
     func testSportsGroupsGiveSportsAndTheSport() {
-        let result = tags("CA EN: TSN 1 HD", groups: ["CA| TSN SPORT ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
+        let result = tags("CA EN: TSN 1 HD", groups: ["CA| TSN SPORT ᶠᴴᴰ ⁶⁰ᶠᵖˢ"])
         XCTAssertTrue(result.isSuperset(of: ["sports", "tsn"]), "\(result)")
-        XCTAssertTrue(tags("US: NHL NETWORK", groups: ["US| SPORT ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]).isSuperset(of: ["sports", "ice-hockey"]))
-        XCTAssertTrue(tags("US: SOMETHING | Arsenal vs Chelsea", groups: ["CA| SOCCER PPV"]).isSuperset(of: ["sports", "football", "pay-per-view"]))
+        XCTAssertTrue(tags("US: NHL NETWORK", groups: ["US| SPORT ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]).isSuperset(of: ["sports", "ice-hockey"]))
+        XCTAssertTrue(tags("US: SOMETHING | Arsenal vs Chelsea", groups: ["CA| SOCCER EVENTS PPV"]).isSuperset(of: ["sports", "football", "pay-per-view"]))
         XCTAssertTrue(tags("US: GOLF CHANNEL").isSuperset(of: ["sports", "golf"]))
     }
 
@@ -629,13 +645,13 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testEventSportComesFromTheCompetitionInTheTitle() {
-        let result = tags("Peacock 012 | Premier League: Arsenal vs Chelsea (\(LiveTVEventStamp.upcoming().stamp))", groups: ["US| PEACOCK PPV ⱽᴵᴾ"])
+        let result = tags("Peacock 012 | Premier League: Arsenal vs Chelsea (\(LiveTVEventStamp.upcoming().stamp))", groups: ["US| PEACOCK EVENTS PPV ⱽᴵᴾ"])
         XCTAssertTrue(result.isSuperset(of: ["live-events", "football", "sports"]), "\(result)")
         XCTAssertFalse(tags("Premier League: Arsenal vs Chelsea").contains("live-events"))
     }
 
     func testRadioComesFromTheGroupNotAChannelNamedRadioCanada() {
-        XCTAssertFalse(tags("CA FR: ICI RADIO CANADA TELE MONCTON HD", groups: ["CA| DOCUMENTARY FR"]).contains("radio"))
+        XCTAssertFalse(tags("CA FR: ICI RADIO CANADA TELE MONCTON FHD", groups: ["CA| DOCUMENTARY TV FR"]).contains("radio"))
         XCTAssertTrue(tags("Some Station", groups: ["UK| RADIO"]).contains("radio"))
     }
 
@@ -648,7 +664,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testProviderCountryAndLanguageNamesAndCodesAreRead() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("a", "Plain", country: "United Kingdom", language: "eng"),
             channel("b", "Plain", country: "UK;IE", language: "Arabic"),
             channel("c", "Plain", country: "SA")
@@ -659,14 +675,14 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testSectionMarkersCarryNoTags() {
-        let marker = channel("m", "##### TSN SPORT ᴿᴬᵂ ⁶⁰ᶠᵖˢ #####", groups: ["CA| TSN SPORT ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
+        let marker = channel("m", "##### TSN SPORT ᶠᴴᴰ ⁶⁰ᶠᵖˢ #####", groups: ["CA| TSN SPORT ᶠᴴᴰ ⁶⁰ᶠᵖˢ"])
         XCTAssertTrue(marker.isSectionMarker)
         XCTAssertEqual(LiveTVChannelTagIndex.storedTagIDs(of: marker), [])
     }
 
     func testGuideCategoriesVoteForGenresByMajority() {
-        func program(_ id: String, _ categories: [String]) -> LiveTVPrototypeProgram {
-            LiveTVPrototypeProgram(
+        func program(_ id: String, _ categories: [String]) -> LiveTVProgram {
+            LiveTVProgram(
                 id: id, channelID: "c", title: "t", subtitle: "", start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 60),
                 details: LiveTVProgramDetails(categories: categories))
         }
@@ -677,9 +693,9 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testIndexIntersectsTagsAndCountsOnlyChannelsWithAll() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS EN"]), channel("b", "CA EN: CBC HD", groups: ["CA| NEWS EN"]),
-            channel("c", "US EN: CNN 4K", groups: ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), channel("d", "CA EN: TSN 4K", groups: ["CA| SPORT"])
+        let model = LiveTVModel(channels: [
+            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS TV EN"]), channel("b", "CA EN: CBC HD", groups: ["CA| NEWS TV EN"]),
+            channel("c", "US EN: CNN 4K", groups: ["US| NEWS ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), channel("d", "CA EN: TSN 4K", groups: ["CA| SPORT"])
         ])
         let channels = model.channels
         let index = LiveTVChannelTagIndex.build(channels: channels, measuredResolution: { _ in nil })
@@ -694,8 +710,8 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testLiveTagsFollowFavouritesAndRecentsWithoutRebuilding() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS EN"]), channel("b", "CA EN: CBC HD", groups: ["CA| NEWS EN"])
+        let model = LiveTVModel(channels: [
+            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS TV EN"]), channel("b", "CA EN: CBC HD", groups: ["CA| NEWS TV EN"])
         ])
         let channels = model.channels
         let index = LiveTVChannelTagIndex.build(channels: channels, measuredResolution: { _ in nil })
@@ -720,8 +736,8 @@ final class LiveTVChannelTaggingTests: XCTestCase {
     }
 
     func testPickerOffersOnlyTagsTheLineupHasAndPutsTheRegionFirst() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS EN"]), channel("b", "CA FR: AHC", groups: ["CA| DOCUMENTARY FR"])
+        let model = LiveTVModel(channels: [
+            channel("a", "CA EN: CTV HD", groups: ["CA| NEWS TV EN"]), channel("b", "CA FR: AHC", groups: ["CA| DOCUMENTARY TV FR"])
         ])
         let sections = model.filterTagSections(region: "CA")
         let all = sections.flatMap(\.tags)
@@ -738,7 +754,7 @@ final class LiveTVChannelTaggingTests: XCTestCase {
 
     private func channel(
         _ id: String, _ name: String, groups: [String] = [], country: String? = nil, language: String? = nil
-    ) -> LiveTVPrototypeChannel {
+    ) -> LiveTVChannel {
         .init(id: id, number: id.unicodeScalars.first.map { Int($0.value) } ?? 1, name: name, category: groups.first ?? "News", symbol: "tv", accent: 0,
               source: .iptv, tagline: "", language: language, country: country, groups: groups.isEmpty ? nil : groups)
     }

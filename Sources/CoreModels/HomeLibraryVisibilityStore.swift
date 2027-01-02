@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-/// Persists `HomeLibraryVisibility` across launches.
 public protocol HomeLibraryVisibilityStoring: Sendable {
     func load() -> HomeLibraryVisibility
     func save(_ visibility: HomeLibraryVisibility)
@@ -15,16 +14,13 @@ public extension HomeLibraryVisibilityStoring {
 }
 
 public final class HomeLibraryVisibilityStore: HomeLibraryVisibilityStoring, @unchecked Sendable {
+    static let storageKey = "com.plozz.homeLibraryVisibility"
     private let defaults: UserDefaults
     private let key: String
 
-    /// - Parameter namespace: per-profile scope. `nil` (the default/primary
-    ///   profile) uses the legacy un-suffixed key so upgrading installs keep
-    ///   their Home customization; other profiles pass their `Profile.id` so each
-    ///   profile gets its own independent set of hidden libraries.
     public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
-        self.key = SettingsKey.scoped("com.plozz.homeLibraryVisibility", namespace: namespace)
+        self.key = SettingsKey.scoped(Self.storageKey, namespace: namespace)
     }
 
     public func load() -> HomeLibraryVisibility {
@@ -55,9 +51,6 @@ public final class HomeLibraryVisibilityStore: HomeLibraryVisibilityStoring, @un
     }
 }
 
-/// Observable wrapper so the Settings checklist can two-way bind the per-library
-/// toggles (enabled + show-on-home) and the merge switch, and have each choice
-/// persisted immediately + broadcast to Home / Search / Music.
 @MainActor
 @Observable
 public final class HomeLibraryVisibilityModel {
@@ -94,13 +87,23 @@ public final class HomeLibraryVisibilityModel {
         if updated != visibility { visibility = updated }
     }
 
-    /// Called only by a real Home refresh or the open arranger, never a timer.
-    ///
-    /// When `refreshCachedInBackground` is `true` and a persisted server layout
-    /// already matches the active scope, the cached layout is applied immediately
-    /// and the network refresh runs in the background so `HomeAggregator` starts
-    /// without serially waiting on a cold `loadServerLayouts` round-trip. That
-    /// refresh does not stage `homeLoad`'s inventory: Home has already moved on.
+    private static func serverScope(_ sources: [ResolvedAccount]) -> [String] {
+        ["server-home-v2"] + sources.flatMap {
+            [$0.account.id, $0.account.server.provider.rawValue,
+             $0.account.server.identityKey, $0.provider.session.userID,
+             $0.plexHomeUserID.map { "home:\($0)" } ?? "owner"]
+        }
+    }
+
+    package func restoreServerDefaults(accounts: [ResolvedAccount]) {
+        guard rowPreset == .matchServer else { return }
+        let scope = Self.serverScope(accounts.sorted { $0.account.id < $1.account.id })
+        let resolved = cachedServerDefaults?.scope == scope ? cachedServerDefaults?.defaults : nil
+        if visibility.rowCustomization?.resolvedDefaults != resolved {
+            visibility.rowCustomization?.resolvedDefaults = resolved
+        }
+    }
+
     public func prepareServerDefaults(
         accounts: [ResolvedAccount],
         now: Date = Date(),
@@ -110,17 +113,12 @@ public final class HomeLibraryVisibilityModel {
         onBackgroundUpdate: (@MainActor () -> Void)? = nil
     ) async {
         guard !Task.isCancelled, isCurrent() else { return }
-        // Settings discovery must not roll over a Home already being browsed.
         if homeLoad != nil { prepareRowDay(now: now) }
         guard rowPreset == .matchServer else { return }
         let sources = accounts.sorted { $0.account.id < $1.account.id }
-        let scope = ["server-home-v2"] + sources.flatMap {
-            [$0.account.id, $0.account.server.provider.rawValue,
-             $0.account.server.identityKey, $0.provider.session.userID,
-             $0.plexHomeUserID.map { "home:\($0)" } ?? "owner"]
-        }
-        // Effective revisions fence live work, but are not persisted: Plex Home
-        // overrides get new revisions after a relaunch for the same viewer.
+        let scope = Self.serverScope(sources)
+        // Use effective credential revisions only for in-flight requests. Plex Home can
+        // issue a different revision for the same viewer after relaunch.
         let requestScope = scope + sources.map { $0.credentialRevision.rawValue.uuidString }
         if scope == cachedServerDefaults?.scope,
            requestScope == lastServerCheckScope,
@@ -154,7 +152,6 @@ public final class HomeLibraryVisibilityModel {
         let inventoryOwner: HomeLoadLibraryInventory?
         if serverRequestScope == requestScope, let pending = serverRequest {
             request = pending
-            // Only the Home load that started the read can accept its staged inventory.
             inventoryOwner = nil
         } else {
             serverRequest?.cancel()
@@ -192,8 +189,6 @@ public final class HomeLibraryVisibilityModel {
         }
     }
 
-    /// Applies a finished server layout request; returns whether the resolved
-    /// defaults changed from `previousResolved`.
     private func finishServerDefaultsRequest(
         results: [String: Result<ServerHomeLayout?, AppError>],
         representatives: [ResolvedAccount],
@@ -426,12 +421,10 @@ public final class HomeLibraryVisibilityModel {
 
     // MARK: - Merge
 
-    /// Whether Home merges every library into unified cross-server rows.
     public var mergeLibrariesOnHome: Bool {
         visibility.mergeLibrariesOnHome
     }
 
-    /// Sets the all-or-nothing "merge libraries on Home" switch and persists.
     public func setMergeLibrariesOnHome(_ merge: Bool) {
         guard visibility.mergeLibrariesOnHome != merge else { return }
         visibility.mergeLibrariesOnHome = merge
@@ -440,20 +433,15 @@ public final class HomeLibraryVisibilityModel {
 
     // MARK: - Global Home rows
 
-    /// Whether a global Home row (Continue Watching / Watchlist / Recently Added)
-    /// is shown (default on).
     public func isGlobalRowEnabled(_ row: HomeGlobalRow) -> Bool {
         visibility.isGlobalRowEnabled(row)
     }
 
-    /// Shows/hides a global Home row and persists.
     public func setGlobalRowEnabled(_ enabled: Bool, for row: HomeGlobalRow) {
         visibility.setGlobalRowEnabled(enabled, for: row)
         store.save(visibility)
     }
 
-    /// Whether Continue Watching identifies cards by show artwork + logo (default
-    /// on) rather than by the episode thumbnail.
     public var continueWatchingShowsSeriesArtwork: Bool {
         visibility.continueWatchingShowsSeriesArtwork
     }
@@ -492,7 +480,6 @@ public final class HomeLibraryVisibilityModel {
         store.save(visibility)
     }
 
-    /// Sets the Continue Watching artwork treatment and persists.
     public func setContinueWatchingShowsSeriesArtwork(_ showsSeriesArtwork: Bool) {
         guard visibility.continueWatchingShowsSeriesArtwork != showsSeriesArtwork else { return }
         visibility.continueWatchingShowsSeriesArtwork = showsSeriesArtwork
@@ -513,22 +500,15 @@ public final class HomeLibraryVisibilityModel {
 
     // MARK: - Per-library Home rows (unmerged, opt-in)
 
-    /// Whether a per-library row is opted in to Home (default off).
     public func isLibraryRowEnabled(_ libraryKey: String, kind: LibraryHomeRowKind) -> Bool {
         visibility.isLibraryRowEnabled(libraryKey, kind: kind)
     }
 
-    /// Opts a per-library row in/out of Home and persists.
     public func setLibraryRowEnabled(_ enabled: Bool, libraryKey: String, kind: LibraryHomeRowKind) {
         visibility.setLibraryRowEnabled(enabled, libraryKey: libraryKey, kind: kind)
         store.save(visibility)
     }
 
-    /// Seeds all provided per-library rows **on** the first time the user
-    /// unmerges, then persists. Called when the merge switch is turned **off** so
-    /// the unmerged Home starts populated rather than empty (see
-    /// ``HomeLibraryVisibility/seedLibraryRowsIfNeeded(_:)``). A no-op once the
-    /// one-time seeding has run, so it never re-seeds over the user's row choices.
     public func seedLibraryRowsIfNeeded(_ rows: [(libraryKey: String, kind: LibraryHomeRowKind)]) {
         if visibility.seedLibraryRowsIfNeeded(rows) {
             store.save(visibility)
@@ -537,13 +517,10 @@ public final class HomeLibraryVisibilityModel {
 
     // MARK: - Per-library predicates
 
-    /// Whether the library is on (not disabled).
     public func isEnabled(_ key: String) -> Bool {
         visibility.isEnabled(key)
     }
 
-    /// Whether the library appears on Home (now just ``isEnabled(_:)`` — the
-    /// separate Home-only opt-out was retired).
     public func isVisibleOnHome(_ key: String) -> Bool {
         visibility.isVisibleOnHome(key)
     }
@@ -556,14 +533,19 @@ public final class HomeLibraryVisibilityModel {
         visibility.isVisibleOnHome(library)
     }
 
-    /// Compatibility alias for ``isVisibleOnHome(_:)``.
     public func isVisible(_ key: String) -> Bool {
         visibility.isVisible(key)
     }
 
     // MARK: - Per-library mutation
 
-    /// Turns a library on/off and persists immediately.
+    @discardableResult
+    public func setIncluded(_ included: Bool, library: AggregatedLibrary, choices: [AggregatedLibrary]) -> Bool {
+        guard choices.contains(library), isVisibleOnHome(library) != included else { return false }
+        setEnabled(included, for: library.key)
+        return true
+    }
+
     public func setEnabled(_ enabled: Bool, for key: String) {
         visibility.setEnabled(enabled, for: key)
         store.save(visibility)

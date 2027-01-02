@@ -1,42 +1,10 @@
 #if os(macOS)
 import CoreModels
+import MDBListService
 import MediaDownloads
 import SharedRendering
 import SwiftUI
-
-extension MacSession {
-    func titleAction(for item: MediaItem, provider: (any MediaTitleActionProviding)?) -> MediaTitleAction? {
-        guard let provider, let root = library, root.active, viewer === root.viewer,
-              !switchingProfile, !offlineMode, let action = provider.action(for: item) else { return nil }
-        if let id = item.sourceAccountID {
-            guard root.source(id)?.active == true,
-                  root.discoveryScope.allows(accountID: id, libraryID: item.libraryID) else { return nil }
-        }
-        return MediaTitleAction(scope: action.scope, title: action.title, symbol: action.symbol) { [weak self, weak root] in
-            guard let self, let root, !switchingProfile, !offlineMode, authorizesLinks(to: root) else { return }
-            if let id = item.sourceAccountID {
-                guard root.source(id)?.authorized == true,
-                      root.discoveryScope.allows(accountID: id, libraryID: item.libraryID) else { return }
-            }
-            action.perform()
-        }
-    }
-}
-
-struct MacTitleMenuAction: View {
-    let item: MediaItem
-    var isCurrent: @MainActor () -> Bool = { true }
-    @Environment(MacSession.self) private var session
-    @Environment(\.mediaTitleActions) private var titleActions
-
-    var body: some View {
-        if isCurrent(), let action = session.titleAction(for: item, provider: titleActions) {
-            Button { if isCurrent() { action.perform() } } label: {
-                Label(action.title, systemImage: action.symbol)
-            }
-        }
-    }
-}
+import TrackerRuntime
 
 struct MacProviderActions: View {
     let item: MediaItem
@@ -45,10 +13,10 @@ struct MacProviderActions: View {
     @Environment(MacSession.self) private var session
 
     var body: some View {
-        MacTitleMenuAction(item: item, isCurrent: isCurrent)
         if let root = session.library,
            let target = MacProviderActionTarget(item: item, root: root, session: session, context: context, isCurrent: isCurrent) {
             ForEach(target.actions) { action in
+                if action.isSetApartInMenu { Divider() }
                 Button {
                     Task {
                         do {
@@ -116,7 +84,6 @@ struct MacDownloadMenuAction: View {
 
 private extension MacDownloads {
     func menuCommand(for item: MediaItem, version: MediaVersion?) -> (action: MediaItemAction, record: DownloadedMediaRecord?)? {
-        // Containers use the bulk picker, never a single file's transfer state.
         if item.kind == .series || item.kind == .season { return canSave ? (.startDownload, nil) : nil }
         guard eligible(item, version: version) else { return nil }
         let record = detailRecord(for: item, version: version)
@@ -171,8 +138,8 @@ struct MacProviderActionTarget {
     }
 
     private var canMarkThrough: Bool {
-        guard item.kind == .episode, owner.provider is any WatchStateProviding,
-              context.precedingContainerIDs.isEmpty,
+        guard item.kind == .episode, trackerOnly || owner.provider is any WatchStateProviding,
+              trackerOnly || context.precedingContainerIDs.isEmpty,
               let end = context.orderedSiblings.firstIndex(where: { $0.id == item.id }) else { return false }
         let scope = root.discoveryScope
         return context.orderedSiblings[...end].allSatisfy { episode in
@@ -184,23 +151,88 @@ struct MacProviderActionTarget {
 
     var actions: [MediaItemAction] {
         guard active else { return [] }
+        let history = owner.playback.trackerWatchHistory
+        let trackerUnwatch = history.enabled && !context.isWatchHistoryRow && item.isPlayed && owner.provider is any WatchStateProviding
+        let canMarkTrackerBatch = trackerOnly && [.season, .series].contains(item.kind)
+        let supportsWatchState = trackerOnly
+            ? owner.trackers != nil && (trackerUnwatch || canMarkThrough || canMarkTrackerBatch)
+            : canMarkThrough
         return MediaItemActionCatalog.actions(
-            for: item, supportsWatchState: canMarkThrough,
-            supportsMetadataRefresh: owner.provider is any MetadataRefreshing, context: context
+            for: item, supportsWatchState: supportsWatchState,
+            supportsMetadataRefresh: owner.provider is any MetadataRefreshing,
+            isDropped: DroppedShowsModel.shared.isDropped(item), trackerHistory: history, context: context
         ).filter { action in
-            (action == .markWatchedUpToHere || action == .refreshMetadata) &&
-                (!trackerOnly || MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item))
+            guard !trackerOnly || MediaItemActionCatalog.supportsTrackerOnlyAction(
+                action, item: item, history: history, context: context
+            ) else {
+                return false
+            }
+            switch action {
+            case .markWatched: return canMarkTrackerBatch
+            case .markUnwatched: return trackerUnwatch
+            case .markWatchedUpToHere, .refreshMetadata, .dropShow, .undropShow: return true
+            default: return false
+            }
         }
     }
 
     func perform(_ action: MediaItemAction, authorized: @escaping @MainActor () -> Bool) async throws {
         try Task.checkCancellation()
         guard actions.contains(action), owner.authorized, authorized() else { throw AppError.accessRestricted }
+        if action == .markUnwatched {
+            let validate = { @MainActor in
+                guard active, authorized(), owner.authorized, owner.playback.trackerWatchHistory.enabled else {
+                    throw AppError.accessRestricted
+                }
+            }
+            let permission = WatchMutationDeliveryAuthorization { try await validate() }
+            try await WatchMutationDeliveryAuthorization.$current.withValue(permission) {
+                try await owner.setPlayed(false, for: item)
+            }
+            return
+        }
+        if trackerOnly, action == .markWatched || action == .markWatchedUpToHere {
+            guard let trackers = owner.trackers else { throw AppError.accessRestricted }
+            let scope = trackers.watchMutationServerScope
+            let visibility = root.discoveryScope
+            try await WatchMutationFactory.markTrackerEpisodes(
+                item: item, context: context, accountID: owner.account.id, provider: owner.provider,
+                destination: (scope, trackers.reconciler),
+                trackerEdits: { trackers.services.historyEdits(item: $0, watched: $1, at: $2) }
+            ) {
+                try Task.checkCancellation()
+                guard active, authorized(), owner.authorized, trackerOnly, trackers.authorized,
+                      root.discoveryScope == visibility, trackers.watchMutationServerScope == scope else {
+                    throw AppError.accessRestricted
+                }
+            }
+            return
+        }
         switch action {
+        case .dropShow, .undropShow:
+            DroppedShowsModel.shared.setDropped(action == .dropShow, for: item)
         case .refreshMetadata:
             guard let refresher = owner.provider as? any MetadataRefreshing else { throw AppError.accessRestricted }
-            // Acceptance only queues server work. Don't reload or claim the new metadata is ready.
-            try await refresher.refreshMetadata(itemID: item.id)
+            let scope = root.discoveryScope
+            let session = refresher.session
+            let current = try await refresher.refreshMetadata(itemID: item.id)
+            guard active, authorized(), owner.authorized, root.discoveryScope == scope,
+                  owner.provider.session == session else { throw AppError.accessRestricted }
+            guard current.kind == item.kind, current.locallyValidatedPlayableSource,
+                  scope.allows(accountID: owner.account.id, libraryID: current.libraryID ?? item.libraryID)
+            else { throw AppError.accessRestricted }
+            let tagged = current.taggingSource(owner.account.id)
+            let mutation = MediaItemMutation(itemIDs: [item.id], scopedItemIDs: ["\(owner.account.id):\(item.id)"],
+                                             refreshedMetadata: tagged)
+            owner.recordRefresh(mutation)
+            root.artwork.refreshed.refresh(item, from: tagged)
+            if root !== owner { owner.artwork.refreshed.refresh(item, from: tagged) }
+            owner.revision = UUID()
+            if root !== owner { root.revision = UUID() }
+            for model in owner.rowBrowsers.allObjects where model.scopeIsCurrent {
+                guard active, authorized(), owner.authorized, root.discoveryScope == scope else { throw AppError.accessRestricted }
+                await model.applyMutation(mutation)
+            }
         case .markWatchedUpToHere:
             guard let watch = owner.provider as? any WatchStateProviding else { throw AppError.accessRestricted }
             let scope = root.discoveryScope

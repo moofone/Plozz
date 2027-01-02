@@ -3,8 +3,6 @@ import CoreNetworking
 import Foundation
 import Observation
 
-/// A presentation-owned gate, shared by initial play and episode/playlist advance.
-/// No stream or engine is opened while a choice is pending.
 @MainActor
 @Observable
 public final class PlaybackVersionChoiceModel {
@@ -63,9 +61,6 @@ public final class PlaybackVersionChoiceModel {
         }
     }
 
-    /// The selected server has already returned an authoritative inventory. Give
-    /// optional discovery one budget across all servers and query variants. A task
-    /// group would still wait for a provider that ignores cancellation on exit.
     private nonisolated static func discoverSources(
         for item: MediaItem,
         using resolve: @escaping @Sendable (MediaItem) async -> CrossServerSourceResolution
@@ -76,7 +71,7 @@ public final class PlaybackVersionChoiceModel {
             continuation.yield(await resolve(item))
         }
         let deadline = Task {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await LiveTVTimer.sleep(for: .seconds(2)) } catch { return }
             continuation.finish()
         }
         defer {
@@ -170,34 +165,29 @@ public final class PlaybackVersionChoiceModel {
                     + " editions=\(HandoffDiagnostics.ms(editionsStart)) sources=\(item.sources.count)"
                     + " provider=\(provider.kind.rawValue)"
             )
-            if !item.explicitSourceSelection
-                || (settings.settings.versionSelectionMode == .serverOrder && !item.explicitVersionSelection) {
-                item = item.selectingVersion(nil)
-            }
         } else {
             return opened
         }
         try Task.checkCancellation()
         guard owner == id, isCurrent() else { throw CancellationError() }
-        let versions = PlayerVersionSelection.versions(for: item)
-        guard versions.count > 1
-                || (settings.settings.versionSelectionMode == .serverOrder && !versions.isEmpty)
-        else { return item }
-        let selectedID = DetailPlaybackSelection.preferredVersionID(
-            for: item, versions: versions, versionOverride: nil,
-            preferences: preferences, capabilities: capabilities,
-            mode: settings.settings.versionSelectionMode ?? .automatic
-        )
-        if let mode = settings.settings.versionSelectionMode, mode != .askEveryTime {
-            guard let selectedID,
-                  let selected = PlayerVersionSelection.selecting(
-                    selectedID, in: item, explicit: item.explicitSourceSelection,
-                    explicitVersion: item.explicitVersionSelection
-                  ) else {
-                PlozzLog.playback.error("Could not resolve a playback version for the selected mode.")
-                throw AppError.invalidResponse
-            }
+        let versions: [MediaVersion]
+        let selectedID: String?
+        switch PlaybackVersionDecision(
+            for: item, mode: settings.settings.versionSelectionMode,
+            preferences: preferences, capabilities: capabilities
+        ) {
+        case .play(let selected):
             return selected
+        case .sourceUnavailable:
+            PlozzLog.playback.error("The selected file is no longer available.")
+            throw StreamingQualityError.sourceUnavailable
+        case .unresolved:
+            PlozzLog.playback.error("Could not resolve a playback version for the selected mode.")
+            throw AppError.invalidResponse
+        case .ask(let choice, let offered, let suggested):
+            item = choice
+            versions = offered
+            selectedID = suggested
         }
         self.settings = settings
         self.preferences = preferences

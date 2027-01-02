@@ -2,11 +2,10 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// First acceptance test for region parsing: the five real provider rows (snapshot provider-2026-11-17b) containing "halifax".
-/// The four Canadian feeds are Halifax; the football event naming FC Halifax Town is not a region.
+/// Region parsing: names in the formats playlists use. The four Canadian Halifax feeds are Halifax; the football event naming FC Halifax Town is not a region.
 final class LiveTVRegionTagTests: XCTestCase {
-    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
     }
 
@@ -36,11 +35,11 @@ final class LiveTVRegionTagTests: XCTestCase {
     }
 
     func testHalifaxCorpus() {
-        let rows: [(channel: LiveTVPrototypeChannel, expected: String?)] = [
-            (row("cbc", "CA EN: CBC HALIFAX HD", "CA| KIDS EN"), "Halifax"),
-            (row("ctv", "CA EN: CTV HALIFAX", "CA| GENERAL EN"), "Halifax"),
-            (row("global", "CA EN: GLOBAL HALIFAX SD", "CA| GENERAL EN"), "Halifax"),
-            (row("news", "CA EN: GLOBAL NEWS HALIFAX HD", "CA| NEWS EN"), "Halifax"),
+        let rows: [(channel: LiveTVChannel, expected: String?)] = [
+            (row("cbc", "CA EN: CBC HALIFAX HD", "CA| KIDS TV EN"), "Halifax"),
+            (row("ctv", "CA EN: CTV HALIFAX", "CA| ENTERTAINMENT EN"), "Halifax"),
+            (row("global", "CA EN: GLOBAL HALIFAX SD", "CA| ENTERTAINMENT EN"), "Halifax"),
+            (row("news", "CA EN: GLOBAL NEWS HALIFAX HD", "CA| NEWS TV EN"), "Halifax"),
             (row("event", "National League 4 | Kidderminster vs FC Halifax Town // UK Sat 14 Nov 3:00pm // ET Sat 14 Nov 10:00am",
                  "UK| NATIONAL LEAGUE PPV"), nil)
         ]
@@ -52,97 +51,65 @@ final class LiveTVRegionTagTests: XCTestCase {
 
     func testProviderNamesNameTheirPlaceWhateverTheSpelling() {
         let cases: [(String, String, String?)] = [
-            ("CA EN: CBC MONTREALHD", "CA| GENERAL EN", "Montréal"),
-            ("CA EN: CBC REGINA(HD)", "CA| GENERAL EN", "Regina"),
-            ("CA FR: ICI TELE OTTAWA-GATINEAU HD", "CA| GENERAL FR", "Ottawa-Gatineau"),
-            ("CA EN: CTV NEWS CHANNEL", "CA| NEWS EN", nil),
-            ("CA EN: CBC NEWS NETWORK", "CA| NEWS EN", nil)
+            ("CA EN: CBC MONTREALHD", "CA| ENTERTAINMENT EN", "Montréal"),
+            ("CA: CBC REGINA(HD)", "CA| ENTERTAINMENT EN", "Regina"),
+            ("CA FR: ICI TELE OTTAWA-GATINEAU FHD", "CA| ENTERTAINMENT FR", "Ottawa-Gatineau"),
+            ("CA EN: CTV NEWS CHANNEL", "CA| NEWS TV EN", nil),
+            ("CA EN: CBC NEWS NETWORK", "CA| NEWS TV EN", nil)
         ]
         for (name, group, expected) in cases {
             XCTAssertEqual(LiveTVChannelRegion.region(for: row(name, name, group)), expected, name)
         }
     }
 
-    // MARK: Corpus
+    // MARK: Every format
 
-    /// One reviewed row of `Fixtures/expected-regions.tsv` (identified by raw name and group; provider channel numbers are not stable, so none is kept), built independently of the parser (public market and city lists,
-    /// every hit read by hand). `expected` holds the canonical places joined by `|`.
-    private struct CorpusRow {
-        let name: String, group: String, classification: String, expected: String
-    }
-
-    private func corpus() throws -> [CorpusRow] {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/expected-regions.tsv")
-        let text = try String(contentsOf: file, encoding: .utf8)
-        return text.split(separator: "\n", omittingEmptySubsequences: true).dropFirst().compactMap { line in
-            let columns = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard columns.count >= 6 else { return nil }
-            return CorpusRow(name: columns[1], group: columns[2], classification: columns[4], expected: columns[5])
-        }
-    }
-
-    /// Two reviewed rows put a state after the city ("ALBUQUERQUE NEW MEXICO", "EL PASO TEXAS") while thirteen other rows that
-    /// spell the state the same way ("SAN FRANCISCO CALIFORNIA") expect the city alone. The parser follows the thirteen; the owner decides.
-    private static let stateAfterCityDisagreements: Set<String> = [
-        "US: FOX (KRQEDT2) ALBUQUERQUE NEW MEXICO", "US: SPECTRUM NEWS 1 - EL PASO TEXAS ᴴᴰ"
-    ]
-
-    func testReviewedCorpusRegionsAndNonRegionsPassCompletely() throws {
-        var checked = 0
+    /// Every built row (`LiveTVRegionRows`) reads exactly the place it was built from; national rows, games, shows and films read none.
+    func testEveryNameFormatReadsItsPlaceAndNothingElse() {
         var failures: [String] = []
-        for entry in try corpus() where ["REGION", "NOT_REGION", "NO_REGION"].contains(entry.classification) {
-            let expected = entry.classification == "REGION" ? entry.expected : ""
-            let channel = row(entry.name, entry.name, entry.group)
-            let got = LiveTVChannelRegion.places(for: channel).joined(separator: "|")
-            checked += 1
-            if got != expected, !Self.stateAfterCityDisagreements.contains(entry.name) {
-                failures.append("\(entry.classification) \(entry.name) [\(entry.group)] expected '\(expected)' got '\(got)'")
-            }
+        for entry in LiveTVRegionRows.all {
+            let got = LiveTVChannelRegion.places(for: row(entry.name, entry.name, entry.group))
+            if got != entry.expected { failures.append("\(entry.name) [\(entry.group)] expected \(entry.expected) got \(got)") }
         }
-        XCTAssertGreaterThan(checked, 3000)
-        XCTAssertEqual(failures.count, 0, "\(failures.count) of \(checked) rows\n" + failures.prefix(60).joined(separator: "\n"))
+        XCTAssertGreaterThan(LiveTVRegionRows.all.filter { !$0.expected.isEmpty }.count, 1_500)
+        XCTAssertGreaterThan(LiveTVRegionRows.all.filter(\.expected.isEmpty).count, 100)
+        XCTAssertEqual(failures.count, 0, "\(failures.count) of \(LiveTVRegionRows.all.count) rows\n" + failures.prefix(60).joined(separator: "\n"))
     }
 
-    func testStateAfterCityDisagreementsAreStillTheOwnersToDecide() throws {
-        let rows = try corpus().filter { Self.stateAfterCityDisagreements.contains($0.name) }
-        XCTAssertEqual(rows.count, 2)
-        for entry in rows {
-            XCTAssertNotEqual(LiveTVChannelRegion.places(for: row(entry.name, entry.name, entry.group)).joined(separator: "|"), entry.expected)
+    /// Misspelled places and names that can be read two ways are printed, not asserted: how they should count is undecided.
+    func testMisspelledAndAmbiguousNamesAreReported() {
+        let rows: [(name: String, group: String, place: String)] = [
+            ("CA EN: GLOBAL CALARY NEWS", "CA| STATIONS EN", "Calgary"), ("US: CBS 10 COLUMBHD", "US| LOCAL STATIONS", "Columbus"),
+            ("US: FOX NET [BINGHAMPTON]", "US| LOCAL STATIONS", "Binghamton"), ("CA: TVA HULL FHD", "CA| STATIONS FR", "Hull|Gatineau"),
+            ("TV: MACON, GA WMGT NBC 41 A3 HD LOS ANGELES ᶜᶦᵗʸ ᴿᴬᵂ", "US| TV ᶠᴴᴰ", "Macon|Los Angeles"),
+            ("US: ABC (KOMO) SEATTLE WASHINGTON", "US| LOCAL STATIONS", "Seattle"),
+            ("US: FOX SPORTS FLORIDA FHD", "US| SPORT ᶠᴴᴰ", "Florida"), ("US: CBS 8 MONROEÂ€“EL DORADO FHD", "US| LOCAL STATIONS", "Monroe|El Dorado")
+        ]
+        let reads = rows.map { entry in
+            "\(entry.name): \(LiveTVChannelRegion.places(for: row(entry.name, entry.name, entry.group)).joined(separator: "|")) (intended \(entry.place))"
         }
-    }
-
-    /// Provider misspellings and rows the reviewer could not decide are reported, not asserted: the owner has not decided how they count.
-    func testTypoAndAmbiguousCorpusRowsAreReported() throws {
-        var summary: [String: (matching: Int, total: Int)] = [:]
-        for entry in try corpus() where ["TYPO", "AMBIGUOUS"].contains(entry.classification) {
-            let got = LiveTVChannelRegion.places(for: row(entry.name, entry.name, entry.group)).joined(separator: "|")
-            var value = summary[entry.classification] ?? (0, 0)
-            value.total += 1
-            if got == entry.expected { value.matching += 1 }
-            summary[entry.classification] = value
-        }
-        print("REGION-CORPUS typo/ambiguous (parser equals reviewer's place): \(summary)")
-        XCTAssertEqual(summary.keys.sorted(), ["AMBIGUOUS", "TYPO"])
+        print("REGION-REPORT misspelled/ambiguous:\n" + reads.joined(separator: "\n"))
+        XCTAssertEqual(reads.count, rows.count)
     }
 }
 
 /// The label under a shared network logo is decided once per lineup by the model.
 @MainActor
 final class LiveTVRegionLabelModelTests: XCTestCase {
-    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
     }
 
     func testOnlyRegionalChannelsOfASharedLogoGetTheirPlace() async throws {
         let channels = [
-            row("a", "CA EN: CBC CALGARY HD", "CA| GENERAL EN"),
-            row("b", "CA EN: CBC HALIFAX HD", "CA| GENERAL EN"),
-            row("c", "CA EN: CBC NEWS NETWORK", "CA| NEWS EN"),
-            row("d", "CA EN: CTV CALGARY", "CA| GENERAL EN"),
+            row("a", "CA EN: CBC CALGARY HD", "CA| ENTERTAINMENT EN"),
+            row("b", "CA EN: CBC HALIFAX HD", "CA| ENTERTAINMENT EN"),
+            row("c", "CA EN: CBC NEWS NETWORK", "CA| NEWS TV EN"),
+            row("d", "CA EN: CTV CALGARY", "CA| ENTERTAINMENT EN"),
             row("e", "US: ABC (WSET) LYNCHBURG VA", "US| ABC")
         ]
-        let model = LiveTVPrototypeModel(channels: channels)
+        let model = LiveTVModel(channels: channels)
         let override = URL(string: "https://logos.example.test/cbc.png")!
         let other = URL(string: "https://logos.example.test/ctv.png")!
         model.setLogoURLs([
@@ -160,8 +127,8 @@ final class LiveTVRegionLabelModelTests: XCTestCase {
     }
 
     func testALogoOfOneRegionalChannelAndAChannelWithoutALogoShowNoLabel() {
-        let channels = [row("a", "CA EN: CBC CALGARY HD", "CA| GENERAL EN"), row("b", "CA EN: CBC HALIFAX HD", "CA| GENERAL EN")]
-        let model = LiveTVPrototypeModel(channels: channels)
+        let channels = [row("a", "CA EN: CBC CALGARY HD", "CA| ENTERTAINMENT EN"), row("b", "CA EN: CBC HALIFAX HD", "CA| ENTERTAINMENT EN")]
+        let model = LiveTVModel(channels: channels)
         model.setLogoURLs([LiveTVChannelLogoKey(channel: channels[0]): URL(string: "https://logos.example.test/one.png")!])
         XCTAssertNil(model.regionLabel(for: channels[0]), "alone with its logo")
         XCTAssertNil(model.regionLabel(for: channels[1]), "no logo drawn: the name is drawn")
@@ -171,21 +138,21 @@ final class LiveTVRegionLabelModelTests: XCTestCase {
 /// Region tags for Smart Guides: the canonical places of the region parser, offered only when the lineup carries them.
 @MainActor
 final class LiveTVRegionFilterTagTests: XCTestCase {
-    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ id: String, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
     }
 
     private func tagID(_ place: String) -> String { LiveTVFilterTagCatalog.regionTagID(place) }
 
     func testARegionalRowCarriesItsPlaceTagAndNationalRowsCarryNone() {
-        let halifax = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("a", "CA EN: CBC HALIFAX HD", "CA| GENERAL EN")))
+        let halifax = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("a", "CA EN: CBC HALIFAX HD", "CA| ENTERTAINMENT EN")))
         XCTAssertTrue(halifax.contains(tagID("Halifax")))
         XCTAssertEqual(halifax.filter { $0.hasPrefix("region-") }.count, 1)
-        let national = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("b", "CA EN: CBC NEWS NETWORK", "CA| NEWS EN")))
+        let national = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("b", "CA EN: CBC NEWS NETWORK", "CA| NEWS TV EN")))
         XCTAssertTrue(national.filter { $0.hasPrefix("region-") }.isEmpty)
-        let both = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("c", "CA FR: ICI TELE OTTAWA-GATINEAU", "CA| GENERAL FR")))
-        let places = LiveTVChannelRegion.places(for: row("c", "CA FR: ICI TELE OTTAWA-GATINEAU", "CA| GENERAL FR"))
+        let both = Set(LiveTVChannelTagIndex.storedTagIDs(of: row("c", "CA FR: ICI TELE OTTAWA-GATINEAU", "CA| ENTERTAINMENT FR")))
+        let places = LiveTVChannelRegion.places(for: row("c", "CA FR: ICI TELE OTTAWA-GATINEAU", "CA| ENTERTAINMENT FR"))
         XCTAssertFalse(places.isEmpty)
         XCTAssertTrue(both.isSuperset(of: places.map(tagID)), "one tag per place of the row")
     }
@@ -195,16 +162,16 @@ final class LiveTVRegionFilterTagTests: XCTestCase {
         XCTAssertTrue(event.filter { $0.hasPrefix("region-") }.isEmpty)
     }
 
-    private func regionTitles(_ model: LiveTVPrototypeModel, selected: [String] = []) -> [String: Int] {
+    private func regionTitles(_ model: LiveTVModel, selected: [String] = []) -> [String: Int] {
         let section = model.filterTagSections(selectedTagIDs: selected).first { $0.id == LiveTVFilterTag.Section.region.rawValue }
         return Dictionary(uniqueKeysWithValues: (section?.tags ?? []).map { ($0.tag.title, $0.count) })
     }
 
-    private var northAmericaModel: LiveTVPrototypeModel {
-        LiveTVPrototypeModel(channels: [
-            row("a", "CA EN: CBC HALIFAX HD", "CA| GENERAL EN"), row("b", "CA EN: CTV HALIFAX", "CA| GENERAL EN"),
-            row("c", "CA EN: CBC CALGARY HD", "CA| GENERAL EN"), row("d", "CA EN: CBC NEWS NETWORK", "CA| NEWS EN"),
-            row("e", "CA EN: CTV MONCTON", "CA| GENERAL EN"),
+    private var northAmericaModel: LiveTVModel {
+        LiveTVModel(channels: [
+            row("a", "CA EN: CBC HALIFAX HD", "CA| ENTERTAINMENT EN"), row("b", "CA EN: CTV HALIFAX", "CA| ENTERTAINMENT EN"),
+            row("c", "CA EN: CBC CALGARY HD", "CA| ENTERTAINMENT EN"), row("d", "CA EN: CBC NEWS NETWORK", "CA| NEWS TV EN"),
+            row("e", "CA EN: CTV MONCTON", "CA| ENTERTAINMENT EN"),
             row("f", "US EN: ABC ABILENE HD", "US| GENERAL EN"), row("g", "US EN: NBC AKRON", "US| GENERAL EN")
         ])
     }
@@ -270,45 +237,45 @@ final class LiveTVRegionFilterTagTests: XCTestCase {
     /// while feed directions (`East`, `West`, `Pacific`), national networks and US cities are excluded.
     func testCanadianProviderCitiesGenerateAllExpectedRegionTags() {
         let cityRows: [(name: String, group: String, expectedPlaces: [String])] = [
-            ("CA EN: CTV2 BARRIE HD", "CA| GENERAL EN", ["Barrie"]),
-            ("CA EN: CBC CALGARY HD", "CA| GENERAL EN", ["Calgary"]),
-            ("CA EN: CBC CHARLOTTETOWN (HD)", "CA| GENERAL EN", ["Charlottetown"]),
-            ("CA EN: CBC EDMONTON HD", "CA| KIDS EN", ["Edmonton"]),
-            ("CA EN: CBC FREDERICTON (HD)", "CA| GENERAL EN", ["Fredericton"]),
-            ("CA EN: CBC HALIFAX HD", "CA| GENERAL EN", ["Halifax"]),
-            ("CA: TVA HULL HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Hull"]),
-            ("CA EN: GLOBAL NEWS KINGSTON HD", "CA| NEWS EN", ["Kingston"]),
-            ("CA EN: CTV KITCHENER HD", "CA| GENERAL EN", ["Kitchener"]),
-            ("CA: CTV LETHBRIDGE", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Lethbridge"]),
-            ("CA EN: CTV2 LONDON HD(R)", "CA| GENERAL EN", ["London"]),
-            ("CA FR: ICI RADIO CANADA TELE MONCTON HD", "CA| DOCUMENTARY FR", ["Moncton"]),
-            ("CA EN: CBC MONTREALHD", "CA| GENERAL EN", ["Montréal"]),
-            ("CA FR: ICI TELE OTTAWA-GATINEAU HD", "CA| GENERAL FR", ["Ottawa", "Gatineau"]),
-            ("CA EN: GLOBAL NEWS PETERBOROUGH HD", "CA| NEWS EN", ["Peterborough"]),
-            ("CA FR: V QUEBEC CITY HD", "CA| GENERAL FR", ["Québec"]),
-            ("CA EN: CBC REGINA(HD)", "CA| GENERAL EN", ["Regina"]),
-            ("CA FR: ICI TELE SAGUENAY HD", "CA| GENERAL FR", ["Saguenay"]),
-            ("CA: CTV SASKATOON SASKATCHEWAN HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Saskatoon"]),
-            ("CA FR: V SHERBROOKE", "CA| GENERAL FR", ["Sherbrooke"]),
-            ("CA EN: CBC ST JOHN'S (HD)", "CA| GENERAL EN", ["St. John's"]),
-            ("CA: CTV Sudbury HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Sudbury"]),
-            ("CA: CTV Timmins HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Timmins"]),
-            ("CA EN: CITY NEWS TORONTO ON HD", "CA| NEWS EN", ["Toronto"]),
-            ("CA EN: CBC VANCOUVER HD", "CA| GENERAL EN", ["Vancouver"]),
-            ("CA EN: CBC WINDSOR NEWS HD", "CA| NEWS EN", ["Windsor"]),
-            ("CA EN: CBC WINNIPEG HD", "CA| GENERAL EN", ["Winnipeg"]),
-            ("CA EN: CBC YELLOWKNIFE", "CA| GENERAL EN", ["Yellowknife"])
+            ("CA EN: CTV2 BARRIE HD", "CA| ENTERTAINMENT EN", ["Barrie"]),
+            ("CA EN: CBC CALGARY HD", "CA| ENTERTAINMENT EN", ["Calgary"]),
+            ("CA: CBC CHARLOTTETOWN (HD)", "CA| ENTERTAINMENT EN", ["Charlottetown"]),
+            ("CA EN: CBC EDMONTON HD", "CA| KIDS TV EN", ["Edmonton"]),
+            ("CA: CBC FREDERICTON (HD)", "CA| ENTERTAINMENT EN", ["Fredericton"]),
+            ("CA EN: CBC HALIFAX HD", "CA| ENTERTAINMENT EN", ["Halifax"]),
+            ("CA: TVA HULL HD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", ["Hull"]),
+            ("CA EN: GLOBAL NEWS KINGSTON HD", "CA| NEWS TV EN", ["Kingston"]),
+            ("CA EN: CTV KITCHENER HD", "CA| ENTERTAINMENT EN", ["Kitchener"]),
+            ("CA: CTV LETHBRIDGE", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", ["Lethbridge"]),
+            ("CA: CTV2 LONDON HD(R)", "CA| ENTERTAINMENT EN", ["London"]),
+            ("CA FR: ICI RADIO CANADA TELE MONCTON FHD", "CA| DOCUMENTARY TV FR", ["Moncton"]),
+            ("CA EN: CBC MONTREALHD", "CA| ENTERTAINMENT EN", ["Montréal"]),
+            ("CA FR: ICI TELE OTTAWA-GATINEAU FHD", "CA| ENTERTAINMENT FR", ["Ottawa", "Gatineau"]),
+            ("CA EN: GLOBAL NEWS PETERBOROUGH FHD", "CA| NEWS TV EN", ["Peterborough"]),
+            ("CA FR: V QUEBEC CITY HD", "CA| ENTERTAINMENT FR", ["Québec"]),
+            ("CA: CBC REGINA(HD)", "CA| ENTERTAINMENT EN", ["Regina"]),
+            ("CA FR: ICI TELE SAGUENAY HD", "CA| ENTERTAINMENT FR", ["Saguenay"]),
+            ("CA: CTV SASKATOON SASKATCHEWAN FHD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", ["Saskatoon"]),
+            ("CA FR: V SHERBROOKE", "CA| ENTERTAINMENT FR", ["Sherbrooke"]),
+            ("CA: CBC ST JOHN'S (HD)", "CA| ENTERTAINMENT EN", ["St. John's"]),
+            ("CA: CTV Sudbury HD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", ["Sudbury"]),
+            ("CA: CTV Timmins FHD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", ["Timmins"]),
+            ("CA EN: CITY NEWS TORONTO ON HD", "CA| NEWS TV EN", ["Toronto"]),
+            ("CA EN: CBC VANCOUVER HD", "CA| ENTERTAINMENT EN", ["Vancouver"]),
+            ("CA EN: CBC WINDSOR NEWS HD", "CA| NEWS TV EN", ["Windsor"]),
+            ("CA EN: CBC WINNIPEG HD", "CA| ENTERTAINMENT EN", ["Winnipeg"]),
+            ("CA EN: CBC YELLOWKNIFE", "CA| ENTERTAINMENT EN", ["Yellowknife"])
         ]
         let nonRegionRows: [(name: String, group: String)] = [
-            ("CA EN: CBC NEWS NETWORK HD", "CA| NEWS EN"),
-            ("CA EN: CTV NEWS CHANNEL HD", "CA| NEWS EN"),
-            ("CA FR: TELE QUEBEC", "CA| GENERAL FR"),
-            ("CA FR: TV 5 QUÉBEC HD", "CA| GENERAL FR"),
-            ("CA EN: YTV EAST HD", "CA| KIDS EN"),
-            ("CA EN: SPORTSNET PACIFIC HD", "CA| SPORTS EN"),
+            ("CA EN: CBC NEWS NETWORK HD", "CA| NEWS TV EN"),
+            ("CA EN: CTV NEWS CHANNEL HD", "CA| NEWS TV EN"),
+            ("CA FR: TELE QUEBEC", "CA| ENTERTAINMENT FR"),
+            ("CA FR: TV 5 QUÉBEC HD", "CA| ENTERTAINMENT FR"),
+            ("CA EN: YTV EAST HD", "CA| KIDS TV EN"),
+            ("CA EN: SPORTSNET PACIFIC HD", "CA| SPORTS TV EN"),
             ("US: ABC (WSET) LYNCHBURG VA", "US| ABC")
         ]
-        var channels: [LiveTVPrototypeChannel] = []
+        var channels: [LiveTVChannel] = []
         for (offset, entry) in cityRows.enumerated() {
             let channel = row("city-\(offset)", entry.name, entry.group)
             XCTAssertEqual(LiveTVChannelRegion.places(for: channel), entry.expectedPlaces, entry.name)
@@ -317,7 +284,7 @@ final class LiveTVRegionFilterTagTests: XCTestCase {
         for (offset, entry) in nonRegionRows.enumerated() {
             channels.append(row("other-\(offset)", entry.name, entry.group))
         }
-        let model = LiveTVPrototypeModel(channels: channels)
+        let model = LiveTVModel(channels: channels)
         let offered = regionTitles(model, selected: ["canada"])
         let expectedCities = Set(cityRows.flatMap(\.expectedPlaces))
         XCTAssertEqual(Set(offered.keys), expectedCities)
@@ -329,20 +296,15 @@ final class LiveTVRegionFilterTagTests: XCTestCase {
         XCTAssertNil(offered["Lynchburg"], "US cities never appear under Canada")
     }
 
-    /// Reported per country (the corpus' own country column): rows that carry a region tag and distinct place tags.
-    func testReportsRegionTagCountsPerCountryOverTheCorpus() throws {
-        var rows: [String: Int] = [:], places: [String: Set<String>] = [:], total: [String: Int] = [:]
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/expected-regions.tsv")
-        for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n").dropFirst() {
-            let columns = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard columns.count >= 6 else { continue }
-            let tags = LiveTVChannelTagIndex.storedTagIDs(of: row(columns[1], columns[1], columns[2])).filter { $0.hasPrefix("region-") }
-            total[columns[0], default: 0] += 1
-            if !tags.isEmpty { rows[columns[0], default: 0] += 1; places[columns[0], default: []].formUnion(tags) }
+    /// Every row that names a place carries one tag per place of its country; a row that names none carries no region tag.
+    func testEveryBuiltRowCarriesExactlyItsPlaceTags() {
+        var places: [String: Set<String>] = [:]
+        for entry in LiveTVRegionRows.all where !entry.expected.contains(where: ["East", "West"].contains) {
+            let tags = LiveTVChannelTagIndex.storedTagIDs(of: row(entry.name, entry.name, entry.group)).filter { $0.hasPrefix("region-") }
+            XCTAssertEqual(Set(tags), Set(entry.expected.map(tagID)), entry.name)
+            places[entry.country, default: []].formUnion(tags)
         }
-        let report = total.keys.sorted().map { "\($0): \(rows[$0] ?? 0)/\(total[$0] ?? 0) rows tagged, \(places[$0]?.count ?? 0) distinct places" }
-        print("REGION-TAG-COUNTS \(report.joined(separator: "; "))")
-        XCTAssertFalse(total.isEmpty)
-        XCTAssertGreaterThan(rows.values.reduce(0, +), 1500)
+        XCTAssertGreaterThanOrEqual(places["US"]?.count ?? 0, LiveTVRegionRows.markets.count)
+        XCTAssertGreaterThanOrEqual(places["CA"]?.count ?? 0, LiveTVRegionRows.canadianCities.count)
     }
 }

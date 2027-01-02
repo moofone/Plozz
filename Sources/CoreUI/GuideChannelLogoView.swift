@@ -1,10 +1,6 @@
 #if canImport(UIKit)
 import UIKit
 
-/// The Live TV guide row's bare channel logo in UIKit, drawn only from the prepared artwork cache, as
-/// `ChannelLogoArtwork(style: .bare, preparedArtworkCache:)` draws it: no loading, decoding or disk on the render path.
-///
-/// The view is laid out in a cell of `Content.size` (the 252 × 82 reference cell, scaled); its owner centres it.
 @MainActor
 public final class GuideChannelLogoView: UIView {
     public struct Content: Equatable {
@@ -32,7 +28,6 @@ public final class GuideChannelLogoView: UIView {
     private var badge: UILabel?
     private var label: UILabel?
     private(set) var content: Content?
-    /// The cache's artwork the view drew, so a changed preparation redraws.
     private var drawnImage: UIImage?
 
     public override init(frame: CGRect) {
@@ -46,7 +41,6 @@ public final class GuideChannelLogoView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Draws `content`; returns false on a cache miss (the view is then empty).
     @discardableResult
     public func apply(_ content: Content, cache: ThemedChannelLogoArtworkCache = .shared) -> Bool {
         let theme: ChannelLogoExtraction.Theme = content.isLightTheme ? .light : .dark
@@ -146,9 +140,7 @@ public final class GuideChannelLogoView: UIView {
         return made
     }
 
-    /// `QualityBadge` in UIKit.
     public static func styleBadge(_ label: UILabel, text: String, fontSize: CGFloat) {
-        // The detail pages' filled resolution badge (`MediaBadgeChip`, `.prominent`), its 15 pt type scaled to `fontSize`.
         let scale = fontSize / 15
         label.attributedText = NSAttributedString(string: text, attributes: [
             .font: PorcelainBadgeFont.uiFont(size: 15 * scale, weight: 650),
@@ -164,7 +156,6 @@ public final class GuideChannelLogoView: UIView {
         label.layer.shouldRasterize = false
     }
 
-    /// The size `styleBadge` draws `text` at, its side padding included (see `QualityBadge`).
     public nonisolated static func badgeSize(_ text: String, fontSize: CGFloat) -> CGSize {
         let scale = fontSize / 15
         let width = (text as NSString).size(withAttributes: [

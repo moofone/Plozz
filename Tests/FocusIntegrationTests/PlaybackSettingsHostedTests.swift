@@ -81,16 +81,17 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(350))
         let initial = try visibleText(in: window, attachment: "Default-player-zoom")
-        XCTAssertTrue(initial.contains("Default player zoom"), initial)
         XCTAssertEqual(playback.settings.videoZoom.television.mode, .fit)
         let zoomFrame = try XCTUnwrap(profileFocusFrames(in: window).first)
         let zoomValue = try visibleText(in: window, attachment: nil, crop: zoomFrame)
         XCTAssertTrue(zoomValue.localizedCaseInsensitiveContains("Normal"), zoomValue)
-        XCTAssertTrue(initial.contains("Auto-hide controls"), initial)
-        XCTAssertTrue(initial.contains("Show and hide controls by tapping the remote"), initial)
-        XCTAssertTrue(initial.contains("Player tabs"), initial)
+        let playerControls = [
+            "Default player zoom", "Auto-hide controls", "Auto-hide delay",
+            "Show and hide controls by tapping the remote", "Player tabs"
+        ]
+        for label in playerControls { XCTAssertTrue(initial.contains(label), initial) }
         XCTAssertFalse(initial.contains("Chapters"), initial)
-        XCTAssertEqual(nativeFocusItems(in: window).count, 4)
+        XCTAssertEqual(nativeFocusItems(in: window).count, playerControls.count)
         playback.settings.videoZoom.television = .init(mode: .custom, customPercent: 117)
         try await Task.sleep(for: .milliseconds(350))
         let custom = try visibleText(in: window, attachment: nil)
@@ -99,7 +100,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         let targets = nativeFocusItems(in: window).sorted {
             (nativeFocusFrame($0, in: window)?.minY ?? 0) < (nativeFocusFrame($1, in: window)?.minY ?? 0)
         }
-        XCTAssertGreaterThan(targets.count, 1)
+        XCTAssertEqual(targets.count, playerControls.count + 1, "Custom zoom adds one percentage control.")
         let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
         let target = try XCTUnwrap(targets.dropFirst().first)
         host.target = target
@@ -575,8 +576,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         )
         XCTAssertEqual(page.audioRows.map(\.id), ["audio-defaults", "lossless-surround"])
         XCTAssertTrue(page.videoGroup.hasGroupedContent)
-        XCTAssertEqual(page.pictureRows.map(\.id), ["video-upscaling"]
-            + (AppReleaseChannel.current.isBeta ? ["dolby-vision-fel"] : []))
+        XCTAssertEqual(page.pictureRows.map(\.id), ["video-upscaling", "dolby-vision-profile7", "hdr10-plus-conversion"])
         XCTAssertEqual(page.bufferRows.map(\.id), ["read-ahead", "live-buffer", "local-live-rewind"])
         let outputRow = try XCTUnwrap(page.audioRows.first { $0.id == "lossless-surround" })
         let window = UIWindow(windowScene: scene)
@@ -1043,7 +1043,6 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             add(attachment)
         }
         let request = VNRecognizeTextRequest()
-        // Character recognition avoids prose-model corrections to numeric layouts.
         request.recognitionLevel = crop == nil ? .accurate : .fast
         request.usesLanguageCorrection = crop == nil
         request.recognitionLanguages = ["en-US"]

@@ -85,6 +85,15 @@ final class TMDbStrictMatchTests: XCTestCase {
         XCTAssertTrue(requests.urls.withLock { $0.allSatisfy { $0.contains("/3/search/tv?") } })
     }
 
+    /// One odd provider name must not block every title after it.
+    func testATitleTMDBRefusesIsAMiss() async {
+        for status in [400, 414, 422] {
+            let result = await provider([:], status: status)
+                .strictMatch(CatalogTitleQuery(title: "Rescue", year: 2022, isSeries: false))
+            XCTAssertEqual(result, .notFound)
+        }
+    }
+
     func testAFailedRequestIsUnavailableNotAMiss() async {
         let tmdb = provider([:], status: 503)
         let result = await tmdb.strictMatch(CatalogTitleQuery(title: "Rescue", year: 2022, isSeries: false))

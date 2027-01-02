@@ -1,10 +1,6 @@
 import XCTest
 @testable import MetadataKit
 
-/// Coverage for `TVDBClient.titlesMatch`, the fuzzy episode-title comparison that
-/// backs same-name series disambiguation (e.g. animated "Archer" vs the 1975
-/// detective drama). Matching is tolerant of casing, punctuation, and leftover
-/// scene/quality remnants, while never matching on a bare numeric overlap.
 final class TVDBTitleMatchTests: XCTestCase {
 
     func testExactTitlesMatch() {
@@ -17,8 +13,6 @@ final class TVDBTitleMatchTests: XCTestCase {
     }
 
     func testLeftoverSceneRemnantStillMatchesViaSubset() {
-        // Local parser occasionally leaves a trailing quality token; the TVDB name
-        // is a subset of the on-disk tokens, so they still match.
         XCTAssertTrue(TVDBClient.titlesMatch("Training Day", "Training Day proper"))
     }
 
@@ -31,7 +25,6 @@ final class TVDBTitleMatchTests: XCTestCase {
     }
 
     func testNumericOnlyOverlapDoesNotMatch() {
-        // Bare numbers are dropped, so "Episode 1" vs "Chapter 1" share no real token.
         XCTAssertFalse(TVDBClient.titlesMatch("Episode 1", "Chapter 1"))
     }
 
@@ -43,13 +36,10 @@ final class TVDBTitleMatchTests: XCTestCase {
     // MARK: - normalizedTitleKey (exact-title preference over relevance)
 
     func testNormalizedTitleKeyFoldsPunctuationAndCase() {
-        // A spinoff's on-disk title and TheTVDB's canonical name must key equal so
-        // "The Witcher: Blood Origin" is preferred over the parent "The Witcher".
         XCTAssertEqual(
             TVDBClient.normalizedTitleKey("The Witcher Blood Origin"),
             TVDBClient.normalizedTitleKey("The Witcher: Blood Origin")
         )
-        // The parent keys DIFFERENTLY, so it is not treated as an exact match.
         XCTAssertNotEqual(
             TVDBClient.normalizedTitleKey("The Witcher Blood Origin"),
             TVDBClient.normalizedTitleKey("The Witcher")
@@ -59,13 +49,27 @@ final class TVDBTitleMatchTests: XCTestCase {
 
     // MARK: - Non-canonical variant rejection
 
+    func testVariantOnlySearchRequiresAnExplicitRequest() async {
+        let fixture = TMDbTVDBDiscoveryFixture { request, _ in
+            if request.url?.lastPathComponent == "search" {
+                return .init(json: #"{"data":[{"tvdb_id":"42","name":"Sword Art Online: Abridged"}]}"#)
+            }
+            return TMDbTVDBDiscoveryFixture.tvdbReply(request)
+        }
+        let client = TVDBClient(
+            config: .init(apiKey: "fixture", apiBaseURL: URL(string: "https://tvdb.example/v4")!),
+            http: fixture.http
+        )
+        let original = await client.resolve(title: "Sword Art Online", year: nil, isMovie: false)
+        XCTAssertNil(original)
+        let variant = await client.resolve(title: "Sword Art Online Abridged", year: nil, isMovie: false)
+        XCTAssertEqual(variant?.tvdbID, "42")
+    }
+
     func testAddsUnrequestedVariantRejectsAbridged() {
-        // A plain "Sword Art Online" folder must not match the "Abridged" parody.
         XCTAssertTrue(TVDBClient.addsUnrequestedVariant(name: "Sword Art Online: Abridged", query: "Sword Art Online"))
         XCTAssertTrue(TVDBClient.addsUnrequestedVariant(name: "Naruto Recap", query: "Naruto"))
-        // The real show is never rejected.
         XCTAssertFalse(TVDBClient.addsUnrequestedVariant(name: "Sword Art Online", query: "Sword Art Online"))
-        // If the query itself asks for the variant, it's allowed.
         XCTAssertFalse(TVDBClient.addsUnrequestedVariant(name: "Sword Art Online Abridged", query: "Sword Art Online Abridged"))
         XCTAssertFalse(TVDBClient.addsUnrequestedVariant(name: nil, query: "Whatever"))
     }
@@ -83,12 +87,9 @@ final class TVDBTitleMatchTests: XCTestCase {
     // MARK: - Foreign Latin-script title detection (drives English overlay)
 
     func testTitleResembles() {
-        // Same / prefix-related titles resemble the query and are trusted as-is.
         XCTAssertTrue(TVDBClient.titleResembles("The Eternaut", "The Eternaut"))
         XCTAssertTrue(TVDBClient.titleResembles("Avatar The Last Airbender", "Avatar"))
         XCTAssertTrue(TVDBClient.titleResembles("Halo", "halo"))
-        // A foreign primary name does NOT resemble the English folder → triggers the
-        // English-translation fetch.
         XCTAssertFalse(TVDBClient.titleResembles("El eternauta", "The Eternaut"))
         XCTAssertFalse(TVDBClient.titleResembles(nil, "Whatever"))
     }

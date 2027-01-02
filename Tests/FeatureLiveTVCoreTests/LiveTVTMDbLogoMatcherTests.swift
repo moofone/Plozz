@@ -28,12 +28,12 @@ final class LiveTVTMDbLogoMatcherTests: XCTestCase {
         )?.networkID
     }
 
-    /// The 18 Canadian provider channel names from the logo exploration, with the network IDs it found.
-    func testTheEighteenCanadianProviderChannels() {
+    /// Canadian stations in several spellings, with their TMDB network IDs.
+    func testCanadianStationsInSeveralSpellings() {
         let expected: [(String, Int?)] = [
-            ("CA EN: CBC CALGARY HD", 23), ("CA EN: CBC CHARLOTTETOWN (HD)", 23), ("CA EN: CBC EDMONTON HD", 23),
-            ("CA EN: CBC FREDERICTON (HD)", 23), ("CA EN: CBC HALIFAX HD", 23), ("CA EN: CBC MONTREALHD", 23),
-            ("CA EN: CTV ATLENTIC (ATV MONCTON)", 110), ("CA EN: CTV CALARY NEWS", 110), ("CA EN: CTV CALGARY", 110),
+            ("CA EN: CBC CALGARY HD", 23), ("CA: CBC CHARLOTTETOWN (HD)", 23), ("CA EN: CBC EDMONTON HD", 23),
+            ("CA: CBC FREDERICTON (HD)", 23), ("CA EN: CBC HALIFAX HD", 23), ("CA EN: CBC MONTREALHD", 23),
+            ("CA EN: CTV WINNEPEG (CKY WINNIPEG)", 110), ("CA EN: CTV CALARY NEWS", 110), ("CA EN: CTV CALGARY", 110),
             ("CA EN: CTV HALIFAX", 110), ("CA EN: CTV KITCHENER HD", 110), ("CA EN: CTV NEWS CHANNEL", 673),
             ("CA EN: GLOBAL CALAGRY SD", 218), ("CA EN: GLOBAL HALIFAX SD", 218), ("CA EN: GLOBAL MARITIMES HD", 218),
             ("CA EN: GLOBAL MONTREAL", 218), ("CA EN: GLOBAL NEWS BC HD", 8834), ("CA EN: GLOBAL NEWS CALGARY HD", 8834)
@@ -47,26 +47,26 @@ final class LiveTVTMDbLogoMatcherTests: XCTestCase {
     func testNormalisationStripsPrefixDecorationsQualityMarksAndSuperscripts() {
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA EN: CBC CALGARY HD"), "CBC CALGARY")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("US| ABC FHD"), "ABC")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("##### ABC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ #####"), "ABC")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA EN: CBC CHARLOTTETOWN (HD)"), "CBC CHARLOTTETOWN")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("##### ABC ᶠᴴᴰ ⁶⁰ᶠᵖˢ #####"), "ABC")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA: CBC CHARLOTTETOWN (HD)"), "CBC CHARLOTTETOWN")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.normalized("Fox & Friends+"), "foxandfriendsplus")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.normalized("Télé-Québec"), "telequebec")
     }
 
     func testBrandKeyDropsProviderPrefixesCallSignsAffiliateNumbersAndPlaces() {
         let cases: [(String, String)] = [
-            ("US: NBC 10 (WJAR) RHODE ISLAND (A) ᴿᴬᵂ", "NBC"),
-            ("US: FOX 9 (KMSP) MINNEAPOLIS HD", "FOX"),
-            ("US: CW 53 HD [COLUMBUS]", "CW"),
-            ("US: ABC 11 LOUISVILLE KY (WHAS) HD", "ABC"),
-            ("RK: PBS FOOD ᴿᴬᵂ", "PBS FOOD"),
-            ("AT&T: STINGRAY GREATEST HITS ᴿᴬᵂ", "STINGRAY GREATEST HITS"),
-            ("CA EN: CBC ST JOHN'S (HD)", "CBC"),
+            ("US: NBC 10 (WJAR) RHODE ISLAND (S) ᴿᴬᵂ", "NBC"),
+            ("US: FOX 9 (KMSP) MINNEAPOLIS FHD", "FOX"),
+            ("US: CW 53 FHD [COLUMBUS]", "CW"),
+            ("US: ABC 11 LOUISVILLE KY (WHAS) FHD", "ABC"),
+            ("RK: PBS NATURE ᴿᴬᵂ", "PBS NATURE"),
+            ("AT&T: STINGRAY GREATEST HITS ᶠᴴᴰ", "STINGRAY GREATEST HITS"),
+            ("CA: CBC ST JOHN'S (HD)", "CBC"),
             ("CA EN: CBC MONTREALHD", "CBC"),
-            ("CA EN: CTV2 LONDON HD(R)", "CTV2"),
+            ("CA: CTV2 LONDON HD(R)", "CTV2"),
             ("CA EN: GLOBAL NEWS NATIONAL HD", "GLOBAL NEWS"),
-            ("CA EN: CTV Sudbury HD", "CTV"),
-            ("US: TELEMUNDO 42 (KGLA-DT) NEW ORLEANS ᴴᴰ", "TELEMUNDO")
+            ("CA EN: CTV Sudbury FHD", "CTV"),
+            ("US: TELEMUNDO 42 (KGLA-DT) NEW ORLEANS ᶠᴴᴰ", "TELEMUNDO")
         ]
         for (name, expected) in cases {
             XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey(name), expected, name)
@@ -81,7 +81,7 @@ final class LiveTVTMDbLogoMatcherTests: XCTestCase {
     }
 
     func testAlternateKeyStripsCityFeedWordsAndProviderTypos() {
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: CTV ATLENTIC (ATV MONCTON)"), "CTV")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: CTV WINNEPEG (CKY WINNIPEG)"), "CTV")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: GLOBAL CALAGRY SD"), "GLOBAL")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: GLOBAL NEWS BC HD"), "GLOBAL NEWS")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("Toronto"), "Toronto")
@@ -101,7 +101,7 @@ final class LiveTVTMDbLogoMatcherTests: XCTestCase {
     }
 
     func testAliasMapsCWToTheCW() {
-        XCTAssertEqual(match("##### CW ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ #####", groups: ["US|Entertainment"]), 71)
+        XCTAssertEqual(match("##### CW ᶠᴴᴰ ⁶⁰ᶠᵖˢ #####", groups: ["US|Entertainment"]), 71)
     }
 
     func testCountryComesFromGroupThenNamePrefixThenChannelCountry() {
@@ -158,7 +158,7 @@ final class LiveTVTMDbLogoMatcherTests: XCTestCase {
     }
 
     /// Regional feeds of a network resolve to the network, a national news channel to its own network, and a brand with no
-    /// regional variants to itself. Names are the provider's own (misspellings kept).
+    /// regional variants to itself. Some names are misspelled on purpose.
     func testRegionalFeedsResolveToTheirNetworkNotAnotherOne() {
         let adultSwim = TMDbNetworkEntry(id: 80, name: "Adult Swim")
         let regionalMatcher = LiveTVTMDbLogoMatcher(networks: Self.networks + [adultSwim])

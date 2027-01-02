@@ -2,7 +2,6 @@
 import CoreModels
 import SwiftUI
 
-/// A rail action, not a media item: no playback, watch-state, or context menu.
 public struct MediaRowBrowseCard: View {
     private let width: CGFloat
     private let style: PosterCardView.Style
@@ -57,7 +56,7 @@ public struct MediaRowBrowseCard: View {
             .frame(width: width)
             .accessibilityLabel(Text("See all"))
             .accessibilityIdentifier("home-row-see-all")
-            .onChange(of: focused) { _, value in if value { onFocus() } }
+            .onPlozzCardFocusChange($focused) { if $0 { onFocus() } }
     }
 
     @ViewBuilder

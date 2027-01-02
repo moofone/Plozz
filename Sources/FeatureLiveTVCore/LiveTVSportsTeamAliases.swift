@@ -1,9 +1,6 @@
 import Foundation
 
-/// City or short club names that providers write, per league, and the normaliser the crest matcher compares names with.
 enum LiveTVSportsTeamAliases {
-    /// City or short names providers write, mapped to the full club name. Cities with two clubs
-    /// in a league (New York, Los Angeles, Chicago in MLB) are left out so they stay unmatched.
     static func table(for league: LiveTVSportsLeague) -> [String: String] {
         let source: [String: String]
         switch league {

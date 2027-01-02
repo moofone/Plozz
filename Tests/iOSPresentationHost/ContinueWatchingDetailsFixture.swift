@@ -14,35 +14,27 @@ struct ContinueWatchingDetailsFixture: View {
     @State private var trailer = HeroTrailerController()
     @State private var sidebar = PlozziOSSidebarGeometryModel()
     @State private var homeViewModelBox = LazyViewState<HomeViewModel>()
-    // Harness upgrade (evidence work, not product change): the real iOS shell owns a
-    // ContentRefreshCoordinator (PlozziOSRootView.swift:30) and injects it with its
-    // lifecycle reader (PlozziOSRootView.swift:347-348). Without this the fixture's
-    // refresh surfaces were inert, so the simulator never exercised the phone's reload lane.
     @State private var contentRefreshCoordinator = ContentRefreshCoordinator(profile: .iOS)
 
     init() {
         SyncSetupFeatureFlag().isEnabled = false
         let accounts = AccountStore(secureStore: InMemorySecureStore())
-        // Harness upgrade (evidence work, not product change): the phone wires PERSISTENT
-        // home stores (RootView.swift:751-752); the fixture used in-memory ones plus a random
-        // UserDefaults suite per launch, so warm restarts never reproduced the phone's
-        // persisted-store first paint. Fixed suite + persistent stores mirror the real wiring.
         let testsHorizontalBack = ProcessInfo.processInfo.arguments.contains("--back-interaction")
         let testsTags = ProcessInfo.processInfo.arguments.contains("--tag-browse")
         let testsSeasons = ProcessInfo.processInfo.arguments.contains("--season-count")
         let revisitID = ProcessInfo.processInfo.environment["PLOZZ_TEST_REVISIT_ID"]
         let resumeRun = ProcessInfo.processInfo.environment["PLOZZ_TEST_RESUMED_EPISODE"]
+        let isolatedHome = ProcessInfo.processInfo.arguments.contains("--isolated-home")
         let suite = revisitID.map { "DetailArtworkRevisit.\($0)" }
             ?? resumeRun
+            ?? (isolatedHome ? "IsolatedContinueWatching" : nil)
             ?? (testsSeasons ? "SeasonPicker" : testsTags ? "TagBrowseDetails" : testsHorizontalBack ? "HorizontalHomeBack" : "ContinueWatchingDetails")
         let defaults = UserDefaults(suiteName: suite)!
-        if testsHorizontalBack || testsTags || testsSeasons {
-            // A previous launch's additional persona would require the launch
-            // picker. This route starts at an already selected Home tab.
+        if testsHorizontalBack || testsTags || testsSeasons || isolatedHome {
             defaults.removePersistentDomain(forName: suite)
         }
         let homeLayoutStore = HomeLayoutStore(defaults: defaults, namespace: "fixture")
-        let homeContentStore: any HomeContentStoring = resumeRun == nil && !testsTags && !testsSeasons
+        let homeContentStore: any HomeContentStoring = resumeRun == nil && !testsTags && !testsSeasons && !isolatedHome
             ? HomeContentStore(namespace: "fixture") : InMemoryHomeContentStore()
         let model = PlozziOSAppModel(accountStore: accounts, profileStore: ProfileStore(defaults: defaults))
         let profile = revisitID != nil ? model.profiles.activeProfile : model.profiles.add(name: "Details", isAwaitingSetup: false)
@@ -67,7 +59,7 @@ struct ContinueWatchingDetailsFixture: View {
             model.settings.navigation.showsDiscoverInSearch = false
         }
         let serverFilms = ProcessInfo.processInfo.arguments.contains("--browse-server-films")
-        model.settings.hero.settings.isEnabled = serverFilms
+        model.settings.hero.settings.isEnabled = serverFilms && !ProcessInfo.processInfo.arguments.contains("--home-without-hero")
         if serverFilms {
             model.settings.hero.settings.sources = testsHorizontalBack
                 ? [.continueWatching] : [.continueWatching, .recentlyAdded]
@@ -87,13 +79,15 @@ struct ContinueWatchingDetailsFixture: View {
                 ContinueWatchingDetailsProvider.prepareArtwork(url: ContinueWatchingDetailsProvider.revisitURL("logo"), isLogo: true)
             }
         }
-        model.settings.homeVisibility.useRowDefaults(.combined)
-        if ProcessInfo.processInfo.arguments.contains("--browse-library-movies") {
+        if serverFilms {
+            if model.settings.homeVisibility.rowPreset != .matchServer {
+                model.settings.homeVisibility.useRowDefaults(.matchServer)
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("--browse-library-movies") {
             model.settings.homeVisibility.useRowDefaults(.provider)
             model.settings.homeVisibility.setGlobalRowEnabled(true, for: .continueWatching)
-        }
-        if serverFilms {
-            model.settings.homeVisibility.useRowDefaults(.matchServer)
+        } else {
+            model.settings.homeVisibility.useRowDefaults(.combined)
         }
         model.settings.homeVisibility.setContinueWatchingLayout(
             ProcessInfo.processInfo.arguments.contains("--portrait") ? .portrait : .landscape
@@ -131,11 +125,13 @@ struct ContinueWatchingDetailsFixture: View {
                     showingProfileSwitcher: .constant(false), deferredPairingURL: .constant(nil),
                     systemColorScheme: .dark
                 )
+                .environment(\.plozziOSUpcomingFeedLoader, { _ in .init() })
             } else {
                 homePage
             }
         }
         .environment(appModel)
+        .mediaItemActionHandler(appModel.mediaItemActionHandler)
         .environment(home)
         .environment(trailer)
         .environment(sidebar)
@@ -159,13 +155,6 @@ struct ContinueWatchingDetailsFixture: View {
     }
 }
 
-/// Evidence-only harness driver (not product code): `simctl launch` always starts a
-/// fresh process, so the phone's background→foreground reopen (UIKit's
-/// willResignActive/didBecomeActive notifications, which the real
-/// `ContentRefreshLifecycleReader` forwards to the coordinator) can never fire on the
-/// simulator. This drives the identical coordinator calls on real clock timing: resign
-/// shortly after surfaces register, then return after 16 s (> the home rule's 15 s
-/// `foregroundAfter`) so the `reloadHome` lane runs exactly as it does on the phone.
 private struct HarnessForegroundSessionDriver: View {
     let coordinator: ContentRefreshCoordinator
 
@@ -173,15 +162,10 @@ private struct HarnessForegroundSessionDriver: View {
         Color.clear
             .frame(width: 0, height: 0)
             .task {
-                // Opt-out flag: without the driver the natural surface-return
-                // lane runs, which is what the phone's flicker signature came from.
                 if ProcessInfo.processInfo.arguments.contains("--harness-no-session-driver") {
                     while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
                     return
                 }
-                // Timing overrides let a lane put the resign/return AFTER content has
-                // settled (the slow fixture needs ~25 s), which is the only way to see
-                // a return-time repaint rather than a return during the first load.
                 let resignAfter = Self.seconds("--harness-resign-seconds", fallback: 2)
                 let returnAfter = Self.seconds("--harness-return-seconds", fallback: 16)
                 try? await Task.sleep(for: .seconds(resignAfter))
@@ -199,12 +183,6 @@ private struct HarnessForegroundSessionDriver: View {
     }
 }
 
-/// Evidence-only harness driver (not product code): the phone's foreground sync path
-/// (`PlozziOSAppModel+CloudSync` → `refreshActiveProfileConfiguration`) REPLACES
-/// `appModel.settings` and reloads accounts + identity index while Home is on screen.
-/// No harness stage reproduced that, so the simulator could never show the "another
-/// render of Home appears, then reflows a few times" signature. Gated behind
-/// `--harness-config-churn` so the existing lanes are unchanged.
 private struct HarnessConfigurationChurnDriver: View {
     let appModel: PlozziOSAppModel
 
@@ -215,8 +193,6 @@ private struct HarnessConfigurationChurnDriver: View {
                 guard ProcessInfo.processInfo.arguments.contains("--harness-config-churn") else {
                     return
                 }
-                // Land after the first paint (and after the fixture seeded settings) so
-                // the churn happens against a settled page, as on the phone.
                 try? await Task.sleep(for: .seconds(6))
                 appModel.refreshActiveProfileConfiguration()
                 try? await Task.sleep(for: .seconds(3))
@@ -370,9 +346,6 @@ private struct ContinueWatchingDetailsProvider: MediaTagProviding, SeriesResumeP
             if id == "episode" {
                 var resume = 300.0
                 if ProcessInfo.processInfo.arguments.contains("--harness-slow-pages") {
-                    // Test-only drift: real servers tick the resume position
-                    // between reload folds, so re-fetched copies differ by a
-                    // volatile field. Reproduce that on the slow lane.
                     resume += Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 600)
                 }
                 item.resumePosition = resume
@@ -438,7 +411,6 @@ private struct ContinueWatchingDetailsProvider: MediaTagProviding, SeriesResumeP
             guard let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "--season-count"),
                   let count = ProcessInfo.processInfo.arguments.dropFirst(flag + 1).first.flatMap(Int.init), count > 1
             else { return [try await item(id: "season")] }
-            // Specials take the last place, as a server that sorts them after the run sends them.
             var seasons = [try await item(id: "season")]
             for number in 2..<count { seasons.append(try await item(id: "season-\(number)")) }
             return seasons + [try await item(id: "season-0")]

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// The prefix table of a real provider list, by channel name. Skipped unless `PLOZZ_LINEUP_NAMES` names a tab-separated file of
+/// The prefix table of a saved list, by channel name. Skipped unless `PLOZZ_LINEUP_NAMES` names a tab-separated file of
 /// `id<TAB>name` (export it as `TEST_RUNNER_PLOZZ_LINEUP_NAMES`); the table is written to `PLOZZ_LINEUP_REPORT`.
 /// Also proves every country and region chip keeps exactly its counted rows when it alone is selected.
 @MainActor
@@ -12,16 +12,16 @@ final class LiveTVLineupRealListTests: XCTestCase {
     }
 
     func testEveryChipOfARealListKeepsItsCountedRowsAndThePrefixTableIsReported() throws {
-        guard let path = environment("PLOZZ_LINEUP_NAMES") else { throw XCTSkip("Set PLOZZ_LINEUP_NAMES to run on a real list.") }
+        guard let path = environment("PLOZZ_LINEUP_NAMES") else { throw XCTSkip("Set PLOZZ_LINEUP_NAMES to run on a saved list.") }
         let text = try String(contentsOfFile: path, encoding: .utf8)
-        let rows = text.split(separator: "\n").compactMap { line -> LiveTVPrototypeChannel? in
+        let rows = text.split(separator: "\n").compactMap { line -> LiveTVChannel? in
             let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { return nil }
-            return LiveTVPrototypeChannel(
+            return LiveTVChannel(
                 id: String(parts[0]), number: 0, name: String(parts[1]), category: "Live", symbol: "tv", accent: 0, source: .iptv, tagline: "")
         }
-        let result = LiveTVLineupFilter.apply(.standard, to: rows)
-        let state = LiveTVLineupState(store: nil)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
+        let state = LiveTVLineupState.canadaUSAndUK()
         state.record(inventory: result.inventory, leftOut: [])
         var report = ["rows\t\(rows.count)\tkept\t\(result.kept.count)", "GB\t\(result.inventory.codeCounts["GB"] ?? 0)"]
         for (key, count) in result.summary.prefixCounts.sorted(by: { ($1.value, $0.key.prefix) < ($0.value, $1.key.prefix) }) {

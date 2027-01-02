@@ -15,7 +15,7 @@ import CryptoKit
 private enum MultiviewFixtureCatalog {
     static let delaysPreparation = ProcessInfo.processInfo.arguments.contains("--pending-multiview-fixture")
     static let channels = (1...4).map {
-        LiveTVPrototypeChannel(
+        LiveTVChannel(
             id: "sports-\($0)", number: $0, name: "Sports \($0)",
             category: ProcessInfo.processInfo.arguments.contains("--multiview-categories") && $0 > 2 ? "News" : "Sports",
             symbol: "tv", accent: $0, source: delaysPreparation && $0 == 2 ? .jellyfin : .iptv, tagline: "",
@@ -100,8 +100,8 @@ private final class MultiviewFixtureState {
     var engines: [MultiviewFixtureEngine] = []
 
     let channels = MultiviewFixtureCatalog.channels
-    let guide = LiveTVPrototypeModel(now: Date(), channels: MultiviewFixtureCatalog.channels)
-    let guideImports = LiveTVPrototypeImportModel(configuration: .init())
+    let guide = LiveTVModel(now: Date(), channels: MultiviewFixtureCatalog.channels)
+    let guideImports = LiveTVImportModel(configuration: .init())
 
     func makeEngine() -> MultiviewFixtureEngine {
         let engine = MultiviewFixtureEngine(number: engines.count + 1)
@@ -164,7 +164,7 @@ struct MultiviewFixture: View {
     var body: some View {
         GeometryReader { geometry in
             let coordinator = state.coordinator
-            let bounds = PrototypePreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets).bounds
+            let bounds = LiveTVPreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets).bounds
             ZStack(alignment: .topLeading) {
                 Color.black.ignoresSafeArea()
                 ForEach(coordinator.panes) { pane in
@@ -223,7 +223,7 @@ struct MultiviewFixture: View {
                                 ))
                             }
                         )
-                        .modifier(PrototypeVideoPlacement(frame: containerFrame, focus: focus))
+                        .modifier(LiveTVVideoPlacement(frame: containerFrame, focus: focus))
                         .animation(nil, value: focusPresented)
                         .animation(coordinator.isEditingLayout ? nil : (reduceMotion ? nil : MultiviewMotion.animation),
                                    value: coordinator.isEditingLayout)
@@ -299,7 +299,6 @@ struct MultiviewFixture: View {
             )
         }
         .onPlayPauseCommand {
-            // Release only the fake provider's network gate; native pane focus remains untouched.
             if MultiviewFixtureCatalog.delaysPreparation {
                 Task { await state.pendingProvider.release() }
             }
@@ -309,12 +308,12 @@ struct MultiviewFixture: View {
 }
 
 private struct MultiviewGuideFixture: View {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let selection: LiveTVMultiviewSelection
     let selectedIDs: Set<String>
     let cancel: () -> Void
-    let select: (LiveTVPrototypeChannel) -> Void
+    let select: (LiveTVChannel) -> Void
     @State private var guideSelection = LiveTVGuideHeroSelection()
     @State private var controlsActive = false
     @State private var guideHasFocus = false
@@ -326,7 +325,7 @@ private struct MultiviewGuideFixture: View {
     var body: some View {
         VStack(spacing: 24) {
             LiveTVMultiviewGuideSelectionHeader(selection: selection, cancel: cancel)
-            PrototypeBrowser(
+            LiveTVBrowser(
                 model: model, imports: imports, selection: guideSelection, railActive: $controlsActive, hasFocus: $guideHasFocus,
                 topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
                 timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
@@ -370,10 +369,10 @@ private enum LiveTVRootFixtureStorage {
     /// only row 1.
     static let headingNavigation = ProcessInfo.processInfo.arguments.contains("--live-root-heading-nav")
     /// `--live-root-early-end` (with `--live-root-heading-nav`): each half hour is a 25-minute programme and a 5-minute "Update",
-    /// so a programme ends before the guide rolls past it, as "The Context" (5:30–5:55) did in the owner's guide.
+    /// so a programme ends before the guide rolls past it.
     static let earlyEnd = ProcessInfo.processInfo.arguments.contains("--live-root-early-end")
     static let headingChannels = (1...24).map {
-        LiveTVPrototypeChannel(
+        LiveTVChannel(
             id: "row-\($0)", number: $0, name: "Row \($0)", category: $0 == 1 ? "News" : "Sports", symbol: "tv", accent: $0 % 5,
             source: .iptv, tagline: "", streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
     }
@@ -393,7 +392,7 @@ struct LiveTVRootFixture: View {
     @State private var state = MultiviewFixtureState()
     @State private var profiles = ProfilesModel(store: SourceSmokeProfiles())
     @State private var sources: SourceSmokeStore
-    @State private var imports: LiveTVPrototypeImportModel
+    @State private var imports: LiveTVImportModel
     @State private var hidesNavigation = false
     @State private var nativeSelection = NavigationRailDestination.liveTV
     @State private var nativeHandoff = NavigationDestinationFocusHandoff()
@@ -414,7 +413,7 @@ struct LiveTVRootFixture: View {
             )
         ])
         _sources = State(initialValue: SourceSmokeStore(configuration: configuration))
-        _imports = State(initialValue: LiveTVPrototypeImportModel(
+        _imports = State(initialValue: LiveTVImportModel(
             configuration: configuration, loader: LiveTVRootFixtureLoader()
         ))
     }
@@ -460,7 +459,7 @@ struct LiveTVRootFixture: View {
     }
 
     private var liveTVContent: some View {
-        LiveTVPrototypeView(
+        LiveTVView(
             isActive: isActive,
             usesNativeFullscreen: usesNativeFullscreen,
             preferencesStore: LiveTVRootFixtureStorage.preferences,
@@ -691,7 +690,7 @@ private struct MultiviewFocusDiagnostics: UIViewRepresentable {
             if guide?.window !== window {
                 func find(_ view: UIView) -> UICollectionView? {
                     if let collection = view as? UICollectionView,
-                       collection.collectionViewLayout is PrototypeGuideCollectionLayout { return collection }
+                       collection.collectionViewLayout is LiveTVGuideCollectionLayout { return collection }
                     return view.subviews.lazy.compactMap(find).first
                 }
                 guide = find(window)
@@ -809,7 +808,7 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
         let loops = ProcessInfo.processInfo.arguments.contains("--live-root-loop-run")
         let channels = GuideNavigationRecorder.enabled ? (1...32).map {
             let name = loops ? "24/7: Fixture row \($0)" : "Profile row \($0)"
-            return LiveTVPrototypeChannel(id: "row-\($0)", number: $0, name: name, category: "News",
+            return LiveTVChannel(id: "row-\($0)", number: $0, name: name, category: "News",
                                    symbol: "tv", accent: 0, source: .iptv, tagline: "",
                                    streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
         } : LiveTVRootFixtureStorage.headingNavigation ? LiveTVRootFixtureStorage.headingChannels
@@ -818,14 +817,14 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
     }
 
     func loadGuide(
-        from url: URL, channels: [LiveTVPrototypeChannel], now: Date
+        from url: URL, channels: [LiveTVChannel], now: Date
     ) async throws -> LiveTVGuideImport {
         if GuideNavigationRecorder.enabled {
             let origin = LiveTVGuideClock.windowStart(for: now)
             let slots = -2...26
             let programs = channels.flatMap { channel in
                 slots.map { slot in
-                    LiveTVPrototypeProgram(id: "\(channel.id):\(slot)", channelID: channel.id,
+                    LiveTVProgram(id: "\(channel.id):\(slot)", channelID: channel.id,
                         title: "\(channel.name) slot \(slot)", subtitle: "",
                         start: origin.addingTimeInterval(Double(slot) * 1800),
                         end: origin.addingTimeInterval(Double(slot + 1) * 1800))
@@ -844,11 +843,11 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
                     // The source scopes channel and programme ids (hashed), so the title carries a token from the channel's
                     // name ("Row 1" → "row-1") and the start, which the remote test reads off the focused cell's label.
                     let id = "\(channel.name.lowercased().replacingOccurrences(of: " ", with: "-"))@\(Int(start.timeIntervalSince1970))"
-                    let main = LiveTVPrototypeProgram(
+                    let main = LiveTVProgram(
                         id: id, channelID: channel.id, title: "\(channel.name) \(id)", subtitle: "",
                         start: start, end: start.addingTimeInterval(length))
                     guard length < LiveTVGuideClock.slot else { return [main] }
-                    return [main, LiveTVPrototypeProgram(
+                    return [main, LiveTVProgram(
                         id: id + "-update", channelID: channel.id, title: "\(channel.name) Update", subtitle: "",
                         start: main.end, end: start.addingTimeInterval(LiveTVGuideClock.slot))]
                 }
@@ -870,11 +869,11 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
                 ("overnight", "Overnight Replay", 5_400, 9_000)
             ]
             let programs = channels.flatMap { channel in
-                [LiveTVPrototypeProgram(
+                [LiveTVProgram(
                     id: "final-\(channel.id)", channelID: channel.id, title: "Championship final",
                     subtitle: "Live coverage", start: start, end: boundary)]
                 + later.map { id, title, from, to in
-                    LiveTVPrototypeProgram(
+                    LiveTVProgram(
                         id: "\(id)-\(channel.id)", channelID: channel.id, title: title, subtitle: "",
                         start: boundary.addingTimeInterval(from), end: boundary.addingTimeInterval(to))
                 }
@@ -887,7 +886,7 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
         let end = now.addingTimeInterval(3_600)
         return LiveTVGuideImport(
             programs: channels.map {
-                LiveTVPrototypeProgram(
+                LiveTVProgram(
                     id: "final-\($0.id)", channelID: $0.id,
                     title: LiveTVRootFixtureStorage.testsInstantGuideEscape
                         ? "\($0.name) Championship final" : "Championship final",
@@ -967,8 +966,6 @@ private final class MultiviewMotionOutput: UIView {
         accessibilityProbe.removeFromSuperview()
         labelProbe.removeFromSuperview()
         if let window {
-            // Read the real renderer through a separate test-only accessibility probe;
-            // a native video button intentionally hides its implementation descendants.
             accessibilityProbe.output = self
             accessibilityProbe.frame = window.bounds
             accessibilityProbe.isAccessibilityElement = true
@@ -993,7 +990,6 @@ private final class MultiviewMotionOutput: UIView {
         while let current = ancestorLayer, current.model() !== window.layer {
             ancestorLayer = current.superlayer
         }
-        // A detached presentation tree has no window coordinates during native reparenting.
         guard ancestorLayer != nil else { return }
         let frame = presented.convert(presented.bounds, to: window.layer.presentation() ?? window.layer)
         var opacity: CGFloat = 1
@@ -1166,7 +1162,7 @@ private struct GuideNavigationRecorder: UIViewRepresentable {
                 let row = "row-\(n)"
                 let scoped = "iptv-source-" + digest("fixture\u{1F}" + row)
                 ids[scoped] = row
-                ids[LiveTVPrototypeProgram.loopID(channelID: scoped)] = "\(row):loop"
+                ids[LiveTVProgram.loopID(channelID: scoped)] = "\(row):loop"
                 for slot in -2...26 {
                     ids["iptv-program-" + digest("fixture\u{1F}\(scoped):\(slot)")] = "\(row):\(slot)"
                 }
@@ -1281,7 +1277,7 @@ private struct GuideNavigationRecorder: UIViewRepresentable {
             if collection?.window !== window {
                 func find(_ view: UIView) -> UICollectionView? {
                     if let list = view as? UICollectionView,
-                       list.collectionViewLayout is PrototypeGuideCollectionLayout { return list }
+                       list.collectionViewLayout is LiveTVGuideCollectionLayout { return list }
                     return view.subviews.lazy.compactMap(find).first
                 }
                 collection = find(window)
@@ -1437,7 +1433,7 @@ private struct GlassPagesProbe: UIViewRepresentable {
             if guide?.window !== window {
                 func find(_ view: UIView) -> UICollectionView? {
                     if let list = view as? UICollectionView,
-                       list.collectionViewLayout is PrototypeGuideCollectionLayout { return list }
+                       list.collectionViewLayout is LiveTVGuideCollectionLayout { return list }
                     return view.subviews.lazy.compactMap(find).first
                 }
                 guide = find(window)

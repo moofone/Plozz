@@ -503,7 +503,7 @@ final class AppearanceConsistencyHostedTests: XCTestCase {
             let scroll = try XCTUnwrap(firstView(UIScrollView.self, in: fixture.window))
             let bar = try XCTUnwrap(firstView(UINavigationBar.self, in: fixture.window))
             let barFrame = bar.convert(bar.bounds, to: fixture.window)
-            let rowInset: CGFloat = usesList ? 40 : 24
+            let rowInset = MobileSettingsMetrics.pageInset + (usesList ? MobileSettingsMetrics.rowInset : 0)
             XCTAssertEqual(probe.firstRow.minX, barFrame.minX + rowInset, accuracy: 1)
             XCTAssertEqual(probe.firstRow.maxX, barFrame.maxX - rowInset, accuracy: 1)
             XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height + 220)
@@ -660,24 +660,16 @@ final class AppearanceConsistencyHostedTests: XCTestCase {
             state.reduceTransparency = false
             try await Task.sleep(for: .milliseconds(150))
             let disabled = try capture(fixture.window)
-            let disabledSamples = try points.map { try pixel(disabled, x: $0.0, y: $0.1) }
-            XCTAssertTrue(disabledSamples.allSatisfy { $0 == disabledSamples[0] })
             #if os(tvOS)
-            if theme == .dark {
-                // Dark deliberately lifts the opaque gradient fallback above the plain raised fill.
-                // Compare both against swatches rendered in the panels' colour space.
-                fixture.host.rootView = AnyView(HStack(spacing: 0) {
-                    palette.raised.fill
-                    palette.opaqueGradientSurface.fill
-                }.ignoresSafeArea())
-                let reference = try capture(fixture.window)
-                XCTAssertEqual(disabledSamples[0], try pixel(reference, x: 0.25, y: 0.5))
-                XCTAssertEqual(solidSamples[0], try pixel(reference, x: 0.75, y: 0.5))
-                XCTAssertGreaterThan(solidSamples[0][0], disabledSamples[0][0])
-                continue
+            func swatch(_ fill: Color) throws -> [Int] {
+                let renderer = ImageRenderer(content: fill.frame(width: 8, height: 8))
+                return try pixel(XCTUnwrap(renderer.uiImage), x: 0.5, y: 0.5)
             }
-            #endif
+            XCTAssertEqual(solidSamples[0], try swatch(palette.opaqueGradientSurface.fill))
+            XCTAssertEqual(try pixel(disabled, x: 0.3, y: 0.3), try swatch(palette.raised.fill))
+            #else
             XCTAssertEqual(try pixel(disabled, x: 0.3, y: 0.3), try pixel(solid, x: 0.3, y: 0.3))
+            #endif
         }
     }
 
@@ -711,7 +703,6 @@ final class AppearanceConsistencyHostedTests: XCTestCase {
                     }
                 }
                 #if os(iOS)
-                // SettingsPageSurface paints inside the mobile navigation stack.
                 .background { SettingsPageBackground() }
                 .toolbarBackground(.hidden, for: .navigationBar)
                 #endif

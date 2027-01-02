@@ -1,6 +1,6 @@
 import XCTest
 
-/// Local-only real-data smoke check (never CI): attaches to the Plozz already installed on the owner's simulator and only
+/// Local-only real-data smoke check (never CI): attaches to the Plozz already installed on a simulator and only
 /// presses the remote. It skips unless `PLOZZ_REAL_DATA_SMOKE=1` is in the runner environment. Never press Select inside the
 /// guide (that watches); auto-preview must be off before it runs.
 final class LiveTVRealDataHeadingDownSmokeTests: XCTestCase {
@@ -60,7 +60,7 @@ final class LiveTVRealDataHeadingDownSmokeTests: XCTestCase {
         XCTAssertEqual(focused(), Self.heading, "focus never moves off the heading by itself")
         shot("2-before-down")
 
-        press(.down, "the owner's Down after the programme ended and the guide rolled")
+        press(.down, "Down after the programme ended and the guide rolled")
         XCTAssertTrue(inGuide(), "Down from the heading entered the guide: \(focused())")
         shot("3-after-down")
     }

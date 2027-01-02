@@ -8,9 +8,18 @@ import XCTest
 
 @MainActor
 final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
-    func testCardStageMountsOnFirstOpenAndRetainsContentWhileParked() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    private func foregroundScene() async throws -> UIWindowScene {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
+    }
+
+    func testCardStageMountsOnFirstOpenAndRetainsContentWhileParked() async throws {
+        let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         let probe = InfoCardMountProbe()
@@ -35,14 +44,7 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
     }
 
     func testFirstInfoRevealKeepsArtworkBelowTheMovingTab() async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
+        let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -69,11 +71,7 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
                 var images: [UIImage] = []
                 for _ in 0..<12 {
                     try await Task.sleep(for: .milliseconds(20))
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = 1
-                    let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
-                        XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false))
-                    }
+                    let image = try presentationFrame(window)
                     if let geometry = try infoGeometry(image) {
                         samples.append(geometry)
                         images.append(image)
@@ -94,7 +92,61 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
         }
     }
 
-    private func playerInput(_ model: PlayerControlsModel) -> PlayerInputViewController {
+    func testLegacyTransportMatchesRestingTabsToTimeline() async throws {
+        try await checkTransport(tier: .legacy, reduceTransparency: false)
+    }
+
+    func testGlassOffTransportMatchesRestingTabsToTimeline() async throws {
+        try await checkTransport(tier: .standard, reduceTransparency: true)
+    }
+
+    private func checkTransport(tier: HardwarePerformanceTier, reduceTransparency: Bool) async throws {
+        let scene = try await foregroundScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.backgroundColor = .black
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        let model = PlayerControlsModel()
+        model.title = "Northern Lights"
+        model.duration = 7_200
+        model.currentSeconds = 1_800
+        model.infoCard.headline = model.title
+        model.infoCard.overview = "A winter journey north of the Arctic Circle."
+        model.infoCard.cast = [.init(id: "cast", name: "Alex")]
+        model.audioOptions = [.init(id: 0, title: Text("English"), isSelected: true)]
+        model.subtitleOptions = [.init(id: 1, title: Text("English"), isSelected: true)]
+        model.engineCapabilities = [.playbackSpeed]
+        let input = playerInput(model, tier: tier, reduceTransparency: reduceTransparency)
+        window.rootViewController = input
+        window.makeKeyAndVisible()
+        model.controlsVisible = true
+        try await Task.sleep(for: .milliseconds(500))
+        let tab = try XCTUnwrap(model.subtitleLayout.frame(for: .tab("info")))
+        let timeline = try XCTUnwrap(model.subtitleLayout.frame(for: .timeline))
+        let image = render(window)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = reduceTransparency ? "TV transport without glass" : "Legacy TV transport"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let cg = try XCTUnwrap(image.cgImage)
+        func sample(_ x: CGFloat, _ y: CGFloat) throws -> Int {
+            let crop = try XCTUnwrap(cg.cropping(to: CGRect(x: x, y: y, width: 4, height: 4)))
+            return try brightness(crop) / (192 * 108 * 3)
+        }
+        let fill = try sample(tab.minX + 12, tab.midY)
+        XCTAssertGreaterThan(fill, 30)
+        let icons = try XCTUnwrap(model.subtitleLayout.frame(for: .trackControls))
+        XCTAssertEqual(fill, try sample(timeline.maxX - 100, timeline.minY + 22), accuracy: 4)
+        XCTAssertEqual(fill, try sample(icons.maxX - 32, icons.minY + 8), accuracy: 4)
+    }
+
+    private func playerInput(
+        _ model: PlayerControlsModel, tier: HardwarePerformanceTier = .standard, reduceTransparency: Bool = false
+    ) -> PlayerInputViewController {
         let input = PlayerInputViewController(engine: DiscHandoffEngine(), model: model, actions: .init())
         input.loadViewIfNeeded()
         input.attachVideoSurface()
@@ -106,13 +158,12 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
             },
             makeSkipButton: { _, _, _, _ in AnyView(EmptyView()) },
             makeUpNextCard: { _, _, _, _ in AnyView(EmptyView()) }
-        ))
+        ), hardwareTier: tier, reduceTransparency: reduceTransparency)
         return input
     }
 
     func testJumpFadesOnlyTheTimelineInAndOut() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
+        let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.backgroundColor = .black
@@ -139,13 +190,11 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
         // Keep only the downsampled regions. Summing three RGB buffers on the
         // main thread between captures can miss the short exit spring entirely.
         typealias Regions = (track: [UInt8], above: [UInt8], below: [UInt8])
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
+        let scale: CGFloat = 0.25
         func capture() throws -> Regions {
-            let image = try XCTUnwrap(render(window, renderer: renderer).cgImage)
+            let image = try XCTUnwrap(presentationFrame(window, scale: scale).cgImage)
             func pixels(_ rect: CGRect) throws -> [UInt8] {
-                try brightnessPixels(XCTUnwrap(image.cropping(to: rect)))
+                try brightnessPixels(XCTUnwrap(image.cropping(to: rect.applying(.init(scaleX: scale, y: scale)))))
             }
             return try (pixels(track), pixels(above), pixels(below))
         }
@@ -214,8 +263,6 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
             }
             return best.count >= minimum ? best : nil
         }
-        // Sample the solid native Info focus pill and the synthetic artwork
-        // rectangle, excluding title glyphs, borders, and the thin seek track.
         guard let tab = longestBand(try band(x: 75, width: 70), threshold: 85, minimum: 25),
               let artwork = longestBand(try band(x: 310, width: 90), threshold: 16, minimum: 140)
         else { return nil }
@@ -241,13 +288,7 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
         model.duration = 7_200
         model.currentSeconds = 1_800
         model.engineCapabilities = [.playbackSpeed]
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
+        let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -282,6 +323,15 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
         await audio.refresh().value
     }
 
+    private func presentationFrame(_ window: UIWindow, scale: CGFloat = 1) throws -> UIImage {
+        let layer = try XCTUnwrap(window.layer.presentation())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image {
+            layer.render(in: $0.cgContext)
+        }
+    }
+
     private func render(_ window: UIWindow) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -295,7 +345,7 @@ final class PlayerControlsRevealRenderingHostedTests: XCTestCase {
     }
 
     private func brightness(of window: UIWindow, name: String) throws -> Int {
-        let image = render(window)
+        let image = try presentationFrame(window)
         let attachment = XCTAttachment(image: image)
         attachment.name = name
         attachment.lifetime = .keepAlways

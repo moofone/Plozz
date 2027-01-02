@@ -31,7 +31,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleSpokenName</key>
-	<string>Plause</string>
+	<string>Plahz</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -47,6 +47,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>FanartAPIKey</key>
+	<string>$(FANART_API_KEY)</string>
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>
@@ -64,21 +66,21 @@
 	<array>
 		<dict>
 			<key>INAlternativeAppName</key>
-			<string>Plause</string>
-			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>plawz</string>
-		</dict>
-		<dict>
-			<key>INAlternativeAppName</key>
-			<string>Plohz</string>
-			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>plohz</string>
-		</dict>
-		<dict>
-			<key>INAlternativeAppName</key>
-			<string>Plahz</string>
+			<string>Ploz</string>
 			<key>INAlternativeAppNamePronunciationHint</key>
 			<string>plahz</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Pluhz</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>pluhz</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Plooz</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>plooz</string>
 		</dict>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
@@ -125,6 +127,8 @@
 	<string>$(PLOZZ_CLOUD_CONTAINER)</string>
 	<key>PlozzDevelopmentFeature</key>
 	<string>$(PLOZZ_DEV_FEATURE)</string>
+	<key>PlozzInsightsPolicyReady</key>
+	<true/>
 	<key>PlozzReleaseChannel</key>
 	<string>$(PLOZZ_RELEASE_CHANNEL)</string>
 	<key>PlozzReleaseID</key>

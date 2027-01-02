@@ -3,10 +3,6 @@ import CoreModels
 import Foundation
 import ImageIO
 
-/// Decides whether a logo image is monochrome (black, white or grey) so a colour logo can be preferred over it.
-///
-/// One bounded download per image (10 s, 8 MB), decoded at a reduced size. Anything that cannot be decoded (an unrendered SVG) is
-/// unknown, never monochrome.
 public enum LiveTVLogoColourMeasurer {
     static let maximumBytes = 8_000_000
     static let sampleSide = 96

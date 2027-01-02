@@ -1,14 +1,10 @@
 import Foundation
 
-/// Actual video bitstream dimensions parsed directly from MPEG-TS (H.264/HEVC/MPEG-2)
-/// or HLS variant/segment data. Never derived from channel titles or guide text.
 struct IPTVStreamDimensions: Equatable, Sendable {
     let width: Int
     let height: Int
 }
 
-/// Pure-Swift MPEG-TS PAT/PMT + H.264/HEVC/MPEG-2 bitstream header parser and HLS playlist helper.
-/// Reads exact coded/cropped video dimensions from stream bytes without allocating a decoder.
 enum IPTVStreamResolutionParser {
     private enum VideoCodec {
         case h264
@@ -16,7 +12,6 @@ enum IPTVStreamResolutionParser {
         case mpeg2
     }
 
-    /// Parses actual video dimensions from a prefix of an MPEG-TS (188 B) or M2TS (192 B) stream.
     static func parseTransportStream(_ data: Data) -> IPTVStreamDimensions? {
         let bytes = [UInt8](data)
         guard let (startOffset, stride, tsOffset) = findSync(in: bytes) else { return nil }
@@ -31,7 +26,6 @@ enum IPTVStreamResolutionParser {
         while pos + stride <= bytes.count {
             let p = pos + tsOffset
             guard bytes[p] == 0x47 else {
-                // Re-sync if a stray byte appeared.
                 pos += 1
                 continue
             }
@@ -82,8 +76,6 @@ enum IPTVStreamResolutionParser {
         return nil
     }
 
-    /// Computes broadcast mux bitrate (kbps) directly from MPEG-TS PCR timestamps on the first PCR-carrying PID.
-    /// Immune to TCP initial-window burstiness because it uses the stream's own 90 kHz clock.
     static func parseTransportStreamBitrateKbps(_ data: Data) -> Int? {
         let bytes = [UInt8](data)
         guard let (startOffset, stride, tsOffset) = findSync(in: bytes) else { return nil }
@@ -135,9 +127,6 @@ enum IPTVStreamResolutionParser {
         return kbps
     }
 
-    /// Parses HLS master/media playlist facts: whether it is a master playlist, whether it has `#EXT-X-ENDLIST`,
-    /// highest declared `RESOLUTION=` height (if any), declared `BANDWIDTH` in kbps, and the highest-bandwidth
-    /// variant or newest segment URL.
     struct HLSPlaylistFacts: Equatable, Sendable {
         let isMaster: Bool
         let hasEndList: Bool
@@ -224,18 +213,13 @@ enum IPTVStreamResolutionParser {
         return IPTVStreamDimensions(width: width, height: height)
     }
 
-    // MARK: - MPEG-TS Framing
-
     private static func findSync(in bytes: [UInt8]) -> (start: Int, stride: Int, tsOffset: Int)? {
-        // Check aligned 188-byte TS first.
         if bytes.count >= 377, bytes[0] == 0x47, bytes[188] == 0x47, bytes[376] == 0x47 {
             return (0, 188, 0)
         }
-        // Check aligned 192-byte M2TS (4-byte arrival timestamp + 188-byte TS packet).
         if bytes.count >= 389, bytes[4] == 0x47, bytes[196] == 0x47, bytes[388] == 0x47 {
             return (0, 192, 4)
         }
-        // Fallback: scan up to first 192 bytes for 3 consecutive sync markers.
         let searchLimit = min(bytes.count, 192)
         for i in 0..<searchLimit where bytes[i] == 0x47 {
             if i + 376 < bytes.count, bytes[i + 188] == 0x47, bytes[i + 376] == 0x47 {
@@ -254,7 +238,7 @@ enum IPTVStreamResolutionParser {
         let tableStart = start + 1 + pointer
         guard tableStart + 8 <= end, bytes[tableStart] == 0x00 else { return nil }
         let sectionLength = (Int(bytes[tableStart + 1] & 0x0F) << 8) | Int(bytes[tableStart + 2])
-        let sectionEnd = min(end, tableStart + 3 + sectionLength - 4) // exclude CRC32
+        let sectionEnd = min(end, tableStart + 3 + sectionLength - 4)
         var offset = tableStart + 8
         while offset + 4 <= sectionEnd {
             let programNumber = (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
@@ -300,8 +284,6 @@ enum IPTVStreamResolutionParser {
         let esStart = start + 9 + headerDataLength
         return esStart <= end ? esStart : nil
     }
-
-    // MARK: - Elementary Stream & SPS Parsers
 
     private static func parseElementaryStream(_ data: Data, codec: VideoCodec) -> IPTVStreamDimensions? {
         let bytes = [UInt8](data)
@@ -378,14 +360,13 @@ enum IPTVStreamResolutionParser {
         return out
     }
 
-    /// Parses an H.264/AVC SPS RBSP (excluding the 1-byte NAL header).
     static func parseH264SPS(_ payload: [UInt8]) -> IPTVStreamDimensions? {
         let rbsp = removeEmulationPreventionBytes(payload)
         var reader = BitReader(rbsp)
         guard let profileIDC = reader.readBits(8),
-              reader.skipBits(8), // constraint_set flags + reserved
-              reader.skipBits(8), // level_idc
-              reader.readUE() != nil // seq_parameter_set_id
+              reader.skipBits(8),
+              reader.skipBits(8),
+              reader.readUE() != nil
         else { return nil }
 
         var chromaFormatIDC: UInt32 = 1
@@ -398,9 +379,9 @@ enum IPTVStreamResolutionParser {
                 guard let sep = reader.readBit() else { return nil }
                 separateColourPlane = sep == 1
             }
-            guard reader.readUE() != nil, // bit_depth_luma_minus8
-                  reader.readUE() != nil, // bit_depth_chroma_minus8
-                  reader.skipBits(1), // qpprime_y_zero_transform_bypass_flag
+            guard reader.readUE() != nil,
+                  reader.readUE() != nil,
+                  reader.skipBits(1),
                   let seqScalingPresent = reader.readBit()
             else { return nil }
             if seqScalingPresent == 1 {
@@ -413,7 +394,7 @@ enum IPTVStreamResolutionParser {
                         var nextScale: Int32 = 8
                         for _ in 0..<sizeOfList {
                             if nextScale != 0 {
-                                guard let delta = reader.readSE() else { return nil }
+                                guard let delta = reader.readSE(), (-128...127).contains(delta) else { return nil }
                                 nextScale = (lastScale + delta + 256) % 256
                             }
                             lastScale = (nextScale == 0) ? lastScale : nextScale
@@ -423,7 +404,7 @@ enum IPTVStreamResolutionParser {
             }
         }
 
-        guard reader.readUE() != nil, // log2_max_frame_num_minus4
+        guard reader.readUE() != nil,
               let picOrderCntType = reader.readUE()
         else { return nil }
         if picOrderCntType == 0 {
@@ -438,16 +419,16 @@ enum IPTVStreamResolutionParser {
             }
         }
 
-        guard reader.readUE() != nil, // max_num_ref_frames
-              reader.skipBits(1), // gaps_in_frame_num_value_allowed_flag
+        guard reader.readUE() != nil,
+              reader.skipBits(1),
               let picWidthInMbsMinus1 = reader.readUE(),
               let picHeightInMapUnitsMinus1 = reader.readUE(),
               let frameMbsOnly = reader.readBit()
         else { return nil }
         if frameMbsOnly == 0 {
-            guard reader.skipBits(1) else { return nil } // mb_adaptive_frame_field_flag
+            guard reader.skipBits(1) else { return nil }
         }
-        guard reader.skipBits(1), // direct_8x8_inference_flag
+        guard reader.skipBits(1),
               let croppingFlag = reader.readBit()
         else { return nil }
 
@@ -465,13 +446,13 @@ enum IPTVStreamResolutionParser {
         case 0:
             cropUnitX = 1
             cropUnitY = 2 - Int(frameMbsOnly)
-        case 1: // 4:2:0
+        case 1:
             cropUnitX = 2
             cropUnitY = 2 * (2 - Int(frameMbsOnly))
-        case 2: // 4:2:2
+        case 2:
             cropUnitX = 2
             cropUnitY = 2 - Int(frameMbsOnly)
-        default: // 4:4:4
+        default:
             cropUnitX = 1
             cropUnitY = 2 - Int(frameMbsOnly)
         }
@@ -484,16 +465,14 @@ enum IPTVStreamResolutionParser {
         return IPTVStreamDimensions(width: width, height: height)
     }
 
-    /// Parses an HEVC/H.265 SPS RBSP (excluding the 2-byte NAL header).
     static func parseHEVCSPS(_ payload: [UInt8]) -> IPTVStreamDimensions? {
         let rbsp = removeEmulationPreventionBytes(payload)
         var reader = BitReader(rbsp)
-        guard reader.skipBits(4), // sps_video_parameter_set_id
+        guard reader.skipBits(4),
               let maxSubLayersMinus1 = reader.readBits(3),
-              reader.skipBits(1) // sps_temporal_id_nesting_flag
+              reader.skipBits(1)
         else { return nil }
 
-        // profile_tier_level(1, maxSubLayersMinus1)
         guard reader.skipBits(2 + 1 + 5 + 32 + 48 + 8) else { return nil }
         var subLayerProfilePresent: [Bool] = []
         var subLayerLevelPresent: [Bool] = []
@@ -516,11 +495,11 @@ enum IPTVStreamResolutionParser {
             }
         }
 
-        guard reader.readUE() != nil, // sps_seq_parameter_set_id
+        guard reader.readUE() != nil,
               let chromaFormatIDC = reader.readUE()
         else { return nil }
         if chromaFormatIDC == 3 {
-            guard reader.skipBits(1) else { return nil } // separate_colour_plane_flag
+            guard reader.skipBits(1) else { return nil }
         }
         guard let picWidth = reader.readUE(),
               let picHeight = reader.readUE(),
@@ -572,7 +551,6 @@ enum IPTVStreamResolutionParser {
             return true
         }
 
-        /// Unsigned Exp-Golomb code (`ue(v)`).
         mutating func readUE() -> UInt32? {
             var leadingZeros = 0
             while true {
@@ -586,7 +564,6 @@ enum IPTVStreamResolutionParser {
             return ((1 as UInt32) << leadingZeros) - 1 + suffix
         }
 
-        /// Signed Exp-Golomb code (`se(v)`).
         mutating func readSE() -> Int32? {
             guard let code = readUE() else { return nil }
             let magnitude = Int32((code + 1) >> 1)

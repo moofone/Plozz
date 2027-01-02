@@ -104,12 +104,20 @@ for arg in "$@"; do
   esac
 done
 
+# Local Debug deploys enable TrueHD/DTS:X height object-audio rendering by default
+# unless the caller explicitly opts out (PLOZZ_LOCAL_OBJECT_AUDIO=0). Release and
+# Fastlane distribution builds never enable this flag.
+export PLOZZ_LOCAL_OBJECT_AUDIO="${PLOZZ_LOCAL_OBJECT_AUDIO:-1}"
+
 if [[ "$SIM_BUILD" == "1" ]]; then OPTIMIZATION_LEVEL="-Onone"; fi
 BUILD_SETTING_OVERRIDES=("SWIFT_OPTIMIZATION_LEVEL=$OPTIMIZATION_LEVEL")
 # Sign with another team, e.g. an Xcode personal team (pair with --branded: a free
 # team cannot provision the canonical app's iCloud/App Group entitlements).
 if [[ -n "${PLOZZ_DEVELOPMENT_TEAM:-}" ]]; then
   BUILD_SETTING_OVERRIDES+=("DEVELOPMENT_TEAM=$PLOZZ_DEVELOPMENT_TEAM" "CODE_SIGN_STYLE=Automatic" "-allowProvisioningUpdates")
+fi
+if [[ -n "${PLOZZ_CLOUD_CONTAINER:-}" ]]; then
+  BUILD_SETTING_OVERRIDES+=("PLOZZ_CLOUD_CONTAINER=$PLOZZ_CLOUD_CONTAINER")
 fi
 
 # --- BUILD PRE-FLIGHT (mandatory, see AGENTS.local.md) -----------------------
@@ -175,8 +183,13 @@ if [[ "$BRANDED" == "1" ]]; then
   # A fresh per-branch App ID can't auto-provision the canonical app's User
   # Management + App Group capabilities, so sign the branded build against the
   # stripped entitlements (both degrade gracefully — see the branded plists).
-  # PLOZZ_BRANDED_TV_ENTITLEMENTS swaps in another set, e.g. Plozz.personal.entitlements for iCloud on your own team.
-  export PLOZZ_TV_APP_ENTITLEMENTS="${PLOZZ_BRANDED_TV_ENTITLEMENTS:-App/Resources/Plozz.branded.entitlements}"
+  if [[ -n "${PLOZZ_BRANDED_TV_ENTITLEMENTS:-}" ]]; then
+    export PLOZZ_TV_APP_ENTITLEMENTS="$PLOZZ_BRANDED_TV_ENTITLEMENTS"
+  elif [[ -n "${PLOZZ_CLOUD_CONTAINER:-}" && -f "App/Resources/Plozz.personal.entitlements" ]]; then
+    export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.personal.entitlements"
+  else
+    export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.branded.entitlements"
+  fi
   export PLOZZ_TV_TOPSHELF_ENTITLEMENTS="TopShelf/TopShelf.branded.entitlements"
   REGEN=1
   echo "▸ Branded build: installing separate app com.thatcube.Plozz.$SLUG (\"Plozz $SLUG\")"
@@ -332,28 +345,26 @@ if [[ -d "$CT" ]]; then
 fi
 
 echo "▸ Installing $BUNDLE_ID → Apple TV (verified)…"
-# --force: we just built fresh code, so always (re)install rather than skip on a
-# matching build number (which the git-commit-count versioning can't distinguish
-# from changed-but-uncommitted code). --no-launch so we can apply the first-run
-# reset env on launch below.
-"$(dirname "$0")/install-verified.sh" "$DEVICE_ID" "$APP_PATH" --force --no-launch
-
-# Launch is best-effort and silent on failure — install is what matters; a launch
-# can fail for benign reasons (device asleep/locked) and isn't worth reporting.
-if [[ "${PLOZZ_SHOW_FIRST_RUN_RESET:-0}" == "1" ]]; then
-  export DEVICECTL_CHILD_PLOZZ_SHOW_FIRST_RUN_RESET=1
-fi
-if [[ -n "$PSEUDO" ]]; then
-  # Launch arguments, not a device setting: this affects only this launch, so the
-  # Apple TV's own language is left alone and the next ordinary launch is normal.
-  "${BOUNDED[@]}" 25 "Apple TV launch" -- \
-    xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" \
-    -- -AppleLanguages "($PSEUDO)" -AppleLocale "$PSEUDO" >/dev/null 2>&1 || true
-  echo "▸ Launched pseudolocalized ($PSEUDO)."
-else
-  "${BOUNDED[@]}" 25 "Apple TV launch" -- \
-    xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" \
-    >/dev/null 2>&1 || true
-fi
+# Hold the host-wide physical-device lock across install + launch so concurrent
+# agent sessions queue cleanly instead of interrupting each other on the TV.
+/usr/bin/python3 "$(dirname "$0")/lib/physical-device-lock.py" --owner "deploy-tv" "$DEVICE_ID" -- \
+  /bin/bash -euo pipefail -c '
+    DEVICE_ID="$1"; APP_PATH="$2"; BUNDLE_ID="$3"; PSEUDO="$4"; SHOW_RESET="$5"; SCRIPT_DIR="$6"
+    BOUNDED=(/usr/bin/python3 "$SCRIPT_DIR/run-bounded.py")
+    "$SCRIPT_DIR/install-verified.sh" "$DEVICE_ID" "$APP_PATH" --force --no-launch
+    if [[ "$SHOW_RESET" == "1" ]]; then
+      export DEVICECTL_CHILD_PLOZZ_SHOW_FIRST_RUN_RESET=1
+    fi
+    if [[ -n "$PSEUDO" ]]; then
+      "${BOUNDED[@]}" 25 "Apple TV launch" -- \
+        xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" \
+        -- -AppleLanguages "($PSEUDO)" -AppleLocale "$PSEUDO" >/dev/null 2>&1 || true
+      echo "▸ Launched pseudolocalized ($PSEUDO)."
+    else
+      "${BOUNDED[@]}" 25 "Apple TV launch" -- \
+        xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" \
+        >/dev/null 2>&1 || true
+    fi
+  ' _ "$DEVICE_ID" "$APP_PATH" "$BUNDLE_ID" "$PSEUDO" "${PLOZZ_SHOW_FIRST_RUN_RESET:-0}" "$(dirname "$0")"
 
 echo "✓ Deployed: $BUNDLE_ID"

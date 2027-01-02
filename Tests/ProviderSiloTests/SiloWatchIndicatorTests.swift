@@ -201,6 +201,73 @@ extension SiloProviderTests {
         XCTAssertEqual(requests.first?.headers["X-Profile-Id"], "profile1")
     }
 
+    func testSeriesDetailOnlySubtractsSpecialsWhenSeasonTotalsReconcile() async throws {
+        for watched in [8, 7] {
+            let raw = try credential().encoded()
+            let http = SiloHTTPStub([
+                "/api/v2/catalog/items/series:1": """
+                {"content_id":"series:1","type":"series","title":"Show",
+                 "user_data":{"played":false,"watched_count":8,"unplayed_count":2}}
+                """,
+                "/api/v2/catalog/series/series:1/seasons": """
+                {"items":[{"content_id":"season:0","title":"Specials","season_number":0,
+                  "user_data":{"played":false,"watched_count":0,"unplayed_count":2}},
+                 {"content_id":"season:1","title":"Season 1","season_number":1,
+                  "user_data":{"played":true,"watched_count":\(watched),"unplayed_count":0}}]}
+                """
+            ])
+            let provider = try SiloProvider(context: context(raw), credentials: SiloCredentialStub(raw), http: http)
+            let item = try await provider.item(id: "series:1")
+            XCTAssertEqual(item.unwatchedEpisodeCount, watched == 8 ? 0 : 2)
+            XCTAssertEqual(item.isPlayed, watched == 8)
+        }
+    }
+
+    @MainActor
+    func testTrackerSuccessorUsesSeriesDetailIDsNotSeasonIDs() async throws {
+        let raw = try credential().encoded()
+        let history = TrackerWatchHistory(enabled: true)
+        let fact = try TrackerHistoryObservation.Fact.animeList(
+            .init(status: .watching, episodesWatched: 1, repeats: nil, score: nil, updatedAt: nil)
+        )
+        let record = try TrackerHistoryObservation(recordID: "entry", kind: .series,
+                                                   identities: [.external(source: "anilist", value: "9")], fact: fact)
+        let hint = try TrackerHistoryObservation(recordID: record.recordID, kind: .series, identities: [
+            .external(source: "tvdb", value: "7"), .external(source: "tmdb", value: "42")
+        ], fact: fact)
+        let snapshot = try TrackerHistorySnapshot(trackerID: "anilist", connectionID: "viewer",
+                                                  observations: [record], expectedCount: 1)
+        history.install(.init([snapshot], animeRanges: [
+            .init(trackerID: "anilist", tmdb: "42", season: 1, episodes: 1...1, hint: hint)
+        ]))
+        let http = SiloHTTPStub([
+            "/api/v2/user/libraries": #"{"items":[{"id":"tv","name":"TV","type":"series"}]}"#,
+            "/api/v2/catalog": """
+            {"items":[{"content_id":"series-tvdb-7","title":"Show","type":"series"}],
+             "total":1,"total_exact":true,"window_cursor":""}
+            """,
+            "/api/v2/catalog/items/series-tvdb-7": """
+            {"content_id":"series-tvdb-7","title":"Show","type":"series","tmdb_id":"42"}
+            """,
+            "/api/v2/catalog/series/series-tvdb-7/seasons": """
+            {"items":[{"content_id":"season-tvdb-7-1","title":"Season 1","tmdb_id":"999"}]}
+            """,
+            "/api/v2/catalog/items/season-tvdb-7-1": """
+            {"content_id":"season-tvdb-7-1","title":"Season 1","type":"season"}
+            """,
+            "/api/v2/catalog/items/season-tvdb-7-1/episodes": """
+            {"items":[{"content_id":"episode-tvdb-7-1-1","title":"First"},
+                      {"content_id":"episode-tvdb-7-1-2","title":"Second","tmdb_id":"123"}]}
+            """
+        ])
+        let provider = try SiloProvider(context: context(raw, trackerWatchHistory: history),
+                                        credentials: SiloCredentialStub(raw), http: http)
+        let items = try await TrackerHistoryFeed(provider: provider, accountID: provider.accountID).items(.combined)
+        XCTAssertEqual(items.map(\.id), ["episode-tvdb-7-1-2"])
+        XCTAssertEqual(items.first?.providerID(.seriesTmdb), "42")
+        XCTAssertEqual(items.first?.providerID(.tmdb), "123")
+    }
+
     func testSeasonListingUsesExistingRollupsWithoutDetailFanout() async throws {
         let raw = try credential().encoded()
         let http = SiloHTTPStub([

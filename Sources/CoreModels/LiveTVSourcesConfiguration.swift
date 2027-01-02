@@ -1,10 +1,7 @@
 import Foundation
 
-/// Characters allowed in source and guide-source IDs. Built once: building a
-/// `CharacterSet` union is costly, and validation runs on every load.
 private let liveTVSourceIDCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
 
-/// A stable playlist identity. Addresses can contain credentials and belong only in secure storage.
 public struct LiveTVPlaylistSource: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public var name: String
@@ -24,7 +21,8 @@ public struct LiveTVPlaylistSource: Codable, Equatable, Identifiable, Sendable {
         }
     }
     public var guideSourceIDs: [String]
-    /// Legacy wire value; playlist guide discovery is now automatic.
+    /// Keep this field for wire compatibility even though playlist guide discovery is
+    /// automatic.
     public var discoversPlaylistGuides: Bool
     public var guideLookbackDays: Int
     public var guideLookaheadDays: Int
@@ -212,8 +210,6 @@ public struct LiveTVSourcesConfiguration: Codable, Equatable, Sendable {
         try values.encodeIfPresent(serverSyncCheckpoint, forKey: .serverSyncCheckpoint)
     }
 
-    /// Portable server-state receipts share the source save, not its fallible journal commit.
-    /// They are separate from the encrypted playlist channel's checkpoint and never exported.
     public struct LiveTVServerSyncCheckpoint: Codable, Equatable, Sendable {
         public struct Receipt: Codable, Equatable, Sendable {
             public let stateDigest: Data
@@ -230,8 +226,6 @@ public struct LiveTVSourcesConfiguration: Codable, Equatable, Sendable {
         }
     }
 
-    /// Saved atomically with the credential-bearing configuration in Keychain.
-    /// Only digests and ownership receipts, never parental grants.
     public struct LiveTVSourcesSyncCheckpoint: Codable, Equatable, Sendable {
         public var profileID: String
         public var accountEpoch: String

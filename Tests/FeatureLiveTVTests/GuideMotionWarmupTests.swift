@@ -80,6 +80,21 @@ final class GuideMotionWarmupTests: XCTestCase {
         gate.isMoving = false
     }
 
+    func testWaitUntilStillAndStoppedResumePromptlyOnCancellation() async {
+        let gate = LiveTVGuideMotionGate(longestWait: .seconds(8), longestStop: .seconds(8))
+        gate.isMoving = true
+        let started = CACurrentMediaTime()
+        let stillTask = Task { @MainActor in await gate.waitUntilStill() }
+        let stopTask = Task { @MainActor in await gate.waitUntilStopped() }
+        try? await Task.sleep(for: .milliseconds(30))
+        stillTask.cancel()
+        stopTask.cancel()
+        await stillTask.value
+        await stopTask.value
+        XCTAssertLessThan(CACurrentMediaTime() - started, 1.0)
+        gate.isMoving = false
+    }
+
     func testPrewarmFillsTheRowPoolWithHiddenCellsAndStopsAtItsDeadline() {
         let row = PrototypeGuideGlassRow()
         XCTAssertTrue(row.prewarm(to: 6, until: CACurrentMediaTime() + 10))

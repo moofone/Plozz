@@ -32,7 +32,7 @@ final class LiveWebDAVWatchlistInteractionTests: XCTestCase {
             app.launch()
             waitUntil { self.receipt(app).contains("saved=1 ") }
             openNavigation("Watchlist", in: app)
-            waitUntil { app.otherElements["watchlist-grid"].buttons["Caminandes"].exists }
+            waitUntil { app.collectionViews["watchlist-grid"].cells["Caminandes"].exists }
             capture(app, "WebDAV Watchlist after cold launch \(cycle)")
         }
         movieAddRemovePlaybackAndColdLaunch(in: app)
@@ -49,8 +49,8 @@ final class LiveWebDAVWatchlistInteractionTests: XCTestCase {
         waitUntil { self.receipt(app).contains("saved=2 ") }
         openNavigation("Watchlist", in: app)
         waitUntil {
-            let grid = app.otherElements["watchlist-grid"]
-            return grid.buttons.count == 2 && grid.buttons["Caminandes"].exists
+            let grid = app.collectionViews["watchlist-grid"]
+            return grid.cells.count == 2 && grid.cells["Caminandes"].exists
         }
         capture(app, "Watchlist after simulator reboot")
     }
@@ -84,7 +84,7 @@ final class LiveWebDAVWatchlistInteractionTests: XCTestCase {
         app.launch()
         waitUntil { self.receipt(app).contains("saved=2 ") }
         openNavigation("Watchlist", in: app)
-        waitUntil { app.otherElements["watchlist-grid"].buttons.count == 2 }
+        waitUntil { app.collectionViews["watchlist-grid"].cells.count == 2 }
         capture(app, "Movie and series restored after playback")
     }
 
@@ -104,14 +104,14 @@ final class LiveWebDAVWatchlistInteractionTests: XCTestCase {
         app.launch()
         waitUntil { self.receipt(app).contains("saved=1 ") }
         openNavigation("Watchlist", in: app)
-        waitUntil { app.buttons["Caminandes"].exists }
+        waitUntil { app.collectionViews["watchlist-grid"].cells["Caminandes"].exists }
         capture(app, "Other profile saved series survives cold launch")
         XCUIRemote.shared.press(.menu)
         select(app.buttons["Navigation"], in: app)
         select(app.buttons["profile-picker-com.plozz.profile.default"], in: app)
         waitUntil { self.receipt(app).contains("saved=2 ") }
         openNavigation("Watchlist", in: app)
-        waitUntil { app.otherElements["watchlist-grid"].buttons.count == 2 }
+        waitUntil { app.collectionViews["watchlist-grid"].cells.count == 2 }
         capture(app, "Original profile retains both saved titles")
     }
 
@@ -122,12 +122,11 @@ final class LiveWebDAVWatchlistInteractionTests: XCTestCase {
         select(watchlist, in: app)
         waitUntil { self.receipt(app).contains("saved=1 ") }
         select(watchlist, in: app)
-        // Do not wait for the receipt or toast before terminating this process.
         app.terminate()
         app.launch()
         waitUntil { self.receipt(app).contains("saved=2 ") }
         openNavigation("Watchlist", in: app)
-        waitUntil { app.otherElements["watchlist-grid"].buttons.count == 2 }
+        waitUntil { app.collectionViews["watchlist-grid"].cells.count == 2 }
         capture(app, "Immediate exit after save retains both titles")
     }
 

@@ -3,17 +3,6 @@ import SwiftUI
 import CoreModels
 import CoreUI
 
-/// Renders a profile's avatar at `size` pt. Prefers the opt-in real photo
-/// (`Profile.avatarImageURL`) when present and reachable; otherwise falls
-/// back to the SF Symbol on the colored tile (`avatarSymbol` + `colorIndex`).
-///
-/// Photos load through the shared `ArtworkImageCache` (via `FallbackAsyncImage`),
-/// so an already-decoded avatar renders on the first frame with no flash, the
-/// raw download is shared with the picker's background-color extraction, and a
-/// re-opened picker shows photos instantly. While a photo is still loading it
-/// shows a quiet neutral placeholder (not the colored symbol), so a photo
-/// profile never briefly flashes a stand-in icon behind the photo. The symbol
-/// fallback is reserved for symbol-only profiles and genuine load failures.
 public struct ProfileAvatarView: View {
     public let profile: Profile
     public let size: CGFloat
@@ -25,11 +14,39 @@ public struct ProfileAvatarView: View {
         self.rendersAsImage = rendersAsImage
     }
 
+    private var photoURL: URL? {
+        guard let value = profile.avatarImageURL?.trimmingCharacters(in: .whitespaces),
+              !value.isEmpty else { return nil }
+        return URL(string: value)
+    }
+
+    #if os(iOS)
+    public func cachedMenuImage(scale: CGFloat) -> UIImage? {
+        if let photoURL {
+            guard let photo = ArtworkImageCache.shared.cachedImage(for: photoURL, variant: Self.variant(for: size))
+            else { return nil }
+            return menuImage(nativePhotoImage(Image(uiImage: photo)), scale: scale)
+        }
+        return menuImage(nativeFallbackImage, scale: scale)
+    }
+
+    public func loadMenuPhoto(scale: CGFloat) async -> UIImage? {
+        guard let photoURL else { return nil }
+        let photo = await ArtworkImageCache.shared.image(for: photoURL, variant: Self.variant(for: size))
+        guard !Task.isCancelled else { return nil }
+        return menuImage(photo.map { nativePhotoImage(Image(uiImage: $0)) } ?? nativeFallbackImage, scale: scale)
+    }
+
+    private func menuImage(_ image: Image, scale: CGFloat) -> UIImage? {
+        let renderer = ImageRenderer(content: image)
+        renderer.scale = scale
+        return renderer.uiImage?.withRenderingMode(.alwaysOriginal)
+    }
+    #endif
+
     public var body: some View {
         Group {
-            if let urlString = profile.avatarImageURL?.trimmingCharacters(in: .whitespaces),
-               !urlString.isEmpty,
-               let url = URL(string: urlString) {
+            if let url = photoURL {
                 FallbackAsyncImage(
                     references: [.remote(url)],
                     variant: Self.variant(for: size),
@@ -43,8 +60,6 @@ public struct ProfileAvatarView: View {
                         }
                     }
                 ) {
-                    // Shown only when the photo genuinely fails to load — keeps the
-                    // tile recognizable instead of an empty circle.
                     emojiOrSymbolFallback
                 }
             } else {
@@ -55,8 +70,6 @@ public struct ProfileAvatarView: View {
         .clipShape(Circle())
     }
 
-    /// Emoji (if chosen) else the symbol tile. Used both as the primary
-    /// non-photo avatar and as the fallback when a borrowed photo URL fails.
     @ViewBuilder
     private var emojiOrSymbolFallback: some View {
         if rendersAsImage {
@@ -68,10 +81,6 @@ public struct ProfileAvatarView: View {
         }
     }
 
-    /// Native Apple emoji rendered as text. By default it sits on a
-    /// theme-neutral disc (colours often clash with a multicolour emoji), but a
-    /// profile may opt into a palette colour via `avatarEmojiColorIndex` — so the
-    /// background is the chosen colour when set, otherwise a neutral surface.
     private func emojiTile(_ emoji: String) -> some View {
         ZStack {
             Circle().fill(emojiBackground)
@@ -81,9 +90,6 @@ public struct ProfileAvatarView: View {
         }
     }
 
-    /// Theme-aware neutral disc behind an emoji avatar: a muted grey that reads
-    /// on both light and dark themes without competing with the emoji's own
-    /// colours.
     private static var neutralEmojiBackground: Color {
         Color.gray.opacity(0.35)
     }
@@ -98,8 +104,8 @@ public struct ProfileAvatarView: View {
             ?? Self.neutralEmojiBackground
     }
 
-    // Native tab labels on tvOS 26 extract the Image but discard its surrounding
-    // view modifiers. Encode the size, crop and colors in the image itself.
+    // tvOS 26 tab labels extract the image and discard surrounding modifiers, so bake the size,
+    // crop and colors into the image.
     func nativePhotoImage(_ image: Image) -> Image {
         nativeImage { context, bounds in
             let resolved = context.resolve(image)
@@ -153,16 +159,10 @@ public struct ProfileAvatarView: View {
         .renderingMode(.original)
     }
 
-    /// Picks a cache variant sized to the avatar: a crisp source for the large
-    /// picker tiles, a cheap thumbnail for the small Settings rows.
     private static func variant(for size: CGFloat) -> ArtworkImageVariant {
         size >= 160 ? .posterCard : .musicThumbnail
     }
 
-    /// Symbol on colored tile — the original avatar style. Also used as the
-    /// fallback when a borrowed photo URL fails to load. The glyph colour adapts
-    /// to the tile so it stays legible on light backgrounds (e.g. a white or
-    /// yellow tile gets a dark glyph instead of an invisible white one).
     private var symbolFallback: some View {
         ZStack {
             Circle().fill(ProfileTileColor.color(for: profile))

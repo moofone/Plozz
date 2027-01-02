@@ -1,10 +1,6 @@
 #if os(tvOS)
 import SwiftUI
 
-/// Draws its content, laid out in 1080p points, at `scale` times its size from the top-leading corner, and reports the scaled size to
-/// its parent. The right panel, the quick-menu tray and the context menu use it at 4K (`LiveTVGlassLayout.uiScale`): the mockup scales
-/// every one of their sizes by the same factor, so one transform is the same layout, and their line wrapping and room checks are done
-/// in the unscaled units.
 struct LiveTVGlassUnitScale<Content: View>: View {
     let scale: CGFloat
     @ViewBuilder var content: Content

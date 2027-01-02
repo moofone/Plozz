@@ -1,23 +1,10 @@
 #if os(tvOS)
-#if canImport(UIKit)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
 import Foundation
 
-/// Prepares both theme variants of Live TV channel logos when a saved-guide refresh commits new inputs, so display only ever
-/// looks them up (``ThemedChannelLogoArtworkCache``).
-///
-/// Input is the shared refresh's verified `committedInputs` per account, never `transferredAccountIDs`. For each such account the
-/// committed saved lineup is read through the provider's already-saved catalogue (no fetch, no credentials), the affected channels
-/// are resolved to the logo Live TV would draw (override, TMDB, Wikidata) and each distinct logo is restored from the prepared store
-/// or downloaded once through the shared logo store and built. A refresh that committed nothing submits no work at all.
-///
-/// The first time an account is seen after launch nothing is reported as changed (the provider only baselines), so that run
-/// restores every drawn logo that is already persisted, then downloads and prepares each one that was never prepared, once, in bounded
-/// concurrent batches; the guide is told after each batch. A failed logo is not retried until the next launch or a changed refresh.
 public actor LiveTVSyncArtworkWriter {
-    /// What one run submitted. All zero when nothing was submitted.
     public struct Summary: Equatable, Sendable {
         public var built = 0
         public var restored = 0
@@ -29,9 +16,7 @@ public actor LiveTVSyncArtworkWriter {
     public struct Scope: Sendable {
         public let accountIDs: [String]
         public let resolver: LiveTVServerProviderResolver
-        /// The profile's current Live TV sources, read when a run needs them.
         public let sources: @Sendable () -> [LiveTVServerSource]
-        /// False once the profile, authorization or foreground state the run started under is gone.
         public let isCurrent: @MainActor @Sendable () -> Bool
 
         public init(
@@ -50,7 +35,6 @@ public actor LiveTVSyncArtworkWriter {
     private let logoData: @Sendable (URL) async -> Data?
     private let stationMarks: LiveTVGuideStationMarkIndex
     private var bootstrapped: [String: Int] = [:]
-    /// Logos whose download or decode failed this launch; not retried by a bootstrap, only by a changed refresh (Sync Now) or the next launch.
     private var failed = Set<ThemedChannelLogoIdentity>()
 
     public init(
@@ -64,23 +48,19 @@ public actor LiveTVSyncArtworkWriter {
         self.logoData = logoData
     }
 
-    /// Forgets which accounts were bootstrapped; called when the profile or authorization changes.
     public func reset() { bootstrapped.removeAll() }
 
     @discardableResult
     public func publish(_ result: LiveTVGuideRefreshResult, scope: Scope, retriesFailedLogos: Bool = false) async -> Summary {
         var summary = Summary()
-        // A commit made under an older revision (the profile, accounts or authorization changed since) is dropped by the index.
         let revision = stationMarks.currentRevision
         for accountID in scope.accountIDs.sorted() {
             guard !Task.isCancelled, await scope.isCurrent() else { return summary }
             let committed = result.committedInputs[accountID].flatMap { $0.isEmpty ? nil : $0 }
-            guard let context = await scope.resolver(accountID), context.kind == .iptv else { continue }
+            guard let context = await scope.resolver(accountID), context.kind != .plozz else { continue }
             let bootstrapKey = accountID + "\u{1F}" + context.authorizationID
-            // A revoked index must be refilled even though this writer already bootstrapped the account.
             let artworkRevision = logoService.store.artworkChoicesRevision
             let needsBootstrap = bootstrapped[bootstrapKey] != artworkRevision || !stationMarks.hasCommitted(accountID: accountID)
-            // A delivered refresh (Sync Now or a scheduled run) retries the launch's failed logos once, even when it changed nothing.
             let retriesFailed = retriesFailedLogos && !failed.isEmpty && !needsBootstrap && committed == nil
             guard committed != nil || needsBootstrap || retriesFailed else { continue }
             guard let snapshot = try? await context.provider.cachedLiveTVCatalog() else { continue }
@@ -89,7 +69,6 @@ public actor LiveTVSyncArtworkWriter {
                 channels: snapshot.channels, sources: sources, accountID: accountID, kind: context.kind, logoService: logoService)
             var lineup: [LiveTVSyncArtworkCandidate] = []
             if needsBootstrap || committed != nil {
-                // Every logo this lineup draws is kept by the caches from here on.
                 lineup = LiveTVSyncArtworkPlanner.candidates(
                     channels: snapshot.channels, onlyChannelIDs: nil, sources: sources, accountID: accountID,
                     kind: context.kind, logoService: logoService, limit: Int.max)
@@ -97,11 +76,9 @@ public actor LiveTVSyncArtworkWriter {
             }
             if needsBootstrap {
                 let all = lineup
-                // Persisted logos first (each probed once) and the marks committed, so the guide draws them at once; then the
-                // never-prepared ones fill in.
-                guard let unprepared = await restore(all, scope: scope, into: &summary) else { return summary }
                 guard await commitStationMarks(plans, accountID: accountID, sources: sources, revision: revision,
                                                artworkRevision: artworkRevision, scope: scope) else { return summary }
+                guard let unprepared = await restore(all, scope: scope, into: &summary) else { return summary }
                 guard await download(unprepared, skipFailed: true, scope: scope, into: &summary) else { return summary }
                 if artworkRevision == logoService.store.artworkChoicesRevision && stationMarks.currentRevision == revision {
                     bootstrapped[bootstrapKey] = artworkRevision
@@ -128,7 +105,70 @@ public actor LiveTVSyncArtworkWriter {
         return summary
     }
 
-    /// Publishes the channel-keyed presentations the guide rows read. Returns false when the run was cancelled or its scope retired.
+    public func publishLoadedChannels(
+        _ channels: [LiveTVChannel], ownerKey: String, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async {
+        let revision = stationMarks.currentRevision
+        guard !Task.isCancelled, await isCurrent() else { return }
+        let eligible = channels.filter { channel in
+            guard channel.source != .plozz, !channel.isSectionMarker else { return false }
+            guard let sourceID = channel.configuredSourceID ?? channel.playlistSourceID else { return false }
+            return !stationMarks.covers(sourceID: sourceID) || stationMarks.hasCommitted(accountID: ownerKey)
+        }
+        guard !eligible.isEmpty else { return }
+        let enabled = logoService.isTMDbEnabled
+        var drafts: [(channel: LiveTVChannel, url: URL?, candidate: LiveTVSyncArtworkCandidate?, region: String?, glyph: String?)] = []
+        var regionalCounts: [URL: Int] = [:]
+        var sourceIDs = Set<String>()
+        var seen = Set<LiveTVSyncArtworkCandidate>()
+        var lineup: [LiveTVSyncArtworkCandidate] = []
+        for (index, channel) in eligible.enumerated() {
+            if index.isMultiple(of: 500), Task.isCancelled { return }
+            guard let sourceID = channel.configuredSourceID ?? channel.playlistSourceID else { continue }
+            sourceIDs.insert(sourceID)
+            let url = logoService.displayedLogoURL(for: channel, tmdbEnabled: enabled)
+            let candidate = url.map {
+                LiveTVSyncArtworkCandidate(
+                    url: $0, providerRequestsDarkBackground: channel.logoNeedsDarkBackground,
+                    variants: LiveTVNetworkLogoRegistry.shared.variants(for: $0))
+            }
+            if let candidate, seen.insert(candidate).inserted { lineup.append(candidate) }
+            let region = LiveTVChannelRegion.region(for: channel)
+            if let url, region != nil { regionalCounts[url, default: 0] += 1 }
+            let glyph = Self.sportsGlyph(for: channel, hasLogo: url != nil, logoService: logoService)
+            drafts.append((channel, url, candidate, region, glyph))
+        }
+        guard !Task.isCancelled, await isCurrent() else { return }
+        var presentations: [String: LiveTVGuideStationMarkPresentation] = [:]
+        for draft in drafts {
+            let label = draft.url.flatMap { (regionalCounts[$0] ?? 0) >= 2 ? draft.region : nil }
+            presentations[draft.channel.id] = LiveTVGuideStationMarkPresentation(
+                identity: draft.candidate.map {
+                    ThemedChannelLogoIdentity(url: $0.url, providerRequestsDarkBackground: $0.providerRequestsDarkBackground)
+                },
+                regionLabel: label, sportsGlyphSymbol: draft.glyph)
+        }
+        cache.require(lineup.map { .init(identity: Self.identity($0), variants: $0.variants) })
+        stationMarks.commit(accountID: ownerKey, sourceIDs: sourceIDs, presentations: presentations, revision: revision)
+        let scope = Scope(accountIDs: [], resolver: { _ in nil }, sources: { [] }, isCurrent: isCurrent)
+        var summary = Summary()
+        guard let unprepared = await restore(lineup, scope: scope, into: &summary) else { return }
+        _ = await download(unprepared, skipFailed: true, scope: scope, into: &summary)
+    }
+
+    private static func sportsGlyph(
+        for channel: LiveTVChannel, hasLogo: Bool, logoService: LiveTVChannelLogoService
+    ) -> String? {
+        let groups = channel.groups ?? []
+        guard !logoService.store.hasOverride(LiveTVChannelLogoKey(channel: channel)),
+              LiveTVChannelKind.isEvent(name: channel.name, groups: groups) else { return nil }
+        switch LiveTVSportsComposition.compose(name: channel.name, groups: groups) {
+        case .glyph(let glyph): return glyph.symbolName
+        case .leagueBadge(let league) where !hasLogo: return league.glyphSymbolName
+        default: return nil
+        }
+    }
+
     private func commitStationMarks(
         _ plans: [LiveTVSyncArtworkChannelPlan], accountID: String, sources: [LiveTVServerSource], revision: Int,
         artworkRevision: Int, scope: Scope
@@ -148,11 +188,9 @@ public actor LiveTVSyncArtworkWriter {
         return true
     }
 
-    /// Logos prepared at once: bounds concurrent downloads and decodes, and is the granularity at which rows learn of new artwork.
     static let batchSize = 24
     static let concurrentDownloads = 6
 
-    /// Restores and then downloads, for a changed refresh's candidates.
     private func submit(
         _ candidates: [LiveTVSyncArtworkCandidate], downloads: Bool, skipFailed: Bool = false, scope: Scope,
         into summary: inout Summary
@@ -161,29 +199,50 @@ public actor LiveTVSyncArtworkWriter {
         return downloads ? await download(unprepared, skipFailed: skipFailed, scope: scope, into: &summary) : true
     }
 
-    /// Restores every candidate that is already persisted (cheap, sequential; each is probed on disk once) and returns the ones that
-    /// are not, or `nil` when the run was cancelled or its scope retired.
+    static let restoreChunkSize = 128
+
     private func restore(
         _ candidates: [LiveTVSyncArtworkCandidate], scope: Scope, into summary: inout Summary
     ) async -> [LiveTVSyncArtworkCandidate]? {
         let cache = cache
+        var uncached: [(identity: ThemedChannelLogoIdentity, candidate: LiveTVSyncArtworkCandidate)] = []
+        uncached.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            let identity = Self.identity(candidate)
+            if !cache.contains(identity) { uncached.append((identity, candidate)) }
+        }
         var unprepared: [LiveTVSyncArtworkCandidate] = []
         var restoredAny = false
-        for (index, candidate) in candidates.enumerated() {
-            if index % 64 == 0 { guard !Task.isCancelled, await scope.isCurrent() else { return nil } }
-            let identity = Self.identity(candidate)
-            if cache.contains(identity) { continue }
-            let restored = await Task.detached(priority: .utility) {
-                cache.restoreFromStore(identity: identity, variants: candidate.variants)
+        var start = 0
+        while start < uncached.count {
+            guard !Task.isCancelled, await scope.isCurrent() else { return nil }
+            let end = min(start + Self.restoreChunkSize, uncached.count)
+            let chunk = Array(uncached[start..<end])
+            start = end
+            let chunkResult = await Task.detached(priority: .utility) { () -> (restoredCount: Int, missing: [LiveTVSyncArtworkCandidate]) in
+                var restoredCount = 0
+                var missing: [LiveTVSyncArtworkCandidate] = []
+                for item in chunk {
+                    if Task.isCancelled { break }
+                    if cache.restoreFromStore(identity: item.identity, variants: item.candidate.variants) {
+                        restoredCount += 1
+                    } else {
+                        missing.append(item.candidate)
+                    }
+                }
+                return (restoredCount, missing)
             }.value
-            if restored { summary.restored += 1; restoredAny = true } else { unprepared.append(candidate) }
+            guard !Task.isCancelled else { return nil }
+            if chunkResult.restoredCount > 0 {
+                summary.restored += chunkResult.restoredCount
+                restoredAny = true
+            }
+            unprepared.append(contentsOf: chunkResult.missing)
         }
         if restoredAny { stationMarks.artworkDidChange() }
         return unprepared
     }
 
-    /// Downloads and prepares `pending` in bounded concurrent batches, telling the guide after each batch. Returns false when the run
-    /// was cancelled or its scope retired; nothing is published after that point.
     private func download(
         _ candidates: [LiveTVSyncArtworkCandidate], skipFailed: Bool, scope: Scope, into summary: inout Summary
     ) async -> Bool {
@@ -194,7 +253,6 @@ public actor LiveTVSyncArtworkWriter {
             let batch = Array(pending[start..<min(start + Self.batchSize, pending.count)])
             start += batch.count
             let outcomes = await prepare(batch)
-            // Re-checked after the downloads: a retired scope must not publish.
             guard !Task.isCancelled, await scope.isCurrent() else { return false }
             for (candidate, outcome) in outcomes {
                 switch outcome {
@@ -212,7 +270,6 @@ public actor LiveTVSyncArtworkWriter {
         ThemedChannelLogoIdentity(url: candidate.url, providerRequestsDarkBackground: candidate.providerRequestsDarkBackground)
     }
 
-    /// Downloads (through the shared permanent store) and builds one batch with at most ``concurrentDownloads`` in flight.
     private func prepare(
         _ batch: [LiveTVSyncArtworkCandidate]
     ) async -> [(LiveTVSyncArtworkCandidate, ThemedChannelLogoArtworkCache.WriteOutcome)] {
@@ -250,5 +307,4 @@ public actor LiveTVSyncArtworkWriter {
         }
     }
 }
-#endif
 #endif

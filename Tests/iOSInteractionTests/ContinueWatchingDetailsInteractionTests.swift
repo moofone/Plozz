@@ -31,7 +31,7 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
 
     func testDefaultContinueWatchingOpensSeriesWithCurrentResumeForBothProvidersAndLayouts() {
         for options in [[], ["--portrait"], ["--plex"], ["--plex", "--portrait"]] {
-            launch(options)
+            launch(options + ["--isolated-home"])
             openCard("E2")
             XCTAssertTrue(app.staticTexts["Whole-show synopsis."].waitForExistence(timeout: 10), app.debugDescription)
             XCTAssertTrue(app.descendants(matching: .any)["series-season-tabs"].waitForExistence(timeout: 10), app.debugDescription)
@@ -59,6 +59,32 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start Over")).firstMatch.exists)
             resume.tap()
             XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 35), .completed, app.debugDescription)
+            app.terminate()
+        }
+    }
+
+    func testHomeContinueWatchingMenusReopenOnTheSelectedCard() {
+        for (label, action, synopsis) in [
+            ("E2", "Go to Show", "Whole-show synopsis."),
+            ("Continuing movie", "Go to Movie", "Movie-specific synopsis.")
+        ] {
+            launch(["--isolated-home"])
+            let card = visibleCard(label)
+            if card.frame.maxX > app.frame.maxX {
+                visibleCard("E2").swipeLeft()
+            }
+            XCTAssertTrue(app.frame.contains(card.frame), app.debugDescription)
+            let destination = app.buttons[action]
+            card.press(forDuration: 1)
+            XCTAssertTrue(destination.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertFalse(app.staticTexts[synopsis].exists)
+            app.coordinate(withNormalizedOffset: .init(dx: 0.95, dy: 0.85)).tap()
+            XCTAssertTrue(destination.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            card.press(forDuration: 1)
+            XCTAssertTrue(destination.waitForExistence(timeout: 5), app.debugDescription)
+            destination.tap()
+            XCTAssertTrue(app.staticTexts[synopsis].waitForExistence(timeout: 10), app.debugDescription)
             app.terminate()
         }
     }
@@ -108,9 +134,6 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
         }
     }
 
-    /// Tapping the same card again after backing out must still open it. A
-    /// NavigationLink kept its presented/highlighted state on the source card in
-    /// some stacks, leaving that one card inert until a different link activated.
     func testTheSameCardOpensAgainAfterReturning() {
         launch()
         let card = app.buttons.matching(
@@ -138,7 +161,6 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
     }
 
     func testSeasonsThatDoNotFitSwitchFromAMenuInServerOrder() {
-        // More than the widest iPad can show as tabs.
         launch(["--season-count", "16", "--adaptive-seasons", "--harness-no-session-driver"])
         openCard("E2")
         let menu = app.buttons["series-season-menu"]
@@ -199,7 +221,7 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
 
     func testMovieRowHeaderRemainsNavigableAcrossRepeatedPushes() {
         executionTimeAllowance = 120
-        launch(["--browse-movies"])
+        launch(["--isolated-home", "--browse-movies"])
         assertMovieRowNavigation(title: "Recently Added")
     }
 
@@ -281,13 +303,13 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
 
     func testLibraryMovieRowHeaderRemainsNavigableAcrossRepeatedPushes() {
         executionTimeAllowance = 120
-        launch(["--browse-movies", "--browse-library-movies"])
+        launch(["--isolated-home", "--browse-movies", "--browse-library-movies"])
         assertMovieRowNavigation(title: "Recently Added in Movies")
     }
 
     func testServerFilmsHeaderWithHeroRemainsNavigableAcrossRepeatedPushes() {
         executionTimeAllowance = 180
-        launch(["--browse-movies", "--browse-server-films"])
+        launch(["--isolated-home", "--browse-movies", "--browse-server-films"])
         XCTAssertTrue(app.buttons["home-hero-artwork-detail"].waitForExistence(timeout: 10))
         assertMovieRowNavigation(title: "Films")
     }
@@ -300,7 +322,6 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
             XCTAssertTrue(heading.waitForExistence(timeout: 10), app.debugDescription)
             for _ in 0..<3 where !heading.isHittable { app.swipeUp() }
             heading.tap()
-            // The same movie is also present on Home. Wait for the destination toolbar first.
             let sort = app.buttons["home-row-sort-menu"]
             XCTAssertTrue(sort.wait(for: \.isHittable, toEqual: true, timeout: 10))
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Browse movie 0"))
@@ -330,9 +351,13 @@ final class ContinueWatchingDetailsInteractionTests: XCTestCase {
     }
 
     private func openCard(_ labelFragment: String, timeout: TimeInterval = 10) {
+        visibleCard(labelFragment, timeout: timeout).tap()
+    }
+
+    private func visibleCard(_ labelFragment: String, timeout: TimeInterval = 10) -> XCUIElement {
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", labelFragment)).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout), app.debugDescription)
         for _ in 0..<3 where !card.isHittable { app.swipeUp() }
-        card.tap()
+        return card
     }
 }

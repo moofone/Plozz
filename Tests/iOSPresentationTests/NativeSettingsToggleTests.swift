@@ -87,7 +87,6 @@ final class NativeSettingsToggleTests: XCTestCase {
             let preview = HeroLogoSizePreview(size: size, surface: .detail, layout: .regular)
                 .frame(width: 820, height: 360)
             let image = try XCTUnwrap(ImageRenderer(content: preview).cgImage)
-            // Only the leading strip is needed; exclude the sun from the artwork.
             let strip = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 80, height: image.height)))
             var bytes = [UInt8](repeating: 0, count: strip.width * strip.height * 4)
             try bytes.withUnsafeMutableBytes { buffer in
@@ -373,7 +372,6 @@ final class NativeSettingsToggleTests: XCTestCase {
                                 .settingsActionRow()
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.first = $0 }
-                        // Geometry instrumentation wraps the row; retain the group's List traits.
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -1196,11 +1194,13 @@ final class NativeSettingsToggleTests: XCTestCase {
                     ))
                     cellBounds = cell.convert(cell.bounds, to: window)
                 }
+                let verticalProbe = grouped && layout != "standalone-scroll" && layout != "hero-scroll"
+                    ? (MobileSettingsMetrics.controlVerticalInset - 1) / 2 : 6
                 let paddingPoints = [
                     CGPoint(x: cellBounds.minX + 8, y: controlBounds.midY),
                     CGPoint(x: cellBounds.maxX - 8, y: controlBounds.midY),
-                    CGPoint(x: cellBounds.midX, y: controlBounds.minY - 6),
-                    CGPoint(x: cellBounds.midX, y: controlBounds.maxY + 6)
+                    CGPoint(x: cellBounds.midX, y: controlBounds.minY - verticalProbe),
+                    CGPoint(x: cellBounds.midX, y: controlBounds.maxY + verticalProbe)
                 ]
                 let neighbor = CGPoint(x: cellBounds.midX, y: controlBounds.maxY + 32)
                 let highlighted = capture()
@@ -1228,7 +1228,7 @@ final class NativeSettingsToggleTests: XCTestCase {
                 }
                 XCTAssertEqual(try red(highlighted, at: neighbor), try red(normal, at: neighbor), accuracy: 3)
                 if grouped && layout != "standalone-scroll" {
-                    let corner = CGPoint(x: cellBounds.minX + 1, y: controlBounds.minY - 11)
+                    let corner = CGPoint(x: cellBounds.minX + 1, y: cellBounds.minY + 1)
                     XCTAssertEqual(try red(highlighted, at: corner), try red(normal, at: corner), accuracy: 3)
                 }
                 if layout == "nested-group-scroll" {
@@ -1957,7 +1957,6 @@ final class NativeSettingsToggleTests: XCTestCase {
             }
             let list = try XCTUnwrap(settingsList(in: window))
             let originalOffset = list.contentOffset
-            // The wider preview can put the two switches in different List viewports.
             var switchRows = [IndexPath: [Bool]]()
             let bottom = max(originalOffset.y, list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom)
             for offset in [originalOffset.y, bottom] {
@@ -2531,7 +2530,6 @@ final class NativeSettingsToggleTests: XCTestCase {
 
     private func listedSwitches(in view: UIView) -> [UISwitch] {
         if let list = view as? UICollectionView {
-            // List retains deleted rows in its reuse pool, outside the presented cells.
             return list.visibleCells.flatMap { switches(in: $0) }
         }
         return view.subviews.flatMap { listedSwitches(in: $0) }
@@ -2555,7 +2553,6 @@ final class NativeSettingsToggleTests: XCTestCase {
             return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         }
         var lines = try recognizedLines(in: cgImage)
-        // Wide native rows can lose their trailing values when Vision downsamples the whole page.
         for y in stride(from: 0, to: cgImage.height, by: 1000) {
             for x in stride(from: 0, to: cgImage.width, by: 600) {
                 let tile = try XCTUnwrap(cgImage.cropping(to: CGRect(

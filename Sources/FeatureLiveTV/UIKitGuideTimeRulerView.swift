@@ -5,8 +5,6 @@ import FeatureLiveTVCore
 import SwiftUI
 import UIKit
 
-/// Pure UIKit time ruler pinned above the guide grid.
-/// Updates at 60/120 Hz directly from horizontal & vertical scroll offsets without triggering SwiftUI.
 @MainActor
 final class UIKitGuideTimeRulerView: UIView {
     private let sectionLabel = UILabel()
@@ -35,37 +33,35 @@ final class UIKitGuideTimeRulerView: UIView {
 
     private var start = Date()
     private var now = Date()
-    private var span: TimeInterval = PrototypeLayout.timelineSpanSeconds
+    private var span: TimeInterval = LiveTVLayout.timelineSpanSeconds
     private var timelineOffset: CGFloat = 0
     private var section: LiveTVGuideSection = .channels
     private var showsNowMarker = true
     private var metrics: UIKitGuideMetrics?
     private var environment: UIKitGuideEnvironment?
 
-    private var timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter
-    }()
+    private func formatTime(_ date: Date, environment: UIKitGuideEnvironment) -> String {
+        let style = Date.FormatStyle(
+            date: .omitted, time: .shortened,
+            locale: environment.locale, calendar: environment.calendar, timeZone: environment.timeZone)
+        return date.formatted(style)
+    }
 
-    private var midnightFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("E j:mm")
-        return formatter
-    }()
+    private func formatMidnight(_ date: Date, environment: UIKitGuideEnvironment) -> String {
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated).hour().minute()
+        style.locale = environment.locale
+        style.calendar = environment.calendar
+        style.timeZone = environment.timeZone
+        return date.formatted(style)
+    }
 
-    private var weekdayWideFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        return formatter
-    }()
-
-    private var weekdayShortFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEE")
-        return formatter
-    }()
+    private func formatWeekday(_ date: Date, wide: Bool, environment: UIKitGuideEnvironment) -> String {
+        var style = Date.FormatStyle.dateTime.weekday(wide ? .wide : .abbreviated)
+        style.locale = environment.locale
+        style.calendar = environment.calendar
+        style.timeZone = environment.timeZone
+        return date.formatted(style)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -135,14 +131,6 @@ final class UIKitGuideTimeRulerView: UIView {
         self.showsNowMarker = showsNowMarker
         self.metrics = metrics
         self.environment = environment
-
-        if formattersChanged {
-            for formatter in [timeFormatter, midnightFormatter, weekdayWideFormatter, weekdayShortFormatter] {
-                formatter.locale = environment.locale
-                formatter.calendar = environment.calendar
-                formatter.timeZone = environment.timeZone
-            }
-        }
 
         applyThemeAndSection()
         if contentChanged {
@@ -226,16 +214,16 @@ final class UIKitGuideTimeRulerView: UIView {
         let height = bounds.height - top
         let isRTL = environment.isRTL
         let stationW = metrics.stationWidth
-        let gap = PrototypeLayout.columnGap
+        let gap = LiveTVLayout.columnGap
         let timelineW = max(1, bounds.width - stationW - gap)
 
         let stationX = isRTL ? bounds.width - stationW : 0
         let timelineX = isRTL ? 0 : stationW + gap
 
         sectionLabel.frame = CGRect(
-            x: stationX + PrototypeLayout.smallGap,
+            x: stationX + LiveTVLayout.smallGap,
             y: top,
-            width: max(0, stationW - PrototypeLayout.smallGap * 2),
+            width: max(0, stationW - LiveTVLayout.smallGap * 2),
             height: height
         )
 
@@ -284,7 +272,7 @@ final class UIKitGuideTimeRulerView: UIView {
         visibleRange = neededRange
 
         #if os(iOS)
-        let leadingInset = PrototypeLayout.rowInset
+        let leadingInset = LiveTVLayout.rowInset
         #else
         let leadingInset: CGFloat = 0
         #endif
@@ -296,7 +284,9 @@ final class UIKitGuideTimeRulerView: UIView {
                 label.tag = tick
                 let time = start.addingTimeInterval(TimeInterval(tick * 1_800))
                 let isMidnight = environment.calendar.startOfDay(for: time) == time
-                label.text = (isMidnight ? midnightFormatter : timeFormatter).string(from: time)
+                label.text = isMidnight
+                    ? formatMidnight(time, environment: environment)
+                    : formatTime(time, environment: environment)
             }
             let rawX = CGFloat(tick) * tickWidth - timelineOffset
             let x = isRTL ? timelineW - rawX - tickWidth : rawX
@@ -315,14 +305,14 @@ final class UIKitGuideTimeRulerView: UIView {
         }
 
         let maxOffset = metrics.maximumTimelineOffset(span: span)
-        let fade = PrototypeScrollFade(
+        let fade = LiveTVScrollFade(
             before: timelineOffset,
             after: maxOffset - timelineOffset,
-            distance: PrototypeLayout.horizontalFade
+            distance: LiveTVLayout.horizontalFade
         )
         horizontalFade.update(
             bounds: timelineMaskContainer.bounds,
-            fadeSize: PrototypeLayout.horizontalFade,
+            fadeSize: LiveTVLayout.horizontalFade,
             leadingStrength: fade.leading,
             trailingStrength: fade.trailing,
             horizontal: true,
@@ -335,24 +325,22 @@ final class UIKitGuideTimeRulerView: UIView {
         let timelineFrame = timelineMaskContainer.frame
         let isRTL = environment.isRTL
 
-        // Pinned weekday pill once browsing leaves today
         let pxPerSecond = metrics.timelineX(for: 1)
         let seconds = pxPerSecond > 0 ? timelineOffset / pxPerSecond : 0
         let leadingDate = start.addingTimeInterval(seconds.isFinite ? TimeInterval(seconds) : 0)
         if !environment.calendar.isDate(leadingDate, inSameDayAs: now) {
-            let formatter = metrics.isCompact ? weekdayShortFormatter : weekdayWideFormatter
-            let text = formatter.string(from: leadingDate)
+            let text = formatWeekday(leadingDate, wide: !metrics.isCompact, environment: environment)
             if dayPillLabel.text != text {
                 dayPillLabel.text = text
             }
             dayPillLabel.sizeToFit()
-            let pillWidth = dayPillLabel.bounds.width + PrototypeLayout.rowInset * 2
+            let pillWidth = dayPillLabel.bounds.width + LiveTVLayout.rowInset * 2
             let pillHeight = timelineFrame.height
             let pillX = isRTL ? timelineFrame.maxX - pillWidth : timelineFrame.minX
             dayPillContainer.frame = CGRect(x: pillX, y: timelineFrame.minY, width: pillWidth, height: pillHeight)
             dayPillContainer.layer.cornerRadius = pillHeight / 2
             dayPillLabel.frame = CGRect(
-                x: PrototypeLayout.rowInset,
+                x: LiveTVLayout.rowInset,
                 y: 0,
                 width: dayPillLabel.bounds.width,
                 height: pillHeight
@@ -362,18 +350,17 @@ final class UIKitGuideTimeRulerView: UIView {
             dayPillContainer.isHidden = true
         }
 
-        // Now triangle marker
         guard showsNowMarker else {
             nowMarkerView.isHidden = true
             return
         }
         let rawX = metrics.timelineWidth * now.timeIntervalSince(start) / metrics.viewportSeconds - timelineOffset
         if rawX >= 0, rawX <= timelineFrame.width {
-            let markerSize = PrototypeNowMarker.size
+            let markerSize = LiveTVNowMarker.size
             let centerX = isRTL ? timelineFrame.maxX - rawX : timelineFrame.minX + rawX
             nowMarkerView.frame = CGRect(
                 x: centerX - markerSize.width / 2,
-                y: timelineFrame.maxY - markerSize.height + PrototypeNowMarker.rulerOffset,
+                y: timelineFrame.maxY - markerSize.height + LiveTVNowMarker.rulerOffset,
                 width: markerSize.width,
                 height: markerSize.height
             )

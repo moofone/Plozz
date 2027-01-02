@@ -11,18 +11,6 @@ import ProviderJellyfin
 import XCTest
 @testable import TestSupportPerformance
 
-/// The read and the write have to agree about which alias a title is watchlisted
-/// as, including for a subject that carries no ids of its own.
-///
-/// A hero fronting an episode promotes the press to the SHOW, and that promoted
-/// subject is a bare id + title stub: no provider ids, and no year, so it has no
-/// strong evidence and no weak evidence either. On Plex it has no provider
-/// binding either, because bindings are minted only for the MediaBrowser
-/// providers. Its only durable handle is its ``MediaAliasLocalSourceKey``.
-/// Without one, `resolveOrCreate` filed the new record under nothing at all:
-/// adding such a title succeeded and then read back as not-added, which is what
-/// the viewer saw — "Added to Watchlist", the title really on the list, and a
-/// button still offering to add it.
 @MainActor
 final class UniversalWatchlistMembershipTests: XCTestCase {
     func testPerformanceWatchlistArtworkRehydration() async throws {
@@ -73,7 +61,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
         }
     }
 
-    /// The promoted subject exactly as `MediaItem.watchlistSubject` mints it.
     private var promotedSeries: MediaItem {
         MediaItem(
             id: "plex-1234",
@@ -97,20 +84,23 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
 
     func testNavigationWaitsForCurrentProfileHydrationAndTracksTheLastItem() async throws {
         let host = try await UniversalWatchlistHostDouble()
-        XCTAssertNil(host.navigationWatchlistHasItems)
+        XCTAssertNil(host.navigationWatchlistAvailability)
         host.universalWatchlistNativeViewLoaded = true
         host.universalWatchlistProfileID = "\(host.profiles.activeProfileID)#0#accounts"
-        XCTAssertEqual(host.navigationWatchlistHasItems, false)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, false)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasTitles, false)
 
         let added = await host.performUniversalWatchlist(adding: true, item: promotedSeries)
         XCTAssertTrue(added)
-        XCTAssertEqual(host.navigationWatchlistHasItems, true)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, true)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasTitles, true)
         let removed = await host.performUniversalWatchlist(adding: false, item: promotedSeries)
         XCTAssertTrue(removed)
-        XCTAssertEqual(host.navigationWatchlistHasItems, false)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, false)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasTitles, false)
 
         host.universalWatchlistProfileID = "another-profile#0#accounts"
-        XCTAssertNil(host.navigationWatchlistHasItems)
+        XCTAssertNil(host.navigationWatchlistAvailability)
     }
 
     func testNavigationKeepsNativeWatchlistOnFailureButHonorsSuccessfulEmptyRefresh() async throws {
@@ -124,15 +114,16 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
             entries: [NativeWatchlistEntry(aliasID: MediaAliasID(), kind: .movie, index: 0)!]
         )
         host.announceUniversalWatchlistDidChange()
-        XCTAssertEqual(host.navigationWatchlistHasItems, true)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, true)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasTitles, false, "A bare alias cannot supply an Upcoming title.")
 
         host.universalWatchlistNativeView.applyFailure(destinationID: destination)
         host.announceUniversalWatchlistDidChange()
-        XCTAssertEqual(host.navigationWatchlistHasItems, true)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, true)
 
         host.universalWatchlistNativeView.applySuccess(destinationID: destination, entries: [])
         host.announceUniversalWatchlistDidChange()
-        XCTAssertEqual(host.navigationWatchlistHasItems, false)
+        XCTAssertEqual(host.navigationWatchlistAvailability?.hasItems, false)
     }
 
     func testEmptyNativeViewLoadStillNotifiesHomeThatCacheIsReady() async throws {
@@ -189,8 +180,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
         let item = promotedSeries
 
         XCTAssertFalse(host.universalWatchlistMembership(item))
-        // The subject a tvOS/iOS hero promotes an episode to: no catalogue ids,
-        // no year, and on Plex no provider binding either.
         let evidence = try XCTUnwrap(host.universalWatchlistEvidence(for: item))
         XCTAssertTrue(evidence.strong.isEmpty)
         XCTAssertNil(evidence.weak)
@@ -198,8 +187,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
 
         let added = await host.performUniversalWatchlist(adding: true, item: item)
         XCTAssertTrue(added)
-        // The whole bug: this was false, on a title that had just been added and
-        // really was on the list.
         XCTAssertTrue(host.universalWatchlistMembership(item))
     }
 
@@ -326,8 +313,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
         XCTAssertTrue(TitleClassifier.isDiscoveryRouting(readdedRow, identitySources: []))
     }
 
-    /// And the alias the write addressed is the one the read answers from — the
-    /// invariant that keeps a later removal from missing the row the button read.
     func testPromotedSeriesReadAndWriteResolveTheSameAlias() async throws {
         let host = try await UniversalWatchlistHostDouble()
         let item = promotedSeries
@@ -345,8 +330,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
         )
     }
 
-    /// Removing it again comes off cleanly, so the widened read cannot resurrect a
-    /// title by resolving to an alias the removal never touched.
     func testPromotedSeriesRemovesAfterBeingAdded() async throws {
         let host = try await UniversalWatchlistHostDouble()
         let item = promotedSeries
@@ -443,7 +426,7 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
                 destinationID: destination.id
             )
             if !preserveInitialAdd || destination.id != source.id {
-                try await mutationStore.markSucceeded(key)
+                try await mutationStore.markSucceeded(key, now: Date().addingTimeInterval(-60))
             }
         }
         host.universalWatchlistMutationStore = mutationStore
@@ -463,7 +446,6 @@ final class UniversalWatchlistMembershipTests: XCTestCase {
             let replayed = await reconciler.drain(profileID: profileID)
             XCTAssertEqual(replayed, 0)
 
-            // A later actual planning observation can again establish real membership.
             await source.setEntries([WatchlistDestinationEntry(
                 kind: .movie, externalIDs: [imdb],
                 binding: WatchlistDestinationBinding(destinationID: source.id, opaqueValue: imdb.value)!,
@@ -995,6 +977,83 @@ final class UniversalWatchlistConnectionTests: XCTestCase {
         XCTAssertFalse(host.universalWatchlistShouldResumeAuthentication)
     }
 
+    func testListThatAlwaysRejectedSignInMergesOnceItWorks() async throws {
+        let host = try await UniversalWatchlistHostDouble()
+        let profileID = host.profiles.activeProfileID
+        @Sendable func entry(_ imdb: String, on id: WatchlistDestinationID) -> WatchlistDestinationEntry {
+            WatchlistDestinationEntry(
+                kind: .movie, externalIDs: [WatchlistExternalID(namespace: .imdb, value: imdb)!],
+                binding: WatchlistDestinationBinding(destinationID: id, opaqueValue: imdb)!,
+                presentation: MediaAliasPresentation(title: imdb)
+            )!
+        }
+        let plex = RuntimeWatchlistDestination(rawID: "plex.shared", entries: [])
+        let tracker = RuntimeWatchlistDestination(rawID: "tracker", entries: [])
+        await plex.setEntries([entry("tt0000001", on: plex.id), entry("tt0000002", on: plex.id)])
+        await tracker.setEntries([entry("tt0000003", on: tracker.id)])
+        for list in [plex, tracker] {
+            await list.storeWrites { [id = list.id] in entry($0, on: id) }
+        }
+        await plex.setRejectsSignIn(true)
+        let store = try DurableWatchlistMutationStore(store: InMemoryWatchlistMutationStateStore())
+        let reconciler = WatchlistReconciler(
+            registry: WatchlistDestinationRegistry([plex, tracker]), mutationStore: store
+        )
+        host.universalWatchlistReconciler = reconciler
+        host.universalWatchlistMutationStore = store
+        host.universalWatchlistDestinationIDs = [plex.id, tracker.id]
+        host.universalWatchlistNativeViewLoaded = true
+        host.universalWatchlistProfileID = UniversalWatchlistScope.live(
+            profileID: profileID,
+            identityGeneration: host.plexWatchlistIdentityGeneration,
+            accountsKey: host.nativeWatchlistAccounts.map(\.account.id).sorted().joined(separator: ",")
+        )
+        func alias(_ imdb: String) async throws -> MediaAliasID {
+            try await host.mediaAliasLedger.resolveOrCreate(
+                profileID: profileID, evidence: XCTUnwrap(entry(imdb, on: plex.id).mediaAliasEvidence)
+            )
+        }
+        let removed = try await alias("tt0000002")
+        let saved = try await alias("tt0000003")
+        let queuedSave = try await alias("tt0000004")
+        for id in [saved, queuedSave] {
+            try host.universalWatchlist.add(
+                profileID: profileID, aliasID: id, kind: .movie,
+                presentation: MediaAliasPresentation(title: "Saved")
+            )
+        }
+        try host.universalWatchlist.remove(profileID: profileID, aliasID: removed, kind: .movie)
+        for (id, state) in [(removed, WatchlistDesiredState.absent), (queuedSave, .present)] {
+            let record = try XCTUnwrap(host.mediaAliasLedger.activeSnapshot.record(for: id))
+            try await reconciler.enqueue(
+                profileID: profileID, desiredState: state,
+                target: XCTUnwrap(WatchlistMutationTarget(aliasID: id, aliasRecord: record)),
+                destinationID: plex.id
+            )
+        }
+
+        await host.refreshNativeWatchlistView()
+
+        let rejectedWrites = await plex.appliedChanges()
+        XCTAssertTrue(rejectedWrites.isEmpty)
+        XCTAssertEqual(host.universalWatchlistUnion.activeAliasIDs, [saved, queuedSave])
+
+        await plex.setRejectsSignIn(false)
+        await host.resumeUniversalWatchlistAuthentication()
+        await host.refreshNativeWatchlistView()
+
+        let plexOnly = try await alias("tt0000001")
+        XCTAssertEqual(host.universalWatchlistUnion.activeAliasIDs, [plexOnly, saved, queuedSave])
+        let plexChanges = await plex.appliedChanges()
+        XCTAssertEqual(plexChanges["tt0000002"], .absent)
+        XCTAssertEqual(plexChanges["tt0000003"], .present)
+        XCTAssertEqual(plexChanges["tt0000004"], .present)
+        XCTAssertNil(plexChanges["tt0000001"])
+        let trackerChanges = await tracker.appliedChanges()
+        XCTAssertNil(trackerChanges["tt0000001"], "a Plex-only title must not be copied to another list")
+        XCTAssertFalse(trackerChanges.values.contains(.absent))
+    }
+
     func testLockedDisconnectRetractsOldIdentityWithoutReadingDestinations() async throws {
         let (host, destination, store) = try await makeReadyHost()
         host.activeProfileAwaitsUnlock = true
@@ -1074,12 +1133,6 @@ final class UniversalWatchlistConnectionTests: XCTestCase {
     }
 }
 
-/// The smallest object that can answer `UniversalWatchlistHost`.
-///
-/// Only the local halves are real — the watchlist, the alias ledger, the identity
-/// index, the accounts and the feature flags. Everything to do with destinations,
-/// reconcilers and outboxes is inert: these tests are about how a title resolves
-/// to an alias on this device, which is settled before any server is asked.
 @MainActor
 final class UniversalWatchlistHostDouble: UniversalWatchlistHost {
     let runtimeFeatureFlags = RuntimeFeatureFlags(enabled: [.universalWatchlist])
@@ -1119,14 +1172,10 @@ final class UniversalWatchlistHostDouble: UniversalWatchlistHost {
     static let accountID = "acct"
     static let baseURL = URL(string: "http://plex.local:32400")!
 
-    init(providerKind: ProviderKind = .plex) async throws {
+    init(providerKind: ProviderKind = .plex, plexAccountToken: String? = nil) async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: profileSuite))
         profiles = ProfilesModel(store: ProfileStore(defaults: defaults), defaultActiveAccountIDs: [Self.accountID])
         mediaAliasLedger = await MediaAliasLedgerModel()
-        // A real signed-in account, because the write derives its provider
-        // binding from one: `universalWatchlistEvidence` looks the account's
-        // provider kind up to decide whether the `(account, id)` pair is a
-        // media-browser binding at all.
         let store = AccountStore(secureStore: InMemorySecureStore())
         try store.add(
             Account(
@@ -1143,6 +1192,11 @@ final class UniversalWatchlistHostDouble: UniversalWatchlistHost {
             ),
             token: "CURRENT-TOKEN"
         )
+        if let plexAccountToken, let account = store.loadAccounts().first {
+            var login = account.session(token: "CURRENT-TOKEN")
+            login.plexAccountToken = plexAccountToken
+            try store.replaceAuthenticatedSession(login, expected: account)
+        }
         store.setActiveAccountIDs([Self.accountID])
         let registry = ProviderRegistry()
         registry.register(.plex) { context in
@@ -1192,6 +1246,9 @@ private actor RuntimeWatchlistDestination: WatchlistReconciliationScopedApplying
     )
     private var entries: [WatchlistDestinationEntry]
     private var applied: [WatchlistDesiredState] = []
+    private var changes: [String: WatchlistDesiredState] = [:]
+    private var rejectsSignIn = false
+    private var storedEntry: (@Sendable (String) -> WatchlistDestinationEntry)?
     private var reads = 0
     private let preserveAdd: Bool
 
@@ -1209,10 +1266,14 @@ private actor RuntimeWatchlistDestination: WatchlistReconciliationScopedApplying
 
     func fetchEntries() async throws -> [WatchlistDestinationEntry] {
         reads += 1
+        if rejectsSignIn { throw WatchlistDestinationError.authenticationRequired }
         return entries
     }
 
     func fetchCount() -> Int { reads }
+    func setRejectsSignIn(_ rejects: Bool) { rejectsSignIn = rejects }
+    func storeWrites(as entry: @escaping @Sendable (String) -> WatchlistDestinationEntry) { storedEntry = entry }
+    func appliedChanges() -> [String: WatchlistDesiredState] { changes }
 
     func setEntries(_ entries: [WatchlistDestinationEntry]) {
         self.entries = entries
@@ -1232,7 +1293,12 @@ private actor RuntimeWatchlistDestination: WatchlistReconciliationScopedApplying
         _ desiredState: WatchlistDesiredState,
         to binding: WatchlistDestinationBinding
     ) async throws {
+        if rejectsSignIn { throw WatchlistDestinationError.authenticationRequired }
         applied.append(desiredState)
+        changes[binding.opaqueValue] = desiredState
+        guard let storedEntry else { return }
+        entries.removeAll { $0.binding == binding }
+        if desiredState == .present { entries.append(storedEntry(binding.opaqueValue)) }
     }
 
     func appliedStates() -> [WatchlistDesiredState] {

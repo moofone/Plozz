@@ -5,9 +5,9 @@ import Foundation
 import Observation
 import SeerService
 
-/// The browser lives for one signed-in library, unlike its replaceable destination stacks.
 @MainActor @Observable
 final class MacSearchState {
+    var focusRequest = 0
     struct Request: Equatable, Sendable {
         let term: String
         let scope: LibraryMatchScope
@@ -122,7 +122,7 @@ final class MacSearchState {
         let eligible = ([library] + library.additional).filter { $0.provider.kind != .subsonic }
         let search: (@Sendable (String) async throws -> MediaSearchPage)?
         let availability: (@Sendable (MediaItem) async -> MediaRequestAvailability?)?
-        if let seer = library.searchDiscovery?.seer, seer.isConfigured {
+        if let seer = library.searchDiscovery?.seer, seer.hasRequestDestination {
             search = { @MainActor term in
                 guard isCurrent() else { throw CancellationError() }
                 let page = try await seer.searchWithPeople(term)

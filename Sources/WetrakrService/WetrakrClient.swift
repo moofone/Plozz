@@ -62,7 +62,6 @@ actor WetrakrRequestGate {
     }
 
     private func scope(clientID: String, accessToken: String?, application: Bool = false) -> String {
-        // Opaque storage keys only; neither these fingerprints nor credentials are logged.
         WatchlistReconciliationIdentity.credential(
             (application ? "app" : "credential") + "\u{0}" + clientID + "\u{0}" + (accessToken ?? "")
         )
@@ -90,8 +89,8 @@ actor WetrakrRequestGate {
         emit("response operation=\(request.rawValue) status=\(response.statusCode)")
         let applicationExhausted = seconds(response, "X-App-Quota-Remaining") == 0
             || code == "APP_QUOTA_EXCEEDED"
-        let userExhausted = seconds(response, "X-Quota-Remaining") == 0
-            || seconds(response, "X-App-User-Quota-Remaining") == 0
+        // X-Quota-Remaining is advisory, even on an unrelated short-window 429.
+        let userExhausted = seconds(response, "X-App-User-Quota-Remaining") == 0
             || code == "QUOTA_EXCEEDED" || code == "APP_USER_QUOTA_EXCEEDED"
         let daily = applicationExhausted || userExhausted
         guard response.statusCode == 429 || daily else { return nil }
@@ -100,7 +99,6 @@ actor WetrakrRequestGate {
             .flatMap(Self.httpDate).map { max(0, $0.timeIntervalSince(serverNow)) }
         let delay: TimeInterval
         if daily {
-            // X-Quota-Reset is a duration, not a Unix timestamp.
             let midnight = (floor(serverNow.timeIntervalSince1970 / 86_400) + 1) * 86_400
             let reset = seconds(response, "X-Quota-Reset") ?? (midnight - serverNow.timeIntervalSince1970)
             delay = min(86_400, max(1, reset, retry ?? 0))

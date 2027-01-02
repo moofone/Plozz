@@ -10,8 +10,6 @@ public enum LiveTVChannelScanError: Error, Equatable, Sendable {
     case healthSaveFailed
 }
 
-/// A catalog entry that cannot be requested under the current transport policy.
-/// Its locator and headers are hashed, not retained in health/result data.
 public struct LiveTVChannelScanUnprobeable: Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -20,7 +18,7 @@ public struct LiveTVChannelScanUnprobeable: Identifiable, Sendable {
     public let reason: LiveTVChannelHealthReason
 
     fileprivate init(
-        channel: LiveTVPrototypeChannel, sourceIdentity: String,
+        channel: LiveTVChannel, sourceIdentity: String,
         reason: LiveTVChannelHealthReason, allowsHTTP: Bool, allowsLocalNetwork: Bool
     ) {
         id = channel.id
@@ -45,8 +43,6 @@ extension LiveTVChannelScanUnprobeable: CustomStringConvertible, CustomDebugStri
     public var debugDescription: String { description }
 }
 
-/// A provider-owned channel that will be probed through `ServerLiveTVProviding`
-/// without exposing stream URLs or credentials to the scanner.
 public struct LiveTVServerChannelScanTarget: Identifiable, Equatable, Sendable {
     public let id: String
     public let sourceID: String
@@ -75,7 +71,6 @@ public struct LiveTVServerChannelScanTarget: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A named channel-subset choice (such as a Smart Guide) for scoping a scan run.
 public struct LiveTVScanFilterOption: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -86,24 +81,10 @@ public struct LiveTVScanFilterOption: Identifiable, Equatable, Sendable {
         self.name = name
         self.channelIDs = channelIDs
     }
-
-    /// Defaults to a "Canada" filter when present (matching by name or Canada tag ID), else `nil` (All channels).
-    public static func defaultSelectionID(in options: [LiveTVScanFilterOption]) -> String? {
-        if let exact = options.first(where: { $0.name.caseInsensitiveCompare("Canada") == .orderedSame }) {
-            return exact.id
-        }
-        let canadaTagID = LiveTVFilterTagCatalog.tagID("Canada")
-        if let country = options.first(where: { $0.id == canadaTagID }) {
-            return country.id
-        }
-        return nil
-    }
 }
 
 public struct LiveTVChannelScanSource: Sendable {
     public let id: String
-    /// Opaque catalog/stream revision. Change it when refreshing or editing a
-    /// source; stable content fingerprints also allow health across app launches.
     public let generation: String
     public let targets: [LiveTVChannelScanTarget]
     public let serverTargets: [LiveTVServerChannelScanTarget]
@@ -128,10 +109,9 @@ public struct LiveTVChannelScanSource: Sendable {
         )
     }
 
-    /// Build from an enabled provider-backed Live TV server source (e.g., an IPTV account).
     public init(
         serverSource: LiveTVServerSource,
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         references: [String: LiveTVServerChannelReference],
         provider: any ServerLiveTVProviding
     ) throws {
@@ -156,9 +136,6 @@ public struct LiveTVChannelScanSource: Sendable {
                 claimsUltraHD: effectiveTags.contains(where: \.isUltraHighDefinition)
             ))
         }
-        // Keep server generation scoped to the account/source rather than the full
-        // channel list so adding/removing a single channel or viewing a lineup-filtered
-        // subset never invalidates saved scan results across 50k+ channel catalogs.
         try self.init(
             id: serverSource.id,
             generation: sourceIdentity,
@@ -201,11 +178,9 @@ public struct LiveTVChannelScanSource: Sendable {
         )
     }
 
-    /// Build from an already-authorized imported catalog. Stable content, not
-    /// download timestamps or channel order, scopes durable reachability.
     public init(
         source: LiveTVPlaylistSource,
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         additionalAllowedOrigins: Set<NetworkOrigin> = [],
         allowsHTTP: Bool = false,
         allowsLocalNetwork: Bool = false,
@@ -280,7 +255,6 @@ public struct LiveTVChannelScanProgress: Equatable, Sendable {
 
     public var fraction: Double { total == 0 ? 0 : Double(completed) / Double(total) }
 
-    /// Discovered resolution tiers ordered from highest to lowest, excluding zero counts.
     public var orderedDiscoveredLabels: [(label: LiveChannelResolutionLabel, count: Int)] {
         let order: [LiveChannelResolutionLabel] = [.ultraHD, .fullHD, .hd, .sd]
         return order.compactMap { label in
@@ -290,7 +264,6 @@ public struct LiveTVChannelScanProgress: Equatable, Sendable {
     }
 }
 
-/// Runtime presentation only; channel names and IDs never enter health storage.
 public struct LiveTVChannelScanRow: Identifiable, Equatable, Sendable {
     public enum Certification: Equatable, Sendable {
         case certified4K
@@ -352,6 +325,30 @@ public struct LiveTVChannelScanRow: Identifiable, Equatable, Sendable {
     }
 }
 
+final class LiveTVChannelHealthWriter: @unchecked Sendable {
+    private let store: any LiveTVChannelHealthStoring
+    private let writing = NSLock()
+    private let counting = NSLock()
+    private var issued = 0
+    private var newest = 0
+
+    init(store: any LiveTVChannelHealthStoring) { self.store = store }
+
+    func nextGeneration() -> Int { counting.withLock { issued += 1; return issued } }
+
+    func load() -> Result<[LiveTVChannelHealthRecord], any Error> {
+        writing.withLock { Result { try store.load() } }
+    }
+
+    func save(_ records: [LiveTVChannelHealthIdentity: LiveTVChannelHealthRecord], generation: Int) throws {
+        try writing.withLock {
+            guard generation > newest else { return }
+            try store.save(Array(records.values))
+            newest = generation
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class LiveTVChannelScanCoordinator {
@@ -364,7 +361,7 @@ public final class LiveTVChannelScanCoordinator {
     public private(set) var resultsRevision = 0
     public var isScanning: Bool { progress.map { !$0.isFinished && !$0.isCancelled } ?? false }
 
-    @ObservationIgnored private let store: any LiveTVChannelHealthStoring
+    @ObservationIgnored private let store: LiveTVChannelHealthWriter
     @ObservationIgnored private let probe: any LiveTVChannelProbing
     @ObservationIgnored private let qualityStore: LiveChannelMeasuredQualityStore
     @ObservationIgnored private let limits: LiveTVChannelScanLimits
@@ -377,6 +374,9 @@ public final class LiveTVChannelScanCoordinator {
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var pendingWrites = 0
+    @ObservationIgnored private var lastSavedAt: Date?
+    @ObservationIgnored private var backgroundSave: Task<Void, Never>?
+    private static let saveInterval: TimeInterval = 600
     @ObservationIgnored private var restoredDuringRun: Set<LiveTVChannelHealthIdentity> = []
 
     public init(
@@ -386,7 +386,7 @@ public final class LiveTVChannelScanCoordinator {
         limits: LiveTVChannelScanLimits = .init(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.store = store
+        self.store = LiveTVChannelHealthWriter(store: store)
         self.probe = probe ?? LiveTVChannelProbe(limits: limits, now: now)
         self.qualityStore = qualityStore
         self.limits = limits
@@ -395,8 +395,6 @@ public final class LiveTVChannelScanCoordinator {
 
     deinit { run?.cancel() }
 
-    /// Call before publishing any source/profile/catalog replacement. This
-    /// never reads or mutates the browser model, playback, favorites or mappings.
     public func bind(profileID: String, sources: [LiveTVChannelScanSource]) throws {
         do {
             try bind(Self.prepareCatalog(profileID: profileID, sources: sources))
@@ -413,7 +411,10 @@ public final class LiveTVChannelScanCoordinator {
         let profileID: String
         let sources: [String: LiveTVChannelScanSource]
         let healthIdentities: [String: [String: LiveTVChannelHealthIdentity]]
+        var savedRecords: Result<[LiveTVChannelHealthRecord], any Error>?
     }
+
+    nonisolated func loadSavedRecords() -> Result<[LiveTVChannelHealthRecord], any Error> { store.load() }
 
     nonisolated static func prepareCatalog(
         profileID: String, sources: [LiveTVChannelScanSource]
@@ -463,7 +464,7 @@ public final class LiveTVChannelScanCoordinator {
         sourceIDs = Set(newSources.keys)
         scanHiddenChannelIDs = []
         do {
-            let saved = try store.load()
+            let saved = try (prepared.savedRecords ?? store.load()).get()
             guard Set(saved.map(\.identity)).count == saved.count else {
                 throw LiveTVChannelScanError.healthLoadFailed
             }
@@ -483,7 +484,6 @@ public final class LiveTVChannelScanCoordinator {
         resultsRevision += 1
     }
 
-    /// Fence immediately when refresh/edit/removal starts, not when it finishes.
     public func invalidate(sourceID: String) {
         if progress?.sourceID == sourceID { cancel() }
         sources.removeValue(forKey: sourceID)
@@ -545,7 +545,6 @@ public final class LiveTVChannelScanCoordinator {
             - checkedChannelCount(sourceID: sourceID, onlyChannelIDs: onlyChannelIDs))
     }
 
-    /// Persists any buffered scan results immediately (e.g., when backgrounding the app).
     public func savePendingResults() {
         flush()
     }
@@ -740,7 +739,6 @@ public final class LiveTVChannelScanCoordinator {
         await run?.value
     }
 
-    /// Restores only scanner state. A manually hidden favorite stays hidden.
     public func restore(channelID: String) {
         guard let profileID else { return }
         for source in sources.values {
@@ -828,7 +826,6 @@ public final class LiveTVChannelScanCoordinator {
         return probed + serverProbed + unprobeable
     }
 
-    public func dismissIssue() { issue = nil }
     public func retrySaving() { flush() }
 
     nonisolated private static func check(
@@ -914,7 +911,7 @@ public final class LiveTVChannelScanCoordinator {
         case .uncertain: progress?.uncertain += 1
         }
         resultsRevision += 1
-        if pendingWrites >= 16 { flush() }
+        saveIfDue(batch: 16)
     }
 
     private func accept(
@@ -922,7 +919,6 @@ public final class LiveTVChannelScanCoordinator {
         source: LiveTVChannelScanSource, profileID: String
     ) {
         let key = identity(profileID: profileID, source: source, target: target)
-        // Uncertainty is visible, not hidden by a prior scan's verdict.
         records[key] = LiveTVChannelHealthRecord(
             identity: key, status: result.status, reason: result.reason, checkedAt: now(),
             isScanHidden: result.status == .unavailable && !restoredDuringRun.contains(key)
@@ -935,23 +931,55 @@ public final class LiveTVChannelScanCoordinator {
         case .uncertain: progress?.uncertain += 1
         }
         resultsRevision += 1
-        if pendingWrites >= 128 { flush() }
+        saveIfDue(batch: 128)
     }
 
     private func finish(token: UUID, cancelled: Bool) {
         guard runID == token else { return }
         flush()
+        qualityStore.flush()
         progress?.currentChannelName = nil
         progress?.isCancelled = cancelled || issue == .healthSaveFailed
         progress?.isFinished = !cancelled && issue != .healthSaveFailed
         run = nil
     }
 
-    private func flush() {
+    private func saveIfDue(batch: Int) {
+        guard pendingWrites >= batch, backgroundSave == nil,
+              lastSavedAt.map({ now().timeIntervalSince($0) >= Self.saveInterval }) ?? true else { return }
+        saveInBackground()
+    }
+
+    private func saveInBackground() {
         guard loaded, pendingWrites > 0 else { return }
+        let writing = pendingWrites, records = records, store = store, generation = store.nextGeneration()
+        pendingWrites = 0
+        lastSavedAt = now()
+        let owner = profileID
+        backgroundSave = Task { [weak self] in
+            let saved = await Task.detached(priority: .utility) {
+                do { try store.save(records, generation: generation); return true } catch { return false }
+            }.value
+            guard let self else { return }
+            self.backgroundSave = nil
+            guard self.loaded, self.profileID == owner else { return }
+            if saved {
+                if self.issue == .healthSaveFailed { self.issue = nil }
+                self.refreshHidden()
+                self.resultsRevision += 1
+            } else {
+                self.pendingWrites += writing
+                self.issue = .healthSaveFailed
+            }
+        }
+    }
+
+    private func flush() {
+        guard loaded, pendingWrites > 0 || backgroundSave != nil else { return }
         do {
-            try store.save(Array(records.values))
+            try store.save(records, generation: store.nextGeneration())
             pendingWrites = 0
+            lastSavedAt = now()
             if issue == .healthSaveFailed { issue = nil }
             refreshHidden()
             resultsRevision += 1

@@ -33,6 +33,9 @@
             let boundary = model.nextEpisodeBoundary(for: visibility)
             let listDeadline = model.nextMDBListRefresh
             Color.clear.frame(width: 0, height: 0)
+                .task(id: visibility.rowCustomization?.resolvedDefaults) {
+                    await model.refreshServerLayoutIfNeeded(for: visibility)
+                }
                 .task(id: boundary) {
                     guard let boundary else { return }
                     do {
@@ -54,8 +57,11 @@
 
     public struct UpcomingView<TrailingToolbar: ToolbarContent>: View {
         @Bindable private var model: UpcomingFeedModel
+        @Environment(\.mediaItemNavigator) private var navigate
+        @Environment(\.calendar) private var calendar
         @Environment(\.themePalette) private var palette
         @Environment(\.plozzMetrics) private var metrics
+        @Environment(\.plozzCardStyle) private var cardStyle
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var agendaSize = CGSize.zero
         @State private var dateScrollRequest: UUID?
@@ -66,10 +72,10 @@
             @State private var dateFocusRequest: UUID?
             @State private var displayedWeek = Calendar.current.startOfDay(for: Date())
             @State private var headerHeight: CGFloat = 0
+            private let headerSpacing = PlozzTheme.Spacing.medium + PlozzTheme.Spacing.xxSmall
             @FocusState private var calendarIsFocused: Bool
         #elseif os(iOS)
             @Environment(\.horizontalSizeClass) private var sizeClass
-            @Environment(\.plozzCardStyle) private var cardStyle
             @State private var availableSize = CGSize.zero
             @State private var calendarIsMinimized = false
             @State private var scrollPosition = ScrollPosition(
@@ -82,6 +88,16 @@
         @State private var showingCalendar = false
         private let interval: DateInterval
         private let trailingToolbar: TrailingToolbar
+        #if os(tvOS)
+        private var showsLegacyAgenda = false
+
+        // Only hosted and remote regression fixtures opt into the old date rails.
+        func standardAgenda() -> Self {
+            var view = self
+            view.showsLegacyAgenda = true
+            return view
+        }
+        #endif
 
         public init(
             model: UpcomingFeedModel, interval: DateInterval,
@@ -96,41 +112,153 @@
         where TrailingToolbar == ToolbarItemGroup<EmptyView> {
             self.model = model
             self.interval = interval
-            // EmptyView itself only conforms to ToolbarContent on OS 27 and later.
             self.trailingToolbar = ToolbarItemGroup(placement: .topBarTrailing) { EmptyView() }
         }
 
         public var body: some View {
+            #if os(iOS)
+            page.background { AppBackground(palette: palette) }
+            #else
+            page
+            #endif
+        }
+
+        @ViewBuilder private var page: some View {
+            #if os(iOS)
+            Group {
+                if model.layout == .timeline {
+                    timeline
+                } else {
+                    VStack(spacing: 8) { calendarPage(calendarPeriod) }
+                        .navigationTitle(Text(verbatim: ""))
+                        .toolbarTitleDisplayMode(.inlineLarge)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .topBarTrailing) { UpcomingFilterMenu(model: model) }
+                            .plozziOSPageActions()
+                            trailingToolbar
+                        }
+                }
+            }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { layoutPicker } }
+            .tint(palette.primaryText)
+            #elseif os(tvOS)
+            if showsLegacyAgenda { timeline } else { tvCalendar }
+            #else
+            timeline
+            #endif
+        }
+
+        #if os(tvOS)
+        private var tvCalendar: some View {
+            VStack(alignment: .leading, spacing: PlozzTheme.Spacing.medium) {
+                calendarPage(UpcomingPeriod(selected: selectedDay, month: true, interval: calendarInterval, calendar: calendar))
+                if model.canUndoHide {
+                    Button("Undo hide", action: model.undoHide)
+                }
+            }
+            .padding(.horizontal, PlozzTheme.Metrics.screenPadding)
+            .padding(.leading, navigationInset)
+            .safeAreaPadding(.top, topNavigationInsets.top)
+            .safeAreaPadding(.vertical, PlozzTheme.Spacing.medium)
+            .tint(palette.primaryText)
+        }
+        #endif
+
+        #if os(iOS)
+        private var layoutPicker: some View {
+            Menu {
+                Picker("View", selection: $model.layout) {
+                    ForEach([UpcomingFeedModel.Layout.timeline, .week, .month], id: \.self) {
+                        layoutTitle($0).tag($0)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 6) {
+                    layoutTitle(model.layout)
+                    Image(systemName: "chevron.down").imageScale(.small)
+                }
+                .fontWeight(.semibold)
+                .fixedSize()
+            }
+            .accessibilityLabel("View")
+            .accessibilityValue(layoutTitle(model.layout))
+            .accessibilityIdentifier("upcoming.layout")
+        }
+
+        private func layoutTitle(_ layout: UpcomingFeedModel.Layout) -> Text {
+            switch layout {
+            case .timeline: Text("Timeline")
+            case .week: Text("Week")
+            case .month: Text("Month")
+            }
+        }
+
+        private var calendarPeriod: UpcomingPeriod {
+            UpcomingPeriod(selected: selectedDay, month: model.layout == .month, interval: interval, calendar: calendar)
+        }
+        #endif
+
+        #if os(iOS) || os(tvOS)
+        @ViewBuilder private func calendarPage(_ period: UpcomingPeriod) -> some View {
+            let slotWidth = metrics.cardSlotWidth(for: .poster, cardStyle: cardStyle)
+            UpcomingReleaseCalendar(
+                period: period, releases: upcomingAgendaReleases(model.visibleReleases),
+                selected: $selectedDay,
+                maximumCardWidth: slotWidth, posterFraction: metrics.posterWidth / slotWidth,
+                navigate: { navigate?($0) }, hide: model.hide, droppedShows: model.droppedShows
+            ) { release in
+                PosterCardView(item: release.item, style: .poster) {}
+                    .artworkOnly(cornerRadius: 8, playbackTextSize: 0, playbackInset: 0,
+                                 showsPlaybackIndicators: false, showsCornerStatus: false)
+            } card: { release, width in
+                UpcomingReleaseCard(release: release)
+                    .environment(\.plozzMetrics, metrics.scalingPosters(by: width / slotWidth))
+                    .environment(\.plozzCardCaptionView, .home)
+                    .frame(width: width)
+                    .navigationEntryFocus(release.date >= selectedDay ? .content : nil)
+            } entryMarker: {
+                AnyView(Color.clear.navigationEntryFocus(.content))
+            } filters: {
+                AnyView(UpcomingFilterMenu(model: model).buttonBorderShape(.circle))
+            } status: {
+                UpcomingFeedStatus(model: model)
+            }
+            .environment(\.plozzArtworkArea, .homeRows)
+            .plozzActionButton(role: .secondary)
+            .onAppear { model.refreshIfStale() }
+            #if os(iOS)
+            if model.canUndoHide {
+                Button("Undo hide", action: model.undoHide)
+            }
+            #endif
+        }
+        #endif
+
+        @ViewBuilder private var timeline: some View {
             let visibleReleases = upcomingAgendaReleases(model.visibleReleases)
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .top, spacing: 0) {
                         ScrollView {
                             #if os(tvOS)
-                            VStack(alignment: .leading, spacing: 20) {
-                                HStack {
+                            VStack(alignment: .leading, spacing: headerSpacing) {
+                                let header = HStack(spacing: 32) {
                                     Text("Upcoming").font(.title.bold())
                                     Spacer()
-                                    toolbarControls
-                                }
-                                .plozzActionButton(role: .secondary)
-                                .focusSection()
-                                .navigationEntryFocus(.fallback)
-                                .id("upcoming.header")
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                                UpcomingTVAgenda(
-                                    model: model,
-                                    selectedDay: Binding(get: { selectedDay }, set: requestDateScroll),
-                                    displayedWeek: $displayedWeek,
-                                    interval: calendarInterval, hasReleases: !visibleReleases.isEmpty,
-                                    minimumLastDayHeight: visibleReleases.isEmpty
-                                        ? max(0, agendaHeight - headerHeight - 20) : agendaHeight,
-                                    contentWidth: agendaContentWidth,
-                                    focusRequest: dateFocusRequest,
-                                    onFocusRequestHandled: { request in
-                                        if dateFocusRequest == request { dateFocusRequest = nil }
+                                    HStack(spacing: 20) {
+                                        calendarButton
+                                        UpcomingFilterMenu(model: model)
                                     }
-                                )
+                                }
+                                header
+                                    .plozzActionButton(role: .secondary)
+                                    .focusSection()
+                                    .navigationEntryFocus(.fallback)
+                                    .id("upcoming.header")
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0.rounded() }
+                                timelineAgenda(visibleReleases)
                             }
                             .padding(.vertical)
                             .padding(.horizontal, PlozzTheme.Metrics.screenPadding + metrics.railShadowClearance)
@@ -164,7 +292,7 @@
                             }
                         }
                         .frame(minWidth: 0, maxWidth: .infinity)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { agendaSize = $0 }
+                        .onGeometryChange(for: CGSize.self) { roundedSize($0.size) } action: { agendaSize = $0 }
                         .contentMargins(.horizontal, agendaInset, for: .scrollContent)
                         .contentMargins(.vertical, 16, for: .scrollContent)
                         .scrollPosition($scrollPosition, anchor: .top)
@@ -178,6 +306,7 @@
                             todayDetent.phaseChanged(to: newPhase)
                         }
                         .modifier(UpcomingScrollEdge())
+                        .onChange(of: visibleReleases.map(\.id)) { todayDetent.holdPositionForContentChange() }
                         .task(id: agendaSize.width) {
                             guard agendaSize.width > 0, !hasScrolledAgenda, dateScrollRequest == nil else { return }
                             await Task.yield()
@@ -186,7 +315,6 @@
                         }
                         .task(id: dateScrollRequest) {
                             guard let request = dateScrollRequest else { return }
-                            // Mount empty date targets before issuing the animated command.
                             await Task.yield()
                             guard !Task.isCancelled, dateScrollRequest == request, !hasScrolledAgenda else { return }
                             todayDetent.scrollToDate {
@@ -196,8 +324,7 @@
                         #else
                         .frame(maxWidth: .infinity)
                         .navigationEntryFocus(model.isLoading && visibleReleases.isEmpty ? .pending : nil)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { agendaSize = $0 }
-                        // Reserve focus lift inside the scroll clip without moving the row keyline.
+                        .onGeometryChange(for: CGSize.self) { roundedSize($0.size) } action: { agendaSize = $0 }
                         .padding(.horizontal, -metrics.railShadowClearance)
                         .task(id: dateScrollRequest) {
                             guard let request = dateScrollRequest else { return }
@@ -222,7 +349,7 @@
                         }
                         #endif
                     }
-                    if model.lastHiddenTitle != nil {
+                    if model.canUndoHide {
                         Button("Undo hide", action: model.undoHide)
                             #if os(tvOS)
                             .padding(.horizontal, PlozzTheme.Metrics.screenPadding)
@@ -298,6 +425,10 @@
                     .presentationCompactAdaptation(.popover)
             }
             #endif
+        }
+
+        nonisolated private func roundedSize(_ size: CGSize) -> CGSize {
+            CGSize(width: size.width.rounded(), height: size.height.rounded())
         }
 
         private var agendaHeight: CGFloat {
@@ -395,12 +526,22 @@
         #endif
 
         #if os(tvOS)
-            private var toolbarControls: some View {
-                HStack(spacing: 20) {
-                    calendarButton
-                    UpcomingFilterMenu(model: model)
+        private func timelineAgenda(_ visibleReleases: [UpcomingRelease]) -> some View {
+            UpcomingTVAgenda(
+                model: model,
+                selectedDay: Binding(get: { selectedDay }, set: requestDateScroll),
+                displayedWeek: $displayedWeek,
+                interval: calendarInterval, hasReleases: !visibleReleases.isEmpty,
+                minimumLastDayHeight: visibleReleases.isEmpty
+                    ? max(0, agendaHeight - headerHeight - headerSpacing) : agendaHeight,
+                contentWidth: agendaContentWidth,
+                focusRequest: dateFocusRequest,
+                onFocusRequestHandled: { request in
+                    if dateFocusRequest == request { dateFocusRequest = nil }
                 }
-            }
+            )
+        }
+
         #endif
     }
 
@@ -449,7 +590,7 @@
         #endif
     }
 
-    private struct UpcomingFeedStatus: View {
+    struct UpcomingFeedStatus: View {
         let model: UpcomingFeedModel
         @Environment(\.plozzSeerConnected) private var seerConnected
 
@@ -601,8 +742,6 @@
             columns: [GridItem], metrics: PlozzMetrics, width: CGFloat
         ) -> some View {
             #if os(iOS)
-            // Date targets must stay mounted when scrolling through history.
-            // The poster grids still create their rows lazily.
             VStack(alignment: .leading, spacing: 28) {
                 dateGroupContent(days, groups: groups, columns: columns, metrics: metrics, width: width)
             }
@@ -637,7 +776,10 @@
                                         onFocusRequestHandled: onFocusRequestHandled
                                     )
                                         .frame(width: width)
-                                        .contextMenu { Button("Hide title") { model.hide(release) } }
+                                        .contextMenu {
+                                            RemoveFromUpcomingButton { model.hide(release) }
+                                            DropShowMenuButton(item: release.item, model: model.droppedShows)
+                                        }
                                         .navigationEntryFocus(day >= selectedDay ? .content : nil)
                                 }
                             }
@@ -690,7 +832,10 @@
                     UpcomingReleaseCard(release: release)
                         .environment(\.plozzMetrics, metrics)
                         .frame(width: width)
-                        .contextMenu { Button("Hide title") { model.hide(release) } }
+                        .contextMenu {
+                            RemoveFromUpcomingButton { model.hide(release) }
+                            DropShowMenuButton(item: release.item, model: model.droppedShows)
+                        }
                         .navigationEntryFocus(Calendar.current.startOfDay(for: release.date) >= selectedDay ? .content : nil)
                 }
             }
@@ -700,6 +845,7 @@
     public struct UpcomingHomeRow: View {
         public let title: Text
         public let releases: [UpcomingRelease]
+        private let remove: (@MainActor (MediaItem) -> Void)?
         public let onSeeAll: (() -> Void)?
         private let onFocusEntered: (() -> Void)?
         private let onFocusChange: ((MediaItem?) -> Void)?
@@ -721,6 +867,7 @@
         public init(
             title: Text = Text("Upcoming"),
             releases: [UpcomingRelease],
+            model: UpcomingFeedModel? = nil,
             layout: CollectionSection.CardStyle? = nil, spoilers: SpoilerSettings = .default,
             isShowcase: Bool = false,
             onFocusEntered: (() -> Void)? = nil,
@@ -730,6 +877,16 @@
         ) {
             self.title = title
             self.releases = releases
+            if let model, let scope = model.scopeKey {
+                self.remove = { item in
+                    guard model.scopeKey == scope,
+                          let release = releases.first(where: { $0.item.stablePresentationID == item.stablePresentationID })
+                    else { return }
+                    model.hide(release)
+                }
+            } else {
+                self.remove = nil
+            }
             self.layout = layout
             self.spoilers = spoilers
             self.isShowcase = isShowcase
@@ -741,6 +898,7 @@
 
         public var body: some View {
             rail
+                .environment(\.removeFromUpcoming, remove)
                 .environment(\.plozzShowsProgressBars, false)
                 .environment(\.plozzShowsUnwatchedEpisodeCount, false)
                 .environment(\.plozzWatchStatusIndicator, .hidden)
@@ -774,16 +932,32 @@
                     #endif
                 }
                 #if os(tvOS)
-                .task(id: focusedRelease) {
-                    guard let focusedRelease, let onFocusChange else { return }
-                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                    onFocusChange(releases.first { $0.id == focusedRelease }?.item)
-                }
+                .modifier(ReleaseFocusReport(
+                    focusedRelease: $focusedRelease, releases: releases, onFocusChange: onFocusChange
+                ))
                 #endif
             } else {
                 standardRail
             }
         }
+
+        #if os(tvOS)
+        private struct ReleaseFocusReport: ViewModifier {
+            @Binding var focusedRelease: UpcomingRelease.ID?
+            let releases: [UpcomingRelease]
+            let onFocusChange: ((MediaItem?) -> Void)?
+            @Environment(\.plozzPrefersFlatCompositing) private var legacyTV
+
+            func body(content: Content) -> some View {
+                content.task(id: focusedRelease) { [focusedRelease] in
+                    guard let focusedRelease, let onFocusChange else { return }
+                    let delay = MediaRowView.focusReportMilliseconds(legacyShowcase: legacyTV)
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    onFocusChange(releases.first { $0.id == focusedRelease }?.item)
+                }
+            }
+        }
+        #endif
 
         private func reportFocus(_ focused: Bool, release: UpcomingRelease) {
             #if os(tvOS)
@@ -977,7 +1151,6 @@
                 )
                 .datePickerStyle(.graphical)
                 .labelsHidden()
-                // A toolbar popover otherwise proposes the button's narrow width.
                 .frame(width: 320)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding([.top, .bottom, .trailing], 16)

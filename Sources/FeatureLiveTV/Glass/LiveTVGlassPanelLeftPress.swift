@@ -2,14 +2,6 @@
 import SwiftUI
 import UIKit
 
-/// Left in the right channel panel (I1, I3), decided BEFORE the focus engine moves.
-///
-/// A `.onMoveCommand` handler that reads `@FocusState` races the same press's native focus move: under load it saw the focus after
-/// the move, so Left from Watch (native: to Remind Me) closed the panel. A press recognizer sees the press first, reads the focus the
-/// press starts from, and consumes it only when that focus is the panel's first control or an Upcoming row
-/// (`LiveTVGlassPanelLeftPress`). Left between buttons is left to native focus.
-///
-/// Put `LiveTVGlassPanelLeftPressObserver` in the panel's background and `.liveTVGlassLeftPressStop(_:)` on the controls that close it.
 struct LiveTVGlassPanelLeftPressObserver: UIViewRepresentable {
     let onClose: () -> Void
 
@@ -47,7 +39,6 @@ struct LiveTVGlassPanelLeftPressObserver: UIViewRepresentable {
             recognizer = nil
         }
 
-        /// The registered stop the focus engine is on right now, from the focused item's frame against each stop's anchor.
         @MainActor
         static func stop(inWindow window: UIWindow) -> LiveTVGlassPanelLeftPress.Stop? {
             guard let item = UIFocusSystem.focusSystem(for: window)?.focusedItem,
@@ -64,8 +55,6 @@ struct LiveTVGlassPanelLeftPressObserver: UIViewRepresentable {
             for subview in view.subviews { collectAnchors(in: subview, visit) }
         }
 
-        /// The focused item's frame in the window. SwiftUI's focus items are often virtual (no `UIView`): their frame is in the
-        /// coordinates of their container, or of the hosting view when none is exposed.
         private static func windowFrame(of item: any UIFocusItem, in window: UIWindow) -> CGRect? {
             if let view = item as? UIView { return view.window === window ? view.convert(view.bounds, to: window) : nil }
             var environment = item.parentFocusEnvironment
@@ -88,7 +77,6 @@ struct LiveTVGlassPanelLeftPressObserver: UIViewRepresentable {
         }
     }
 
-    /// Consumes Left when the focus it starts from closes the panel; otherwise it fails at once and native focus moves.
     private final class LeftPressRecognizer: UIGestureRecognizer {
         private let startingStop: () -> LiveTVGlassPanelLeftPress.Stop?
         private let onClose: () -> Void
@@ -128,7 +116,6 @@ struct LiveTVGlassPanelLeftPressObserver: UIViewRepresentable {
         override func reset() { consumedPress = nil }
     }
 
-    /// An invisible view behind a control that marks it as a stop the Left press closes the panel from.
     final class StopAnchorView: UIView {
         var stop: LiveTVGlassPanelLeftPress.Stop = .firstControl
     }
@@ -148,7 +135,6 @@ private struct LiveTVGlassLeftPressStopAnchor: UIViewRepresentable {
 }
 
 extension View {
-    /// Marks this control as a stop a Left press closes the channel panel from (the first control, an Upcoming row).
     func liveTVGlassLeftPressStop(_ stop: LiveTVGlassPanelLeftPress.Stop?) -> some View {
         background { if let stop { LiveTVGlassLeftPressStopAnchor(stop: stop).allowsHitTesting(false).accessibilityHidden(true) } }
     }

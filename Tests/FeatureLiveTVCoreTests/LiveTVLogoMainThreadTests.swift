@@ -22,21 +22,21 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
 
     // MARK: Fixtures
 
-    private func lineup(_ count: Int = 43_000) -> [LiveTVPrototypeChannel] {
+    private func lineup(_ count: Int = 43_000) -> [LiveTVChannel] {
         (0..<count).map { index in
             let name: String
-            var groups = ["CA| GENERAL EN"]
+            var groups = ["CA| ENTERTAINMENT EN"]
             switch index % 12 {
             case 0:
                 name = "US ESPN+ \(index % 400) Team \(index) vs Team \(index + 1) Nov \(index % 28 + 1) 5:00pm ET (2026-11-\(String(format: "%02d", index % 28 + 1)) 17:00)"
-                groups = ["US| ESPN+ PPV"]
+                groups = ["US| ESPN+ EVENTS PPV"]
             case 1:
                 name = "US: NBA \(index % 30): Boston Celtics vs Miami Heat (2026-11-18 19:00)"
                 groups = ["US| NBA"]
             case 2, 3: name = "CA EN: CBC CITY\(index % 60) HD"
             default: name = "CA EN: NETWORK \(index) HD"
             }
-            return LiveTVPrototypeChannel(
+            return LiveTVChannel(
                 id: "server-channel-\(index)", number: index + 1, name: name, category: groups[0], symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", playlistSourceID: Self.sourceID, groups: groups)
         }
@@ -82,7 +82,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
     }
 
     /// A result for every channel of `channels` (and `extra` stale records), as a settled lineup leaves the store.
-    private func seed(_ store: LiveTVChannelLogoStore, for channels: [LiveTVPrototypeChannel], extra: Int = 12_000) {
+    private func seed(_ store: LiveTVChannelLogoStore, for channels: [LiveTVChannel], extra: Int = 12_000) {
         let date = Date(timeIntervalSince1970: 1_794_050_400)
         var matches: [LiveTVChannelLogoIdentity: LiveTVChannelLogoMatch] = [:]
         var wikidata: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
@@ -209,7 +209,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         seed(service.store, for: channels, extra: 0)
         service.store.flush()
         let before = storedCount(service.store)
-        let model = LiveTVPrototypeModel(channels: [], logoService: service)
+        let model = LiveTVModel(channels: [], logoService: service)
 
         // The launch applies the few rows saved last time first, then the provider's lineup arrives.
         try model.replaceChannels(Array(channels.prefix(150)), isCompleteLineup: false)
@@ -333,7 +333,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
 
     func testASecondFullPassOverAnUnchangedLineupAndStoreDoesNoWork() async throws {
         var channels = lineup(2_000).map { channel in
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: channel.id, number: channel.number, name: channel.name, category: channel.category, symbol: channel.symbol,
                 accent: channel.accent, source: channel.source, tagline: channel.tagline, playlistSourceID: channel.playlistSourceID,
                 groups: channel.groups, guideLogoURL: URL(string: "https://icons.example/\(channel.number % 700).png"))
@@ -342,7 +342,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         let work = Work()
         let first = makeService(writeDelay: 0.2, name: "relaunch", work: work)
         seed(first.store, for: channels, extra: 0)
-        let model = LiveTVPrototypeModel(channels: channels, logoService: first)
+        let model = LiveTVModel(channels: channels, logoService: first)
         for _ in 0..<400 where model.isResolvingLogos { try await Task.sleep(for: .milliseconds(20)) }
         try await Task.sleep(for: .milliseconds(700))
         first.store.flush()
@@ -354,7 +354,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         let second = makeService(writeDelay: 0.2, name: "relaunch", work: relaunchWork)
         report("RELAUNCHDEBUG loaded=\(second.store.isLoaded) icon0=\(String(describing: second.store.iconSize(for: URL(string: "https://icons.example/5.png")!))) records=\(second.store.syncSnapshot().count)")
         let baseline = second.store.writeCount
-        let again = LiveTVPrototypeModel(channels: [], logoService: second)
+        let again = LiveTVModel(channels: [], logoService: second)
         try again.replaceChannels(Array(channels.prefix(150)), isCompleteLineup: false)
         try again.replaceChannels(channels, isCompleteLineup: true)
         for _ in 0..<400 where again.isResolvingLogos { try await Task.sleep(for: .milliseconds(20)) }
@@ -393,20 +393,20 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
     // MARK: Identity
 
     func testAnEventChannelKeepsItsIdentityWhenTheProviderRenamesItForTheNextEvent() {
-        func event(_ name: String, _ group: String) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func event(_ name: String, _ group: String) -> LiveTVChannel {
+            LiveTVChannel(
                 id: "e", number: 1, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 playlistSourceID: Self.sourceID, groups: [group])
         }
-        let first = LiveTVChannelLogoIdentity(channel: event("US ESPN+ 056 Grand Slam of Curling National Nov 17 3:00pm ET (2026-11-17 15:00)", "US| ESPN+ PPV"))
-        let second = LiveTVChannelLogoIdentity(channel: event("US ESPN+ 056 Western Carolina vs Cincinnati Nov 18 5:00pm ET (2026-11-18 17:00)", "US| ESPN+ PPV"))
+        let first = LiveTVChannelLogoIdentity(channel: event("US ESPN+ 056 Grand Slam of Curling National Nov 17 3:00pm ET (2026-11-17 15:00)", "US| ESPN+ EVENTS PPV"))
+        let second = LiveTVChannelLogoIdentity(channel: event("US ESPN+ 056 Western Carolina vs Cincinnati Nov 18 5:00pm ET (2026-11-18 17:00)", "US| ESPN+ EVENTS PPV"))
         XCTAssertEqual(first, second, "the logo of an event channel is its broadcaster's, not the event's")
         let nba1 = LiveTVChannelLogoIdentity(channel: event("US: NBA 05: Boston Celtics vs Miami Heat (2026-11-18 19:00)", "US| NBA"))
         let nba2 = LiveTVChannelLogoIdentity(channel: event("US: NBA 05: Denver Nuggets vs Utah Jazz (2026-11-19 19:00)", "US| NBA"))
         XCTAssertEqual(nba1, nba2)
-        let renamed = LiveTVChannelLogoIdentity(channel: LiveTVPrototypeChannel(
+        let renamed = LiveTVChannelLogoIdentity(channel: LiveTVChannel(
             id: "e", number: 1, name: "CA EN: CTV CALGARY", category: "x", symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: Self.sourceID))
-        let regular = LiveTVChannelLogoIdentity(channel: LiveTVPrototypeChannel(
+        let regular = LiveTVChannelLogoIdentity(channel: LiveTVChannel(
             id: "e", number: 1, name: "CA EN: CTV EDMONTON", category: "x", symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: Self.sourceID))
         XCTAssertNotEqual(renamed, regular, "an ordinary channel's identity still follows its name")
     }
@@ -424,7 +424,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         let requests = channels.map(LiveTVLogoRequest.init(channel:))
         XCTAssertTrue(service.pendingRequests(requests).isEmpty, "every channel has a stored result for its inputs")
 
-        let model = LiveTVPrototypeModel(channels: channels, logoService: service)
+        let model = LiveTVModel(channels: channels, logoService: service)
         for _ in 0..<400 where model.isResolvingLogos { try await Task.sleep(for: .milliseconds(25)) }
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertFalse(model.isResolvingLogos)
@@ -440,7 +440,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         var edited = channels
         let target = 4_321
         let old = edited[target]
-        edited[target] = LiveTVPrototypeChannel(
+        edited[target] = LiveTVChannel(
             id: old.id, number: old.number, name: "CA EN: BRAND NEW NETWORK HD", category: old.category, symbol: old.symbol,
             accent: old.accent, source: old.source, tagline: old.tagline, playlistSourceID: old.playlistSourceID, groups: old.groups)
 
@@ -469,8 +469,8 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         // the priority order built twice, and a sports parse of every channel.
         let legacyWrite = clock.measure { _ = LegacyReplica.encodeWholeStore(service.store) }
         let legacyOrder = clock.measure {
-            _ = LiveTVPrototypeModel.logoPriorityOrder(channels: channels, visible: [], favoriteIDs: [])
-            _ = LiveTVPrototypeModel.logoPriorityOrder(channels: channels, visible: [], favoriteIDs: [])
+            _ = LiveTVModel.logoPriorityOrder(channels: channels, visible: [], favoriteIDs: [])
+            _ = LiveTVModel.logoPriorityOrder(channels: channels, visible: [], favoriteIDs: [])
             _ = channels.compactMap { LiveTVSportsEventParser.parse($0.name, groups: $0.groups ?? []) }
             _ = channels.map(LiveTVLogoRequest.init(channel:))
         }
@@ -482,7 +482,7 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         }
 
         // The app's path: an empty model, the catalogue derived in the background, then the lineup applied.
-        let model = LiveTVPrototypeModel(channels: [], preferencesStore: Preferences(), logoService: service)
+        let model = LiveTVModel(channels: [], preferencesStore: Preferences(), logoService: service)
         let monitor = StallMonitor()
         monitor.start()
         let prepare = await clock.measure { await model.prepareCatalog(channels: channels) }
@@ -551,12 +551,12 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         var ids = Set<String>()
         time("idSet") { ids = Set(channels.map(\.id)) }
         var order: [String] = []
-        time("numberingOrder") { order = LiveTVPrototypeModel.numberingOrder(channels) }
+        time("numberingOrder") { order = LiveTVModel.numberingOrder(channels) }
         var numbers = LiveTVStableChannelNumbers.empty
         time("assigning") { numbers = LiveTVStableChannelNumbers.empty.assigning(orderedChannelIDs: order, at: Date()) }
         time("numbersEqual") { _ = numbers == LiveTVStableChannelNumbers.empty }
         var numbered = channels
-        time("renumbered") { numbered = LiveTVPrototypeModel.renumbered(channels, using: numbers) }
+        time("renumbered") { numbered = LiveTVModel.renumbered(channels, using: numbers) }
         time("channelsEqual") { _ = numbered == channels }
         time("channelsEqualSame") { _ = channels == channels }
         time("placeholders") { _ = LiveTVLogoPlaceholders.placeholders(in: channels) }

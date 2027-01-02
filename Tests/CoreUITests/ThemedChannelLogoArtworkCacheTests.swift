@@ -21,11 +21,6 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func fixture(_ name: String) throws -> Data {
-        let dir = try XCTUnwrap(Bundle.module.url(forResource: "LogoRule", withExtension: nil, subdirectory: "Fixtures"))
-        return try Data(contentsOf: dir.appendingPathComponent(name))
-    }
-
     private struct Counters: Equatable {
         let decode: Int, prepared: Int, load: Int, save: Int, files: Int
     }
@@ -37,16 +32,17 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
             files: (try? FileManager.default.contentsOfDirectory(atPath: directory.path).count) ?? 0)
     }
 
-    private let identity = ThemedChannelLogoIdentity(url: URL(string: "https://example.test/cbc.png")!, providerRequestsDarkBackground: false)
+    private let identity = ThemedChannelLogoIdentity(url: URL(string: "https://example.test/logo.png")!, providerRequestsDarkBackground: false)
 
     func testWriterBuildsBothThemesAndLookupHitsWithoutForbiddenWork() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 10)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         XCTAssertEqual(cache.store(identity: identity, logoData: { data }), .built)
 
         let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: data))
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {
-            let expected = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: theme)
+            let expected = ThemedChannelLogoArtworkCache.guideSized(
+                ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: theme))
             let hit = try XCTUnwrap(cache.prepared(for: identity, theme: theme))
             XCTAssertEqual(hit.isDark, expected.isDark)
             XCTAssertEqual(hit.needsTextFallback, expected.needsTextFallback)
@@ -76,14 +72,14 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
 
     func testFlagIsPartOfIdentity() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 10)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         cache.store(identity: identity, logoData: { data })
         let flagged = ThemedChannelLogoIdentity(url: identity.url, providerRequestsDarkBackground: true)
         XCTAssertNil(cache.prepared(for: flagged, theme: .dark))
     }
 
     func testRestoreUsesPersistedValuesWithoutRecompute() throws {
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         ThemedChannelLogoArtworkCache(capacity: 10).store(identity: identity, logoData: { data })
 
         let fresh = ThemedChannelLogoArtworkCache(capacity: 10)
@@ -108,7 +104,7 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
 
     func testCapacityDropsOldestFirst() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 2)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         let ids = (0..<3).map {
             ThemedChannelLogoIdentity(url: URL(string: "https://example.test/\($0).png")!, providerRequestsDarkBackground: false)
         }
@@ -120,7 +116,7 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
 
     func testRequiredLogosAreNeverEvictedAndOthersGoOldestFirst() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 2)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         let ids = (0..<4).map {
             ThemedChannelLogoIdentity(url: URL(string: "https://example.test/req\($0).png")!, providerRequestsDarkBackground: false)
         }
@@ -135,7 +131,7 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
 
     func testMoreRequiredLogosThanCapacityAreAllKept() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 2)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         let ids = (0..<6).map {
             ThemedChannelLogoIdentity(url: URL(string: "https://example.test/all\($0).png")!, providerRequestsDarkBackground: false)
         }
@@ -145,9 +141,35 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
         XCTAssertTrue(ids.allSatisfy(cache.contains))
     }
 
+    /// Every logo of a lineup is kept until the app ends, so none may keep a source-sized bitmap.
+    func testKeptLogosAreNoLargerThanTheGuideDraws() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 1_000, height: 500), format: format).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 20, y: 20, width: 400, height: 460))
+            context.cgContext.fillEllipse(in: CGRect(x: 580, y: 20, width: 400, height: 460))
+        }
+        let cache = ThemedChannelLogoArtworkCache(capacity: 10)
+        XCTAssertEqual(cache.store(identity: identity, logoData: { source }), .built)
+        let box = ThemedChannelLogoArtworkCache.guidePixelBox
+        let relaunched = ThemedChannelLogoArtworkCache(capacity: 10)
+        XCTAssertTrue(relaunched.restoreFromStore(identity: identity))
+        for kept in [cache, relaunched] {
+            for theme in [ChannelLogoExtraction.Theme.dark, .light] {
+                let logo = try XCTUnwrap(kept.prepared(for: identity, theme: theme))
+                let image = try XCTUnwrap(logo.image.cgImage)
+                XCTAssertLessThanOrEqual(CGFloat(image.width), box.width)
+                XCTAssertLessThanOrEqual(CGFloat(image.height), box.height)
+                XCTAssertEqual(Double(image.width) / Double(image.height), logo.aspect, accuracy: 0.03)
+            }
+        }
+    }
+
     func testKnownUnpreparedSkipsTheDiskProbe() throws {
         let cache = ThemedChannelLogoArtworkCache(capacity: 10)
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         cache.store(identity: identity, knownUnprepared: true, logoData: { data })
         XCTAssertEqual(cache.preparedStoreProbeCount, 0)
         let other = ThemedChannelLogoIdentity(url: URL(string: "https://example.test/probe.png")!, providerRequestsDarkBackground: false)
@@ -159,7 +181,7 @@ final class ThemedChannelLogoArtworkCacheTests: XCTestCase {
         let cache = ThemedChannelLogoArtworkCache(capacity: 10)
         let first = URL(string: "https://example.test/net-a.png")!
         let second = URL(string: "https://example.test/net-b.png")!
-        let datas = [first: try fixture("CBC_16644.png"), second: try fixture("CBC_16644.png")]
+        let datas = [first: SyntheticLogo.darkWordmark.png, second: SyntheticLogo.darkWordmark.png]
         let id = ThemedChannelLogoIdentity(url: first, providerRequestsDarkBackground: false)
         XCTAssertEqual(cache.storeNetworkLogo(identity: id, variants: [first, second], variantData: { datas[$0] }), .built)
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {

@@ -2,8 +2,6 @@ import CoreModels
 import Foundation
 import MetadataKit
 
-/// Identifies a channel for logo purposes: the playlist or server source it came from
-/// plus its channel ID. Shared by every profile on the device.
 public struct LiveTVChannelLogoKey: Hashable, Codable, Sendable {
     public let sourceID: String
     public let channelID: String
@@ -13,14 +11,11 @@ public struct LiveTVChannelLogoKey: Hashable, Codable, Sendable {
         self.channelID = channelID
     }
 
-    public init(channel: LiveTVPrototypeChannel) {
+    public init(channel: LiveTVChannel) {
         self.init(sourceID: channel.playlistSourceID ?? channel.source.rawValue, channelID: channel.id)
     }
 }
 
-/// A channel and the name it was matched under. A stored match applies only while the name
-/// is unchanged, so a provider that renumbers or renames channels cannot hand one channel
-/// another's logo.
 public struct LiveTVChannelLogoIdentity: Hashable, Codable, Sendable {
     public let key: LiveTVChannelLogoKey
     public let nameKey: String
@@ -30,15 +25,11 @@ public struct LiveTVChannelLogoIdentity: Hashable, Codable, Sendable {
         self.nameKey = nameKey
     }
 
-    public init(channel: LiveTVPrototypeChannel) {
+    public init(channel: LiveTVChannel) {
         self.init(key: LiveTVChannelLogoKey(channel: channel), nameKey: Self.nameKey(for: channel))
     }
 
-    /// What a stored match is valid for. A provider rewrites an event channel's title for every event ("US ESPN+ 056 Western
-    /// Carolina vs Cincinnati Nov 18 5:00pm ET"), but its logo is its league's or its broadcaster's, so an event channel is
-    /// identified by that (`event:nba`, `event:espn+`). Its stored match then survives the next event instead of being
-    /// matched, written and synced again for each one.
-    static func nameKey(for channel: LiveTVPrototypeChannel) -> String {
+    static func nameKey(for channel: LiveTVChannel) -> String {
         let groups = channel.groups ?? []
         if LiveTVChannelKind.isEvent(name: channel.name, groups: groups) {
             if let badge = LiveTVEventLogo.numberedTag(name: channel.name, groups: groups) { return "event:league:\(badge.rawValue)" }
@@ -53,17 +44,13 @@ public struct LiveTVChannelLogoIdentity: Hashable, Codable, Sendable {
         return canonicalNameKeyMemo.nameKey(name: channel.name, groups: channel.categories)
     }
 
-    /// Pre-v5 raw `nameKey` computed before canonicalizing `.iptv` names through `IPTVChannelName.split`.
-    /// Used only while migrating a loaded store whose `matcherVersion < 5`.
-    static func legacyNameKey(for channel: LiveTVPrototypeChannel) -> String {
+    static func legacyNameKey(for channel: LiveTVChannel) -> String {
         LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(channel.name))
     }
 
     private static let canonicalNameKeyMemo = CanonicalNameKeyMemo()
 }
 
-/// Bounded thread-safe memo for canonical `.iptv` `nameKey` computation so scrolling lookups avoid repeated
-/// `IPTVChannelName.split` calls.
 private final class CanonicalNameKeyMemo: @unchecked Sendable {
     private struct Input: Hashable {
         let name: String
@@ -79,8 +66,6 @@ private final class CanonicalNameKeyMemo: @unchecked Sendable {
         lock.lock()
         if let hit = table[input] { lock.unlock(); return hit }
         lock.unlock()
-        // Split to a bounded fixed point so double- or state-prefixed raw names and already-split display names
-        // always yield the same canonical nameKey.
         var canonical = name
         for _ in 0..<3 {
             let next = IPTVChannelName.split(canonical, groups: groups).name
@@ -96,47 +81,29 @@ private final class CanonicalNameKeyMemo: @unchecked Sendable {
     }
 }
 
-/// A logo the user picked for a channel.
 public enum LiveTVChannelLogoOverride: Codable, Equatable, Sendable {
     case tmdbNetwork(Int)
     case url(URL)
 }
 
-/// The stored outcome of automatic matching.
 public enum LiveTVChannelLogoMatch: Codable, Equatable, Sendable {
-    /// A TMDB network and its chosen logo path.
     case network(id: Int, filePath: String)
-    /// A TMDB show's title logo, for a 24/7 single-show channel.
     case show(id: Int, filePath: String)
-    /// Nothing matched; `directoryDate` is the network list the attempt used.
     case none(directoryDate: Date)
 }
 
-/// The stored outcome of matching a channel against Wikidata's keyless logos.
 public enum LiveTVWikidataLogoMatch: Codable, Equatable, Sendable {
-    /// A Wikidata item and the Commons file that is its logo.
     case logo(qid: String, file: String)
-    /// Nothing matched; `directoryDate` is when the list the attempt used was downloaded.
     case none(directoryDate: Date)
 }
 
-/// Persistent logo choices, in Application Support.
-///
-/// Holds the user's overrides, the automatic matches (including "no match" results) and
-/// the TMDB network details those matches came from, so nothing is looked up twice. The
-/// file is versioned and written atomically. It is not profile-scoped.
 public final class LiveTVChannelLogoStore: @unchecked Sendable {
-    /// URLs longer than this are rejected.
     public static let maximumURLLength = 4_096
-    /// Version 2 is one compact row per channel; version 1 (separate lists, a key repeated in each) is still read.
     static let version = 2
-    /// Bumped whenever matcher/curated/Wikidata query improvements should re-evaluate previously negative matches
-    /// (and purge legacy bad QIDs) while keeping user overrides and valid matches.
-    /// Version 5 canonicalizes `.iptv` `nameKey`s through `IPTVChannelName.split` and migrates v4 raw keys lazily in place.
     static let matcherVersion = 5
     private static let invalidatedLegacyQIDs: Set<String> = [
-        "Q15995586", // WHUT-TV building photo wrongly matched to PBS affiliates
-        "Q1032175",  // CFL 2006 Grey Cup photo instead of a logo
+        "Q15995586",
+        "Q1032175",
         "Q3045680"   // E! France item carries Bravo 2024.svg on Wikidata
     ]
     private static func isInvalidatedLegacyMatch(qid: String, nameKey: String) -> Bool {
@@ -193,40 +160,32 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         var matches: [MatchRecord] = []
         var networks: [TMDbNetworkLogo] = []
         var accessWasEnabled = false
-        /// When each channel's choice last changed, in milliseconds. Decides which device wins in iCloud.
         var modified: [ModifiedRecord]? = nil
         var wikidataMatches: [WikidataMatchRecord]? = nil
     }
 
-    /// Everything stored for one channel, flat so that a 55,000-channel store decodes in a fraction of the time the nested form takes.
     private struct Row: Codable {
         var s: Int
         var c: String
         var m: Int64?
         var o: LiveTVChannelLogoOverride?
         var n: String?
-        /// 0 network, 1 show, 2 none.
         var k: Int?
         var i: Int?
         var p: String?
         var d: Double?
         var wn: String?
-        /// 0 logo, 1 none.
         var wk: Int?
         var wq: String?
         var wf: String?
         var wd: Double?
-        /// The day (since 1970) a complete lineup last listed the channel; decides when its records may be dropped.
         var l: Int?
     }
 
-    /// What was measured of one image URL: a guide icon's pixel size and/or a logo's colour. Measured once, kept for good.
     private struct ImageRow: Codable {
         var u: String
-        /// Pixel width; -1 for a vector, 0 for an icon that could not be measured. Absent when the size was never measured.
         var w: Int?
         var h: Int?
-        /// 0 colour, 1 black/white/grey, 2 could not be measured. Absent when the colour was never measured.
         var c: Int?
         var l: Int?
     }
@@ -337,14 +296,9 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     private var scheduledDeadline: DispatchTime?
     private var writes = 0
     private var wroteOnMain = false
-    /// Files written so far; changes within one settle period share a write.
     var writeCount: Int { lock.withLock { writes } }
-    /// Whether the latest write ran on the main thread. It never should.
     var lastWriteWasOnMainThread: Bool { lock.withLock { wroteOnMain } }
-    /// `false` when a file exists but could not be read, so an empty store is not mistaken
-    /// for "the user removed everything" and published to iCloud.
     public private(set) var isLoaded = true
-    /// Called after a local change, so iCloud sync can publish it.
     public var onLocalChange: (@Sendable () -> Void)? {
         get { lock.withLock { changeHandler } }
         set { lock.withLock { changeHandler = newValue } }
@@ -352,15 +306,12 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     private var changeHandler: (@Sendable () -> Void)?
     private var choicesRevision = 0
 
-    /// In-memory version of channel logo choices, independent of disk writes and guide refreshes.
     public var artworkChoicesRevision: Int { lock.withLock { choicesRevision } }
 
     public static let didResolveArtworkChoices = Notification.Name("LiveTVChannelLogoStoreDidResolveArtworkChoices")
 
-    /// Posted on the main thread after changes from another device are applied.
     public static let didApplyRemoteChangesNotification = Notification.Name("LiveTVChannelLogoStoreDidApplyRemoteChanges")
 
-    /// Changes are saved on a background queue: a user's after `writeDelay`, a machine's after `batchDelay`.
     public init(
         fileURL: URL, writeDelay: TimeInterval = 3, batchDelay: TimeInterval = 30, now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -432,10 +383,8 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return false
     }
 
-    /// A file beside the store's, for small derived data that is final for a key (see ``LiveTVChannelLogoService/storedRegionalLogoCounts(inputKey:)``).
     func sidecarURL(named name: String) -> URL { fileURL.deletingLastPathComponent().appendingPathComponent(name) }
 
-    /// `Plozz/LiveTVLogos/channel-logos.json` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultFileURL() -> URL {
         let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
@@ -443,7 +392,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
             .appendingPathComponent("channel-logos.json")
     }
 
-    /// A user-entered URL if it is http or https, has no credentials and is not too long.
     public static func validatedURL(_ text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maximumURLLength,
@@ -459,13 +407,10 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return true
     }
 
-    // MARK: Reads
-
     public func override(for key: LiveTVChannelLogoKey) -> LiveTVChannelLogoOverride? {
         lock.withLock { overrides[key] }
     }
 
-    /// Avoid parsing a display name on every scroll when there is nothing to validate.
     func hasAutomaticLogo(for key: LiveTVChannelLogoKey, tmdbEnabled: Bool) -> Bool {
         lock.withLock {
             if case .logo? = wikidataMatches[key]?.value { return true }
@@ -475,11 +420,8 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    /// Whether the store was loaded from a `matcherVersion < 5` file whose `.iptv` `nameKey`s may still use the pre-v5 raw form.
     var needsNameKeyMigration: Bool { lock.withLock { migratingNameKeys } }
 
-    /// The stored automatic result for a channel, if it was made under the same name.
-    /// With no `nameKey` the name is not checked, for a channel already on screen.
     public func match(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVChannelLogoMatch? {
         match(for: key, nameKey: nameKey, legacyNameKey: nil)
     }
@@ -502,7 +444,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         match(for: identity.key, nameKey: identity.nameKey)
     }
 
-    /// The stored Wikidata result for a channel, if it was made under the same name.
     public func wikidataMatch(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVWikidataLogoMatch? {
         wikidataMatch(for: key, nameKey: nameKey, legacyNameKey: nil)
     }
@@ -529,14 +470,10 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         lock.withLock { networks[id] }
     }
 
-    /// Whether `key` has a choice that automatic matching must not replace.
     public func hasOverride(_ key: LiveTVChannelLogoKey) -> Bool {
         lock.withLock { overrides[key] != nil }
     }
 
-    // MARK: Writes
-
-    /// Returns `false` when the URL is not acceptable. The file is written later, off the calling thread (see ``flush()``).
     @discardableResult
     public func setOverride(_ value: LiveTVChannelLogoOverride?, for key: LiveTVChannelLogoKey) -> Bool {
         if case .url(let url)? = value, !Self.isValid(url) { return false }
@@ -548,8 +485,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return true
     }
 
-    /// A "no match" outcome carries the date of the list it was made from. A date that went through the file (a double rounded to
-    /// its 1970 grid) or iCloud (milliseconds) differs from the original by a rounding error, so equal outcomes are compared to a second.
     public static func isSameInstant(_ stored: Date, orLater listDate: Date) -> Bool {
         stored.addingTimeInterval(1) >= listDate
     }
@@ -608,8 +543,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return true
     }
 
-    /// Forgets "no match" results so those channels are tried again. Called when the
-    /// network list refreshes. Returns how many were cleared.
     @discardableResult
     public func clearNegativeMatches() -> Int {
         var cleared = 0
@@ -622,8 +555,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return cleared
     }
 
-    /// Records the TMDB access state and reports whether it just changed from disabled to
-    /// enabled, in which case "no match" results are cleared as well.
     @discardableResult
     public func noteAccess(enabled: Bool) -> Bool {
         var becameEnabled = false
@@ -639,7 +570,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return becameEnabled
     }
 
-    /// Removes every choice stored for a source that no longer exists.
     @discardableResult
     public func removeSource(_ sourceID: String) -> Bool {
         commit(urgent: true) {
@@ -653,19 +583,9 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         return true
     }
 
-    /// A record that no complete lineup has listed for this many days may be dropped (see ``noteCompleteLineup(channelIDsBySource:iconURLs:)``).
     public static let lineupGraceDays = 30
-    /// A record is stamped again only when its stamp is this old, so a daily launch does not rewrite the file.
     static let restampDays = 7
 
-    /// Maintenance after a **complete** successful lineup fetch, the only safe moment to forget anything. Every record whose channel
-    /// is in the lineup is stamped with today's date (at most weekly); a record of a channel the lineup does not list is
-    /// dropped only if no complete lineup has listed it for ``lineupGraceDays``, and one that has never been stamped starts its grace
-    /// period now. A cached, partial or filtered lineup must never be passed (a country filter that hides most channels, or the few
-    /// rows saved from the last session, would otherwise delete matches that took hours to make); filters that hide channels are
-    /// covered by the grace period. Only sources named in `channelIDsBySource` are touched, and the user's overrides are always kept.
-    /// Guide-icon measurements are aged the same way against `iconURLs`. Not a user change: nothing is stamped for iCloud or published.
-    /// Returns how many channels lost their records.
     @discardableResult
     public func noteCompleteLineup(channelIDsBySource: [String: Set<String>], iconURLs: Set<URL> = []) -> Int {
         lock.withLock {
@@ -716,9 +636,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Image measurements
-
-    /// The measured size of a guide icon: `nil` when it was never measured, `.some(nil)` when it could not be measured.
     public func iconSize(for url: URL) -> LiveTVLogoSize?? {
         lock.withLock {
             switch images[url]?.size {
@@ -730,9 +647,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    /// Advances ``artworkChoicesRevision`` when what Live TV draws changed without a stored choice changing: guide (XMLTV) icons
-    /// that became drawable once measured. Nothing is stamped or synced; consumers of the revision (the guide's station marks)
-    /// re-read what each channel draws.
     public func noteDrawableArtworkChanged() {
         lock.withLock { choicesRevision &+= 1 }
     }
@@ -757,8 +671,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    /// Whether a logo image is black/white/grey (`true`) or coloured (`false`); `nil` when never measured, `.some(nil)` when it
-    /// could not be measured.
     public func isMonochrome(_ url: URL) -> Bool?? {
         lock.withLock {
             switch images[url]?.colour {
@@ -779,8 +691,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    /// Applies `change`, which returns the channels whose choices changed (they are stamped and published), `[]` when nothing
-    /// changed, or `nil` for a change that is saved but concerns no channel (network details, access state).
     private func commit(urgent: Bool = false, _ change: () -> Set<LiveTVChannelLogoKey>?) {
         let handler: (@Sendable () -> Void)? = lock.withLock {
             guard let changedKeys = change() else {
@@ -799,11 +709,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         handler?()
     }
 
-    // MARK: Background writing
-
-    /// A user's own change (an override, a change from another device) is saved `writeDelay` after it; machine-made changes
-    /// (matches, measurements, lineup maintenance) wait `batchDelay`, so a matching pass that records every few seconds writes the
-    /// file at most once per `batchDelay`, plus once when the pass ends (``requestWrite()``). Must be called with `lock` held.
     private func markDirty(urgent: Bool = false) {
         dirty = true
         let deadline = DispatchTime.now() + (urgent ? writeDelay : batchDelay)
@@ -814,22 +719,17 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         writeScheduled = true
         scheduledDeadline = deadline
         let token = scheduleToken
-        writeQueue.asyncAfter(deadline: deadline) { [self] in performWrite(scheduledWith: token) }
+        LiveTVTimer.after(deadline: deadline, on: writeQueue) { [self] in performWrite(scheduledWith: token) }
     }
 
-    /// Called when a matching pass ends: saves what it recorded soon instead of at the end of the batch window. Does nothing when
-    /// nothing changed.
     public func requestWrite() {
         lock.withLock { if dirty { markDirty(urgent: true) } }
     }
 
-    /// Writes any unsaved change now and returns when it is on disk. For leaving the foreground, terminating, and tests;
-    /// never call it on the main thread during interaction.
     public func flush() {
         writeQueue.sync { performWrite(scheduledWith: nil) }
     }
 
-    /// Runs on `writeQueue` only. A write scheduled before a ``flush()`` that already saved its changes does nothing.
     private func performWrite(scheduledWith token: Int?) {
         let snapshot: Snapshot? = lock.withLock {
             if let token, token != scheduleToken { return nil }
@@ -852,21 +752,16 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
             try snapshot.encoded().write(to: fileURL, options: .atomic)
             written = true
         } catch {
-            // The change stays in memory; the next change schedules another attempt.
             lock.withLock { dirty = true }
         }
         if written {
             lock.withLock {
                 writes += 1
-                // An explicit ``flush()`` from the main thread runs inline there by design; only scheduled writes are judged.
                 if token != nil { wroteOnMain = Thread.isMainThread }
             }
         }
     }
 
-    // MARK: iCloud
-
-    /// Keys and values of every synced record, for the sync layer.
     struct SyncItem {
         let key: LiveTVChannelLogoKey
         let override: LiveTVChannelLogoOverride?
@@ -890,8 +785,6 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
-    /// Adopts a record from another device. The newer change wins; an equal timestamp takes the remote one.
-    /// An empty record removes the channel's choices. Returns whether anything changed.
     @discardableResult
     func applySynced(
         key: LiveTVChannelLogoKey, override: LiveTVChannelLogoOverride?, networkPath: String?,
@@ -912,14 +805,16 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
                 changed = true
             }
             modified[key] = override != nil || newMatch != nil || newWikidata != nil ? modifiedAt : nil
-            if changed { markDirty(urgent: true) }
+            if changed {
+                choicesRevision &+= 1
+                markDirty(urgent: true)
+            }
             return changed
         }
     }
 }
 
 
-/// FNV-1a over UTF-8, stable across launches (``Hasher`` is seeded per process), for keys that are saved to disk.
 struct LiveTVStableHash {
     private(set) var value: UInt64 = 0xcbf29ce484222325
 

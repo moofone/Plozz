@@ -312,8 +312,6 @@ final class NativeFocusRequestHostedTests: XCTestCase {
         XCTAssertTrue(requester.requestFocus())
         XCTAssertEqual(focus.request.wrappedValue.generation, generation)
         XCTAssertFalse(focus.request.wrappedValue.wantsFocus)
-        // UIKit publishes the restored focus state on its next focus update, so
-        // give the already-focused source one bounded turn to report it.
         try await waitUntil { focus.focusState.wrappedValue }
         XCTAssertTrue(focus.focusState.wrappedValue)
         try await waitUntil { (try? XCTUnwrap(nativePoster(in: fixture.window)))?.isFocused == true }
@@ -500,6 +498,137 @@ final class NativeFocusRequestHostedTests: XCTestCase {
         var body: some View {
             Color.clear.mediaItemNavigator(state.route)
         }
+    }
+
+    func testStagedPosterFocusDoesNotResolveUnopenedMenus() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let menus = CountingMenuHandler()
+        let host = PreferredPosterHost(rootView: AnyView(
+            MediaRowView(
+                title: Text("Row"),
+                items: (0..<4).map { MediaItem(id: "item-\($0)", title: "Movie \($0)", kind: .movie) },
+                style: .poster, onCardFocused: { _ in }, onSelect: { _ in }
+            )
+            .environment(\.plozzCardStyle, .borderless)
+            .environment(\.plozzCardFocusStyle, .system)
+            .environment(\.plozzStagedPosterShelf, StagedPosterShelf())
+            .mediaItemActionHandler(menus)
+        ))
+        fixture.window.rootViewController = host
+        try await waitUntil { self.lockups(in: host.view).count == 4 }
+        let button = try XCTUnwrap(lockups(in: host.view).last)
+        host.target = button
+        let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: fixture.window))
+        system.requestFocusUpdate(to: host)
+        system.updateFocusIfNeeded()
+        try await waitUntil { button.isFocused }
+        XCTAssertTrue(menus.builds.isEmpty, "Focus should not trigger identity lookups for closed menus: \(menus.builds)")
+    }
+
+    func testLegacyPosterStripAdmitsFocusAndUsesCurrentSelectionBeforeArtwork() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let menus = CountingMenuHandler()
+        let shelf = StagedPosterShelf()
+        let posters = ShowcasePosterFocus()
+        var focused: [String] = []
+        var selected: [String] = []
+        let items = (0..<40).map {
+            MediaItem(id: "m\($0)", title: "Movie \($0)", kind: .movie, allowsTitleBasedMetadataMatching: false)
+        }
+        func row(_ items: [MediaItem], revision: String) -> AnyView {
+            AnyView(MediaRowView(
+                title: nil, items: items, style: .poster,
+                onCardFocused: { focused.append($0.id) },
+                onSelect: { selected.append("\(revision):\($0.title)") }
+            )
+            .environment(\.mediaRowSizingViewportWidth, fixture.window.bounds.width)
+            .environment(\.plozzHardwareTier, .legacy)
+            .environment(\.plozzCardCaptionIsShowcase, true)
+            .environment(\.plozzCardStyle, .borderless)
+            .environment(\.plozzCardFocusStyle, .system)
+            .environment(\.plozzArtworkSourceReady, false)
+            .environment(\.plozzStagedPosterShelf, shelf)
+            .environment(\.showcasePosterFocus, posters)
+            .mediaItemActionHandler(menus))
+        }
+        let host = PreferredPosterHost(rootView: row(items, revision: "old"))
+        fixture.window.rootViewController = host
+        let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: fixture.window))
+        func controls() -> [NativePosterButton] { descendants(NativePosterButton.self, in: host.view) }
+        try await waitUntil { controls().count >= 2 && controls().allSatisfy { !$0.bounds.isEmpty } }
+        let initial = controls().sorted { $0.frame.minX < $1.frame.minX }
+        let last = try XCTUnwrap(initial.compactMap { $0.accessibilityLabel }.compactMap {
+            $0.split(separator: " ").last.flatMap { Int($0) }
+        }.max())
+        XCTAssertLessThan(last, items.count - 1, "The whole catalog must not be mounted.")
+        let button = try XCTUnwrap(initial.first { $0.accessibilityLabel == "Movie 1" })
+        host.target = button
+        system.requestFocusUpdate(to: host)
+        system.updateFocusIfNeeded()
+        try await waitUntil { system.focusedItem === button && focused.last == "m1" }
+        XCTAssertTrue(controls().contains { $0.accessibilityLabel == "Movie \(last + 1)" })
+        XCTAssertTrue(menus.builds.isEmpty)
+        var fresh = items
+        fresh[1].title = "Updated"
+        host.rootView = row(fresh, revision: "new")
+        try await waitUntil { button.accessibilityLabel == "Updated" }
+        XCTAssertTrue(system.focusedItem === button)
+        button.sendActions(for: .primaryActionTriggered)
+        XCTAssertEqual(selected, ["new:Updated"])
+    }
+
+    func testLegacyStripPaintsOnlySeriesArtOnTheSameFocusedEpisodeWhenReady() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let size = CGSize(width: 200, height: 300)
+        let data = UIGraphicsImageRenderer(size: size).pngData {
+            UIColor.blue.setFill()
+            $0.fill(CGRect(origin: .zero, size: size))
+        }
+        let server = try LibraryArtworkServer(images: ["series": data])
+        defer { server.stop() }
+        let port = try await server.start()
+        let token = UUID().uuidString
+        let still = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/still/\(token)"))
+        let series = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/series/\(token)"))
+        let episode = MediaItem(id: token, title: "Spoiler", kind: .episode, parentTitle: "Series",
+                                posterURL: still, seriesPosterURL: series, allowsTitleBasedMetadataMatching: false)
+        let shelf = StagedPosterShelf()
+        var selected: String?
+        func row(ready: Bool) -> AnyView {
+            AnyView(MediaRowView(
+                title: nil, items: [episode], style: .poster,
+                spoilerSettings: .init(isEnabled: true, mode: .placeholder),
+                onCardFocused: { _ in }, onSelect: { selected = $0.id }
+            )
+            .environment(\.mediaRowSizingViewportWidth, fixture.window.bounds.width)
+            .environment(\.plozzHardwareTier, .legacy)
+            .environment(\.plozzCardCaptionIsShowcase, true)
+            .environment(\.plozzCardStyle, .borderless)
+            .environment(\.plozzCardFocusStyle, .system)
+            .environment(\.plozzArtworkSettings, .init(preference: .library))
+            .environment(\.plozzArtworkSourceReady, ready)
+            .environment(\.plozzStagedPosterShelf, shelf))
+        }
+        let host = PreferredPosterHost(rootView: row(ready: false))
+        fixture.window.rootViewController = host
+        try await waitUntil { self.nativePoster(in: host.view) != nil }
+        let poster = try XCTUnwrap(nativePoster(in: host.view))
+        let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: fixture.window))
+        host.target = poster
+        system.requestFocusUpdate(to: host)
+        system.updateFocusIfNeeded()
+        try await waitUntil { system.focusedItem === poster }
+        XCTAssertEqual(poster.accessibilityLabel, "Series")
+        XCTAssertFalse(hasBlueArtwork(poster.image))
+        poster.sendActions(for: .primaryActionTriggered)
+        XCTAssertEqual(selected, token)
+        host.rootView = row(ready: true)
+        try await waitUntil { self.hasBlueArtwork(poster.image) }
+        XCTAssertTrue(system.focusedItem === poster)
+        XCTAssertEqual(server.requestCount(for: still.path), 0)
     }
 
     func testCallbackOnlyRowFocusDoesNotRebuildItsCardInputs() async throws {
@@ -1318,7 +1447,6 @@ final class NativeFocusRequestHostedTests: XCTestCase {
             if let match = view as? T { return [match] }
             return view.subviews.flatMap { descendants(type, in: $0) }
         }
-        // Measure focus on completed artwork, not a pending placeholder composition.
         let artworkURL = try XCTUnwrap(URL(
             string: "https://example.invalid/caption-clearance-\(UUID()).png"
         ))
@@ -1393,7 +1521,6 @@ final class NativeFocusRequestHostedTests: XCTestCase {
                     system.requestFocusUpdate(to: host)
                     system.updateFocusIfNeeded()
                     try await waitUntil { poster.isFocused == focused }
-                    // TVCardView's spring outlasts the focus-state callback.
                     try await Task.sleep(for: .milliseconds(600))
                     let artwork = try XCTUnwrap(
                         NativeFocusProjection.artworkFrame(of: poster.artworkView, in: fixture.window)
@@ -1435,8 +1562,6 @@ final class NativeFocusRequestHostedTests: XCTestCase {
                             .frame(width: width)
                     }
                 }
-                // Compare the same proposed slots, independently of the row's
-                // responsive 6.25-card density covered by Home tests.
                 HStack(spacing: metrics.cardSpacing) {
                     ForEach(items) { item in
                         PosterCardView(
@@ -1575,6 +1700,44 @@ final class NativeFocusRequestHostedTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertNil(poster.currentTitle)
         XCTAssertEqual(poster.intrinsicContentSize, restingSize)
+    }
+
+    func testLegacyShowcaseMountsOnlyTheVisibleResumeCardsAndFocusBuffer() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let items = (0..<48).map { index in
+            MediaItem(id: "resume-\(index)", title: "Movie \(index)", kind: .movie,
+                      allowsTitleBasedMetadataMatching: false)
+        }
+        for style in [MediaRowView.Presentation.landscape, .poster] {
+            let width = fixture.window.bounds.width
+            let host = UIHostingController(rootView:
+                MediaRowView(
+                    title: nil, items: items, presentation: style, showsSeriesArtwork: true,
+                    onCardFocused: { _ in }, showsResumeChip: true, onSelect: { _ in }
+                )
+                .frame(width: width)
+                .environment(\.mediaRowSizingViewportWidth, width)
+                .environment(\.plozzHardwareTier, .legacy)
+                .environment(\.plozzCardCaptionIsShowcase, true)
+                .environment(\.plozzCardStyle, .borderless)
+                .environment(\.plozzCardFocusStyle, .system)
+            )
+            fixture.window.rootViewController = host
+            try await waitUntil {
+                fixture.window.layoutIfNeeded()
+                return self.descendants(NativePosterButton.self, in: host.view).count >= 2
+            }
+            let cards = descendants(NativePosterButton.self, in: host.view)
+            let frames = cards.map { $0.convert($0.bounds, to: host.view) }.sorted { $0.minX < $1.minX }
+            let pitch = frames[1].minX - frames[0].minX
+            XCTAssertGreaterThan(pitch, 0)
+            let visible = frames.prefix { $0.minX < host.view.bounds.maxX }.count
+            XCTAssertGreaterThan(cards.count, visible, "Horizontal focus needs an already mounted destination.")
+            XCTAssertLessThanOrEqual(cards.count, visible + 5, "Don't prepare distant artwork on first entry.")
+            let scroll = try XCTUnwrap(descendants(UIScrollView.self, in: host.view).first { $0.contentSize.width > width })
+            XCTAssertGreaterThanOrEqual(scroll.contentSize.width, CGFloat(items.count - 1) * pitch)
+        }
     }
 
     func testContinueWatchingCardsExposeTheirTitleWithoutAddingACaption() async throws {

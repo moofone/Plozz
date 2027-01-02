@@ -23,10 +23,7 @@ public struct PlozzAttributionLicense: Hashable, Identifiable, Sendable {
 }
 
 public struct PlozzAttribution: Identifiable, Sendable {
-    /// The whole attributions page is deliberately English, headings included:
     /// it is trademark and licence language, where a well-meaning translation
-    /// can change the legal meaning. Kept together so the page doesn't read as
-    /// half-translated.
     public let title: String  // l10n:content — legal/attribution page, deliberately English
     public let detail: String
     public let licenses: [PlozzAttributionLicense]
@@ -41,9 +38,8 @@ public struct PlozzAttribution: Identifiable, Sendable {
         self.licenses = licenses
     }
 
-    /// Identity is the heading only because the page is deliberately never
-    /// translated. If that ever changes, this has to become a stable id first —
-    /// identity derived from display text changes with the language.
+    /// Heading-based identity depends on untranslated text. Introduce a stable ID before
+    /// localizing these headings.
     public var id: String { title }
 }
 
@@ -97,7 +93,7 @@ public enum PlozzAttributions {
                 "Playback is powered by AetherEngine by Vincent Herbst, under "
                 + "LGPL-3.0 with an Apple Store exception. "
                 + "Upstream: https://github.com/superuser404notfound/AetherEngine. "
-                + "Source: https://github.com/moofone/AetherEngine/tree/31cc8e36bcad6020bb6eb45589c261d8dc304862",
+                + "Source: https://github.com/moofone/AetherEngine/tree/72ce4195dc0bd1ed5d0856ae01c1cfc1f48a6507",
             licenses: [.init("LGPL-3.0", family: .lgpl)]
         ),
         PlozzAttribution(
@@ -105,17 +101,18 @@ public enum PlozzAttributions {
             detail:
                 "FFmpeg n9.1 provides libavcodec, libavformat, libavutil, "
                 + "libswresample, libswscale and libavfilter for media decoding "
-                + "and the playback bridge. Packaged by FFmpegBuild 4.2.0. "
-                + "Source and component notices: "
-                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.2.0. "
+                + "and the playback bridge. Packaged by FFmpegBuild-SPM 4.5.0. "
+                + "Package: https://github.com/superuser404notfound/FFmpegBuild-SPM/tree/4.5.0. "
+                + "Build recipe, patches and component notices: "
+                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.5.0. "
                 + "Upstream: https://ffmpeg.org.",
             licenses: [.init("LGPL-2.1+", family: .lgpl)]
         ),
         PlozzAttribution(
             title: "libdovi",
             detail:
-                "Dolby Vision metadata parsing uses libdovi, packaged by LibDovi 2.2.0. "
-                + "Source: https://github.com/superuser404notfound/LibDovi/tree/2.2.0.",
+                "Dolby Vision metadata parsing and generation use libdovi, packaged by LibDovi 2.4.0. "
+                + "Source: https://github.com/superuser404notfound/LibDovi/tree/2.4.0.",
             licenses: [.init("MIT", family: .mit)]
         ),
         PlozzAttribution(
@@ -161,9 +158,9 @@ public enum PlozzAttributions {
         PlozzAttribution(
             title: "dav1d",
             detail:
-                "AV1 video decoding uses dav1d 1.5.5 by VideoLAN and contributors. "
-                + "Source and notices are included in FFmpegBuild: "
-                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.2.0.",
+                "AV1 video decoding uses dav1d 1.6.0 by VideoLAN and contributors. "
+                + "Build recipe and notices: "
+                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.5.0.",
             licenses: [.init("BSD-2-Clause", family: .bsd)]
         ),
         PlozzAttribution(
@@ -171,16 +168,16 @@ public enum PlozzAttributions {
             detail:
                 "Image scaling and color conversion use zimg 3.0.6 under the WTFPL. "
                 + "Source: https://github.com/sekrit-twc/zimg. "
-                + "License: https://github.com/superuser404notfound/FFmpegBuild/blob/4.2.0/LICENSES/zimg.WTFPL.txt."
+                + "License: https://github.com/superuser404notfound/FFmpegBuild-SPM/blob/4.5.0/LICENSES/zimg.WTFPL.txt."
         ),
         PlozzAttribution(
             title: "libzvbi",
             detail:
-                "Teletext decoding uses libzvbi 0.2.46, as packaged by FFmpegBuild. "
+                "Teletext decoding uses libzvbi 0.2.47, as packaged by FFmpegBuild. "
                 + "The library is LGPL-2.0-or-later, distributed under LGPL-2.1; "
                 + "ure.c uses the MIT license. "
-                + "Source, build modifications and notices: "
-                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.2.0/LICENSES.",
+                + "Build recipe, modifications and notices: "
+                + "https://github.com/superuser404notfound/FFmpegBuild/tree/4.5.0.",
             licenses: [
                 .init("LGPL-2.1", family: .lgpl),
                 .init("MIT", family: .mit),
@@ -232,6 +229,11 @@ public enum PlozzAttributions {
                 "This product uses the TMDB API but is not endorsed or certified by "
                 + "TMDB. Artwork, metadata, and Discovery data are provided "
                 + "by TMDB (https://www.themoviedb.org).",
+            licenses: [.init("API", family: .api)]
+        ),
+        PlozzAttribution(
+            title: "Fanart.tv",
+            detail: "Artwork provided by https://fanart.tv.",
             licenses: [.init("API", family: .api)]
         ),
         PlozzAttribution(

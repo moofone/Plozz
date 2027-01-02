@@ -4,8 +4,8 @@ import FeatureLiveTVCore
 import SwiftUI
 
 struct LiveTVChannelOrganizationView: View {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     var canMutate: () -> Bool = { true }
 
     var body: some View {
@@ -51,8 +51,8 @@ struct LiveTVChannelOrganizationView: View {
 }
 
 private struct LiveTVCategoryManagementView: View {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let canMutate: () -> Bool
     @Environment(ProfilesModel.self) private var profiles: ProfilesModel?
     @State private var query = ""
@@ -91,7 +91,7 @@ private struct LiveTVCategoryManagementView: View {
 }
 
 private struct LiveTVCategoryManagementRow: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let summary: LiveTVCategorySummary
     let sourceName: String?
     let canMutate: () -> Bool
@@ -153,7 +153,7 @@ private struct LiveTVCategoryVisibilityControl: View {
         }
         #else
         NavigationLink {
-            PrototypeSelectionList(
+            LiveTVSelectionList(
                 title: "Visibility", selection: $selection,
                 options: LiveTVCategoryRule.Visibility.allCases
             ) { Text($0.title) }
@@ -180,7 +180,7 @@ private extension LiveTVCategoryRule.Visibility {
 }
 
 private struct LiveTVRegionManagementView: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let canMutate: () -> Bool
 
     var body: some View {
@@ -228,7 +228,7 @@ private struct LiveTVRegionManagementView: View {
 }
 
 private struct LiveTVRegionChoices: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let country: Bool
     let canMutate: () -> Bool
     @Environment(\.locale) private var locale
@@ -280,9 +280,10 @@ private struct LiveTVRegionChoices: View {
 }
 
 struct LiveTVHiddenChannelManagementView: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     var canMutate: () -> Bool = { true }
     @State private var query = ""
+    @State private var listed = LiveTVLongSettingsList.step
     @FocusState private var focusedControl: LiveTVHiddenChannelControl?
 
     var body: some View {
@@ -290,7 +291,6 @@ struct LiveTVHiddenChannelManagementView: View {
             LiveTVOrganizationFailure(model: model)
             SettingsSectionGroup {
                 TextField("Find a hidden channel", text: $query).autocorrectionDisabled()
-                // Keep the group's full-row sizing outside the native button's accessibility bounds.
                 HStack {
                     Button("Reset category and region visibility") {
                         guard canMutate() else { return }
@@ -314,12 +314,16 @@ struct LiveTVHiddenChannelManagementView: View {
             if model.hiddenChannelEntries.isEmpty {
                 ContentUnavailableView("No Hidden Channels", systemImage: "eye")
             }
+            let shown = model.hiddenChannelEntries.filter {
+                query.isEmpty || $0.name.localizedStandardContains(query)
+            }.prefix(listed)
             LazyVStack(spacing: 12) {
-                ForEach(model.hiddenChannelEntries.filter {
-                    query.isEmpty || $0.name.localizedStandardContains(query)
-                }) { channel in
+                ForEach(shown) { channel in
                     LiveTVHiddenChannelRow(channel: channel, focus: $focusedControl) {
                         show(channel.id)
+                    }
+                    .task(id: channel.id == shown.last?.id) {
+                        if channel.id == shown.last?.id { listed += LiveTVLongSettingsList.step }
                     }
                 }
             }
@@ -343,6 +347,10 @@ struct LiveTVHiddenChannelManagementView: View {
             focusedControl = next.map(LiveTVHiddenChannelControl.channel) ?? .reset
         }
     }
+}
+
+enum LiveTVLongSettingsList {
+    static let step = 200
 }
 
 private enum LiveTVHiddenChannelControl: Hashable {
@@ -426,7 +434,7 @@ private extension LiveTVChannelHiddenReason {
 }
 
 struct LiveTVOrganizationFailure: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
 
     var body: some View {
         if model.preferencesIssue != nil {

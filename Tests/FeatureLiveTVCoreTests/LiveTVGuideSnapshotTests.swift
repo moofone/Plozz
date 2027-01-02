@@ -34,7 +34,7 @@ final class LiveTVGuideSnapshotTests: XCTestCase {
         let file = directory.appendingPathComponent("audit.jsonl")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let audit = LiveTVLineupAudit(source: "server", file: file, snapshotDirectory: directory)
-        let result = LiveTVLineupFilter.apply(.standard, to: rows(), audit: audit)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows(), audit: audit)
         XCTAssertLessThan(result.kept.count, 4, "the lineup cut some rows")
         let channels = try LiveTVGuideSnapshot.decodeLines(LiveTVGuideSnapshot.Channel.self, from: read(LiveTVGuideSnapshot.channelsFileName))
         XCTAssertEqual(channels.count, 4, "kept and dropped rows alike")
@@ -57,8 +57,8 @@ final class LiveTVGuideSnapshotTests: XCTestCase {
     func testGuideHoldsXMLTVChannelsAndTheNext48HoursOfProgrammes() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        func programme(_ id: String, hours: Double, title: String, art: String? = nil) -> LiveTVPrototypeProgram {
-            LiveTVPrototypeProgram(
+        func programme(_ id: String, hours: Double, title: String, art: String? = nil) -> LiveTVProgram {
+            LiveTVProgram(
                 id: id, channelID: "c1", title: title, subtitle: "Pilot", start: now.addingTimeInterval(hours * 3_600),
                 end: now.addingTimeInterval((hours + 1) * 3_600),
                 details: LiveTVProgramDetails(
@@ -89,10 +89,10 @@ final class LiveTVGuideSnapshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let now = Date()
         let audit = LiveTVLineupAudit(source: "server", file: directory.appendingPathComponent("audit.jsonl"), snapshotDirectory: directory)
-        _ = LiveTVLineupFilter.apply(.standard, to: rows(), audit: audit)
+        _ = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows(), audit: audit)
         LiveTVGuideSnapshotWriter.writeGuide(
             guideChannels: ["https://epg.example/c?token=1": ["www.example.com News"]],
-            programmes: [LiveTVPrototypeProgram(
+            programmes: [LiveTVProgram(
                 id: "p", channelID: "https://host.example/live/1", title: "Show http://a.example", subtitle: "", start: now.addingTimeInterval(60),
                 end: now.addingTimeInterval(3_600), details: LiveTVProgramDetails(artworkURL: URL(string: "https://img.example/x.jpg")))],
             now: now, directory: directory)

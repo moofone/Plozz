@@ -1,12 +1,6 @@
 import CoreModels
 import Foundation
 
-/// Separates the labels a playlist writes around a channel's name (country, language, package) from the name itself.
-///
-/// Countries and languages are read as codes or English names, before any common delimiter, in brackets, or after the
-/// name. Package labels are learned from the rows being compared, so no provider or package is listed here: a leading
-/// label counts as a package when it precedes many different names and enough of those names also exist without it.
-/// That second test keeps brands whole: `SKY SPORTS | F1` stays intact because `F1` is not a channel elsewhere.
 struct LiveTVChannelLabelParser {
     struct Place: Equatable {
         var country: String?
@@ -22,8 +16,6 @@ struct LiveTVChannelLabelParser {
     private static let minimumLabelledNames = 8
     private static let minimumSharedNames = 0.2
     private static let maximumLabelLength = 24
-    /// Punctuation that belongs to names (`A&E`, `Canal+`, `E!`, `M-Net`, `24/7`). Every other symbol can separate a label,
-    /// so a list's own choice of separator needs no entry here. A spaced dash also separates.
     private static let nameMarks: Set<Character> = ["&", "+", "'", "’", "`", ".", ",", "!", "?", "-", "–", "/", "#", "%", "@", "°", "*", "_"]
     private static let closers: [Character: Character] = ["[": "]", "(": ")", "{": "}", "<": ">", "«": "»", "【": "】"]
 
@@ -33,15 +25,13 @@ struct LiveTVChannelLabelParser {
     }
 
     private var packagesBySource: [String: Set<String>] = [:]
-    /// Leading words that only repeat their group's label (`MLB ATLANTA BRAVES` in `US | MLB`).
     private var groupWordsBySource: [String: Set<String>] = [:]
     private var placeByGroup: [String: Place] = [:]
 
     private static let minimumSharedGroupWordNames = 0.5
 
-    init(channels: [LiveTVPrototypeChannel]) {
+    init(channels: [LiveTVChannel]) {
         var namesByLabel: [String: [String: Set<String>]] = [:]
-        // For each name, up to two distinct labels it was seen under ("" for none): enough to answer "seen under another label?".
         var labelsByName: [String: Set<String>] = [:]
         var namesByGroupWord: [String: [String: Set<String>]] = [:]
         for channel in channels {
@@ -74,13 +64,10 @@ struct LiveTVChannelLabelParser {
         }
     }
 
-    /// The first word of a name when its group is labelled with it and at least two words follow.
     private static func groupWord(of name: String, groups: [String]) -> (label: String, rest: String)? {
         let parts = name.split(separator: " ", maxSplits: 1)
         guard parts.count == 2, parts[0].count >= 2, parts[1].first?.isLetter == true,
-              // `FOX` in a FOX group is the channel's name, not a label.
               LiveTVCallSignData.networks[parts[0].lowercased()] == nil,
-              // What is left must identify a channel by itself: `ATLANTA BRAVES`, not `XTRA 5`.
               parts[1].split(separator: " ").count(where: {
                   $0.count > 1 && $0.allSatisfy(\.isLetter) && !["HD", "FHD", "UHD", "SD", "RAW", "HEVC"].contains($0.uppercased())
               }) >= 2 else { return nil }
@@ -91,21 +78,19 @@ struct LiveTVChannelLabelParser {
         return (word, String(parts[1]))
     }
 
-    mutating func read(_ channel: LiveTVPrototypeChannel) -> Reading {
+    mutating func read(_ channel: LiveTVChannel) -> Reading {
         var place = Place()
         for group in channel.categories {
             let found = groupPlace(group)
             if place.country == nil { place.country = found.country }
             if place.language == nil { place.language = found.language }
         }
-        let stated = LiveTVPrototypeChannel.metadataValues(channel.country).lazy.compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) }.first
-        // `AR|` reads as Arabic by itself; on a row known to be Argentine it is the country's code.
+        let stated = LiveTVChannel.metadataValues(channel.country).lazy.compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) }.first
         if let stated, place.language == stated, LiveTVLineupPlace.region(forPrefix: stated) != nil { place.language = nil }
         var reading = Self.removingPlaces(from: channel.name, knownCountry: place.country ?? stated)
         if let packages = packagesBySource[Self.sourceKey(channel)],
            let segment = Self.leadingSegment(of: reading.name), packages.contains(Self.labelKey(segment.label)),
            Self.isDistinctive(segment.rest) {
-            // `UK-NOWTV|` states the country inside the package label.
             let head = segment.label.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
             let labelCountry = segment.label.contains("-") ? Self.place(in: head)?.country : nil
             let inner = Self.removingPlaces(from: segment.rest, knownCountry: place.country ?? reading.country ?? labelCountry)
@@ -117,15 +102,11 @@ struct LiveTVChannelLabelParser {
            let word = Self.groupWord(of: reading.name, groups: channel.categories), words.contains(word.label) {
             reading.name = word.rest
         }
-        // The group files the row; a name label such as `CA|` inside a US group is a state, not Canada.
         reading.country = place.country ?? reading.country
         reading.language = reading.language ?? place.language
         return reading
     }
 
-    // MARK: Places
-
-    /// The country and language a label states, or `nil` unless every word of it is one.
     static func place(in label: String) -> Place? {
         let words = IPTVChannelName.foldingSuperscripts(label)
             .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
@@ -190,18 +171,22 @@ struct LiveTVChannelLabelParser {
             if let place = Self.place(in: String(segment)) {
                 result.country = result.country ?? place.country
                 result.language = result.language ?? place.language
-            } else if result.language == nil, let last = segment.split(separator: " ").last {
-                // `SPORTS FRENCH`: only a spelled-out language, since a trailing two-letter word is rarely one.
-                result.language = Self.languageByName[last.uppercased()]
+            } else if result.language == nil, let last = Self.lastTellingWord(of: segment) {
+                result.language = Self.languageByName[last]
             }
         }
         placeByGroup[group] = result
         return result
     }
 
-    // MARK: Names
+    private static let genericGroupWords: Set<String> = ["TV", "TELEVISION", "CHANNEL", "CHANNELS"]
 
-    /// `raw` without its leading and trailing country and language labels.
+    private static func lastTellingWord(of segment: Substring) -> String? {
+        segment.split(separator: " ").lazy.reversed()
+            .map { $0.folding(options: [.diacriticInsensitive], locale: nil).uppercased() }
+            .first { !genericGroupWords.contains($0) && !nameKey($0).isEmpty }
+    }
+
     private static func removingPlaces(from raw: String, knownCountry: String?) -> Reading {
         var reading = Reading(name: spellingFlags(strippingBadges(strippingQualityPlus(raw))))
         for _ in 0..<3 {
@@ -213,10 +198,8 @@ struct LiveTVChannelLabelParser {
         }
         while let segment = trailingSegment(of: reading.name), isDistinctive(segment.rest) {
             let rest = segment.rest
-            // A separated quality word (`CNN - FHD`) ends the name too.
             if nameKey(segment.label).isEmpty { reading.name = rest; continue }
             guard let place = place(in: segment.label) else { break }
-            // `(CA)` on a US row is California, so it stays in the name.
             if let known = knownCountry ?? reading.country, let stated = place.country, stated != known { break }
             reading.name = rest
             if reading.country == nil { reading.country = place.country }
@@ -225,7 +208,6 @@ struct LiveTVChannelLabelParser {
         return reading
     }
 
-    /// The label before the first delimiter, and what follows it.
     static func leadingSegment(of name: String) -> (label: String, rest: String)? {
         let text = name.drop { $0.isWhitespace || isSeparator($0) }
         guard let first = text.first else { return nil }
@@ -252,12 +234,10 @@ struct LiveTVChannelLabelParser {
         let label = text[..<labelEnd].drop { closers[$0] != nil }.trimmingCharacters(in: .whitespaces)
         let rest = text[restStart...].drop { $0.isWhitespace || isSeparator($0) }
             .trimmingCharacters(in: .whitespaces)
-        // `24/7:` marks a kind of channel, not a package.
         guard label.first?.isLetter == true, !rest.isEmpty else { return nil }
         return (label, rest)
     }
 
-    /// The bracketed or separated label that ends a name, and what precedes it.
     static func trailingSegment(of name: String) -> (label: String, rest: String)? {
         var text = Substring(name)
         while let last = text.last, last.isWhitespace || isSeparator(last) { text.removeLast() }
@@ -286,7 +266,6 @@ struct LiveTVChannelLabelParser {
         return trimmed.isEmpty ? nil : (label.trimmingCharacters(in: .whitespaces), trimmed)
     }
 
-    /// Flag emoji written as separated country codes: `🇺🇸 CNN` reads as `|US| CNN`.
     private static func spellingFlags(_ text: String) -> String {
         let base: UInt32 = 0x1F1E6
         guard text.unicodeScalars.contains(where: { (base...(base + 25)).contains($0.value) }) else { return text }
@@ -298,7 +277,6 @@ struct LiveTVChannelLabelParser {
         }.joined()
     }
 
-    /// Circled letters are status badges in some public lists (`Ⓢ`, `Ⓖ`), never part of the name.
     private static func strippingBadges(_ name: String) -> String {
         guard name.utf8.contains(where: { $0 >= 0x80 }) else { return name }
         let kept = name.unicodeScalars.filter { !(0x24B6...0x24E9).contains($0.value) }
@@ -308,7 +286,6 @@ struct LiveTVChannelLabelParser {
     private static let qualityPlus = try? NSRegularExpression(
         pattern: #"(?<![a-z0-9])((?:u|f)?hd|[48]k|\d{3,4}p)\s?\+(?![a-z0-9])"#, options: .caseInsensitive)
 
-    /// `UHD/4K+` and `³⁸⁴⁰ᴾ+` praise the picture; the plus is not part of the name.
     private static func strippingQualityPlus(_ name: String) -> String {
         guard name.utf8.contains(0x2B), let qualityPlus else { return name }
         let text = IPTVChannelName.foldingSuperscripts(name)
@@ -317,7 +294,6 @@ struct LiveTVChannelLabelParser {
         return qualityPlus.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
     }
 
-    /// Whether `text` still identifies a channel by itself: `CHAMP | 01` must not become `01`.
     private static func isDistinctive(_ text: String) -> Bool {
         let key = nameKey(text)
         return key.count >= 2 && key.contains(where: \.isLetter)
@@ -329,12 +305,11 @@ struct LiveTVChannelLabelParser {
 
     private static func labelKey(_ label: String) -> String {
         let key = IPTVChannelName.foldingSuperscripts(label).uppercased().trimmingCharacters(in: .whitespaces)
-        // `UK-NOWTV` and `DE-NOWTV` are one package, so a small country's rows still count towards it.
         let parts = key.split(separator: "-", maxSplits: 1).map(String.init)
         return parts.count == 2 && place(in: parts[0])?.country != nil && place(in: parts[1]) == nil ? "-" + parts[1] : key
     }
 
-    private static func sourceKey(_ channel: LiveTVPrototypeChannel) -> String {
+    private static func sourceKey(_ channel: LiveTVChannel) -> String {
         channel.configuredSourceID ?? channel.source.rawValue
     }
 }

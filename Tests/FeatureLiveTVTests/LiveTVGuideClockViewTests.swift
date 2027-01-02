@@ -13,8 +13,8 @@ final class LiveTVGuideClockViewTests: XCTestCase {
     private let windowStart = Date(timeIntervalSince1970: 1_800_000_000)
     private let tokens: [(String, LiveTVGlassLayout)] = [("1080p", .hd1080), ("4K", .uhd4K)]
 
-    private func program(from: TimeInterval, to: TimeInterval) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    private func program(from: TimeInterval, to: TimeInterval) -> LiveTVProgram {
+        LiveTVProgram(
             id: "p", channelID: "c", title: "Forrest Gump", subtitle: "",
             start: windowStart.addingTimeInterval(from), end: windowStart.addingTimeInterval(to))
     }
@@ -30,11 +30,11 @@ final class LiveTVGuideClockViewTests: XCTestCase {
             XCTAssertEqual(slot.start, windowStart, name)
             XCTAssertTrue(
                 PrototypeGuideCellMetrics.continuesBeforeWindow(programStart: running.start, slotStart: slot.start), name)
-            let flat = PrototypeGuideCellMetrics.cornerRadii(radius: PrototypeLayout.programRadius, clipsLeading: true)
+            let flat = PrototypeGuideCellMetrics.cornerRadii(radius: LiveTVLayout.programRadius, clipsLeading: true)
             XCTAssertEqual(flat.topLeading, 0, name)
             XCTAssertEqual(flat.bottomLeading, 0, name)
-            XCTAssertEqual(flat.topTrailing, PrototypeLayout.programRadius, name)
-            XCTAssertEqual(flat.bottomTrailing, PrototypeLayout.programRadius, name)
+            XCTAssertEqual(flat.topTrailing, LiveTVLayout.programRadius, name)
+            XCTAssertEqual(flat.bottomTrailing, LiveTVLayout.programRadius, name)
         }
     }
 
@@ -49,17 +49,17 @@ final class LiveTVGuideClockViewTests: XCTestCase {
         let width: CGFloat = 1_920
         for (name, layout) in tokens {
             LiveTVGlassLayout.override = layout
-            XCTAssertEqual(PrototypeLayout.viewportSeconds(for: width), TimeInterval(layout.windowMinutes * 60), name)
+            XCTAssertEqual(LiveTVLayout.viewportSeconds(for: width), TimeInterval(layout.windowMinutes * 60), name)
             let running = program(from: -2_400, to: 3_000)
             let slot = LiveTVGuideTimeline.slots(
-                programs: [running], from: windowStart, to: windowStart.addingTimeInterval(PrototypeLayout.timelineSpanSeconds))[0]
+                programs: [running], from: windowStart, to: windowStart.addingTimeInterval(LiveTVLayout.timelineSpanSeconds))[0]
             // Only the part inside the window is drawn: from the edge to the end.
             XCTAssertEqual(
-                PrototypeLayout.timelineX(slot.end.timeIntervalSince(slot.start), for: width),
-                PrototypeLayout.timelineX(3_000, for: width), accuracy: 0.001, name)
+                LiveTVLayout.timelineX(slot.end.timeIntervalSince(slot.start), for: width),
+                LiveTVLayout.timelineX(3_000, for: width), accuracy: 0.001, name)
         }
         LiveTVGlassLayout.override = .uhd4K
-        XCTAssertEqual(PrototypeLayout.viewportSeconds(for: width), 10_800)
+        XCTAssertEqual(LiveTVLayout.viewportSeconds(for: width), 10_800)
     }
 
     func testTheClippedCellsFullTimesStillComeFromTheProgramme() {
@@ -75,8 +75,8 @@ final class LiveTVGuideClockViewTests: XCTestCase {
         let width: CGFloat = 1_920
         for (name, layout) in tokens {
             LiveTVGlassLayout.override = layout
-            let perSecond = PrototypeLayout.timelineX(1, for: width)
-            let scrolled = PrototypeLayout.timelineX(5_400, for: width)
+            let perSecond = LiveTVLayout.timelineX(1, for: width)
+            let scrolled = LiveTVLayout.timelineX(5_400, for: width)
             let shifted = LiveTVGuideClock.timelineAfterShift(
                 anchor: windowStart, offset: scrolled, newAnchor: windowStart.addingTimeInterval(1_800),
                 pointsPerSecond: perSecond)
@@ -117,25 +117,6 @@ final class LiveTVGuideClockViewTests: XCTestCase {
                 PrototypeGuideEqMetrics.width(fontSize: font),
                 font * (0.17 * 3 + 0.13 * 2), accuracy: 0.001, name)
         }
-    }
-
-    // MARK: Hold menu
-
-    func testTheHoldMenuOffersWatchOnlyForProgrammesThatCanBeWatched() {
-        func ids(offersWatch: Bool) -> [String] {
-            LiveTVGlassContextEntry.entries(
-                offersWatch: offersWatch, isPlayingChannel: false, offersMultiview: true, isFavorite: false,
-                canChangeLogo: false).map(\.id)
-        }
-        XCTAssertEqual(ids(offersWatch: true), ["watch", "multiview", "favorite", "details"])
-        XCTAssertEqual(ids(offersWatch: false), ["multiview", "favorite", "details"])
-    }
-
-    func testTheHoldMenuShowsResumeOnThePlayingChannel() {
-        let entries = LiveTVGlassContextEntry.entries(
-            offersWatch: true, isPlayingChannel: true, offersMultiview: false, isFavorite: true, canChangeLogo: true)
-        XCTAssertEqual(entries.map(\.id), ["watch", "favorite", "details", "logo"])
-        XCTAssertEqual(entries.first?.title, String(localized: "Resume"))
     }
 }
 #endif

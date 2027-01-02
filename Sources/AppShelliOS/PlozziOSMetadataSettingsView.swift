@@ -2,13 +2,9 @@
 import CoreModels
 import CoreUI
 import FeatureSettings
+import SharedRendering
 import SwiftUI
 
-/// Native iPhone/iPad Metadata settings, styled like every other `PlozziOS…`
-/// settings page (`Form` + `SettingsSectionGroup` + `.settingsPageSurface()`)
-/// rather than the tvOS glass-panel `MetadataSettingsDetailView`. Drives the same
-/// household-wide models (provider order, cache budgets, TMDB key) through the
-/// shared `MetadataProviderListLogic`, so behaviour matches tvOS exactly.
 struct PlozziOSMetadataSettingsView: View {
     let appModel: PlozziOSAppModel
     let deps: MetadataSettingsDependencies
@@ -62,6 +58,9 @@ struct PlozziOSMetadataSettingsView: View {
                 }
             }
             tmdbSection
+            if FanartKeyEditor.available {
+                SettingsSectionGroup("Fanart.tv") { FanartKeyEditor() }
+            }
             diagnosticsSection
         }
         .settingsPageSurface()

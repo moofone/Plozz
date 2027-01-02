@@ -5,14 +5,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "Usage: tools/xcbuild.sh macos|ios|tvos [--regen] [-scheme NAME] [build|build-for-testing|test] [-only-testing:TARGET[/CLASS[/METHOD]] ...]" >&2
-  echo "For iOS or tvOS tests, set PLOZZ_SIM_ID to your own simulator UUID." >&2
+  echo "Usage: tools/xcbuild.sh macos|ios|tvos [--regen] [-scheme NAME] [build|build-for-testing|test|test-without-building] [-only-testing:TARGET[/CLASS[/METHOD]] ...]" >&2
+  echo "For iOS or tvOS tests, set PLOZZ_SIM_ID to your own simulator UUID (or wrap with tools/with-sim.py)." >&2
   echo "Internal: --probe RUN prepares a fixture for tools/ui-probe.py." >&2
 }
 
 platform="${1:-}"
 case "$platform" in
-  macos) scheme=PlozzMacOffscreenTests; destination="platform=macOS,arch=arm64" ;;
+  macos) scheme=; destination="platform=macOS,arch=arm64" ;;
   ios) scheme=PlozziOS; sdk="iOS Simulator" ;;
   tvos) scheme=Plozz; sdk="tvOS Simulator" ;;
   -h|--help) usage; exit 0 ;;
@@ -36,13 +36,17 @@ while (( $# )); do
     -scheme)
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { usage; exit 2; }
       scheme="$2"; shift ;;
-    build|test|build-for-testing) action="$1" ;;
+    build|test|build-for-testing|test-without-building) action="$1" ;;
     -only-testing:?*|-skip-testing:?*) filters+=("$1") ;;
     *) usage; exit 2 ;;
   esac
   shift
 done
 if [[ "$action" == build && ${#filters[@]} -gt 0 ]]; then usage; exit 2; fi
+if [[ -z "$scheme" ]]; then
+  # The offscreen scheme has no app to build.
+  if [[ "$action" == build ]]; then scheme=PlozzMac; else scheme=PlozzMacOffscreenTests; fi
+fi
 if (( ${#additional[@]} )) && [[ -z "$probe" || "$platform" != ios ]]; then usage; exit 2; fi
 if [[ -n "$probe" ]]; then
   case "$platform:$scheme:$action" in
@@ -55,7 +59,7 @@ fi
 if [[ "$platform" != macos ]]; then
   if [[ -n "${PLOZZ_SIM_ID:-}" ]]; then
     destination="platform=$sdk,id=$PLOZZ_SIM_ID"
-  elif [[ "$action" == test ]]; then
+  elif [[ "$action" == test || "$action" == test-without-building ]]; then
     usage; exit 2
   else
     destination="generic/platform=$sdk"
@@ -68,6 +72,25 @@ acquire_apple_build_shared_lease "plozz/xcbuild-$platform"
 install_apple_build_lease_traps
 source tools/lib/swift-package-storage.sh
 source tools/lib/local-build.sh
+if [[ "$action" == test-without-building ]]; then
+  plozz_debug_storage "$platform"
+  results="$PWD/.build/xcresults/$platform"
+  mkdir -p "$results"
+  run="$(mktemp -d "$results/Run-XXXXXXXX")"
+  echo "Test evidence: $run/Test.xcresult"
+  echo "Incremental Debug products: $PLOZZ_DEBUG_ROOT"
+  manifest="$(plozz_test_manifest "$PLOZZ_DEBUG_ROOT" "$scheme")" || {
+    echo "No built test manifest for $scheme under $PLOZZ_DEBUG_ROOT; run build-for-testing or test first." >&2
+    exit 1
+  }
+  DEVELOPER_DIR="$(plozz_test_developer_dir)" \
+    python3 tools/run-bounded.py "${PLOZZ_BUILD_TIMEOUT:-2400}" "$scheme tests" -- \
+    xcodebuild test-without-building -xctestrun "$manifest" -destination "$destination" \
+    -parallel-testing-enabled NO -collect-test-diagnostics never \
+    -resultBundlePath "$run/Test.xcresult" ${filters[@]+"${filters[@]}"}
+  exit 0
+fi
+
 prepare_plozz_debug_project "$platform-debug" "$regen"
 plozz_debug_storage "$platform"
 configure_plozz_shared_build_caches
@@ -92,9 +115,25 @@ if [[ "$action" != build ]]; then
   args+=(-parallel-testing-enabled NO -resultBundlePath "$run/Test.xcresult")
 fi
 echo "Incremental Debug products: $PLOZZ_DEBUG_ROOT"
+build_action="$action"
+if [[ "$action" == test ]]; then
+  build_action=build-for-testing
+  build_args=("${args[@]:0:${#args[@]}-1}" "$run/Build.xcresult")
+else
+  build_args=("${args[@]}")
+fi
 plozz_run_in_host_build_slot \
-  python3 tools/run-bounded.py "${PLOZZ_BUILD_TIMEOUT:-2400}" "$scheme $action" -- \
-  xcodebuild "$action" "${args[@]}" ${filters[@]+"${filters[@]}"}
+  python3 tools/run-bounded.py "${PLOZZ_BUILD_TIMEOUT:-2400}" "$scheme $build_action" -- \
+  xcodebuild "$build_action" "${build_args[@]}" ${filters[@]+"${filters[@]}"}
+if [[ "$action" == test ]]; then
+  release_plozz_project_lock
+  manifest="$(plozz_test_manifest "$PLOZZ_DEBUG_ROOT" "$scheme")"
+  DEVELOPER_DIR="$(plozz_test_developer_dir)" \
+    python3 tools/run-bounded.py "${PLOZZ_BUILD_TIMEOUT:-2400}" "$scheme tests" -- \
+    xcodebuild test-without-building -xctestrun "$manifest" -destination "$destination" \
+    -parallel-testing-enabled NO -collect-test-diagnostics never \
+    -resultBundlePath "$run/Test.xcresult" ${filters[@]+"${filters[@]}"}
+fi
 if [[ -n "$probe" && "$platform" != macos ]]; then
   jpeg="${PLOZZ_JPEG_PREFIX:-/opt/homebrew/opt/jpeg-turbo}"
   python3 tools/run-bounded.py 60 "Simulator probe bridge" -- xcrun clang -O2 -Wall -Werror -fobjc-arc \

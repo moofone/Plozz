@@ -113,7 +113,7 @@ struct PlexCommonSenseMedia: Decodable {
 extension PlexProvider: FamilyGuidanceProviding {
     public func familyGuidance(for item: MediaItem, accountToken: String?) async throws -> FamilyGuidanceAvailability {
         guard item.kind == .movie || item.kind == .series,
-              let metadataID = PlexClient.watchlistMetadataID(fromGuid: item.providerIDs["PlexGuid"]) else {
+              let metadataID = PlexClient.watchlistMetadataID(fromGuid: item.providerID(.plexGuid)) else {
             return .unavailable
         }
         return try await client.withDiscoverToken(accountToken).commonSenseMedia(metadataID: metadataID)

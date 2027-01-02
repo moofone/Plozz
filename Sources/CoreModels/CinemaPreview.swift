@@ -1,17 +1,24 @@
 import Foundation
 
-/// The playable file and the title it advertises have different identities.
-/// A server bumper may have neither a trailer classification nor a parent.
+extension PlaybackRequest {
+    package mutating func configureCinemaPreview(isTrailer: Bool, startPosition: TimeInterval) {
+        self.startPosition = startPosition
+        suppressOrdinaryWatchReporting = true
+        item.isExtra = true
+        item.isTrailer = isTrailer
+        chapters = []
+    }
+}
+
 public struct CinemaPreview: Sendable {
     public var clip: MediaItem
     public var advertised: MediaItem?
     public var isTrailer: Bool
-    /// A provider-verified promotion, not a library extra. Queue item IDs can
-    /// change on every play, so history uses the stable asset instead.
+    /// A provider can issue a new queue item ID on every play, so promotional history needs the
+    /// stable asset ID.
     public var promotionalAssetID: String?
     public var historyID: String { promotionalAssetID ?? clip.id }
 
-    /// Only a deliberate trailing movie tag opts a standalone clip into metadata lookup.
     public static func folderMovieID(in title: String) -> Int? {
         let name = title.hasSuffix("]") ? title : (title as NSString).deletingPathExtension
         let parts = name.lowercased().components(separatedBy: "[tmdb-")

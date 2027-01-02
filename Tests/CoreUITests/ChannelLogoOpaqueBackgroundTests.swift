@@ -3,17 +3,11 @@ import Foundation
 import XCTest
 @testable import CoreUI
 
-/// Real provider logos are 96×96 JPEGs with no alpha: the solid background must go
+/// Many playlist logos are 96×96 JPEGs with no alpha: the solid background must go
 /// before the trim, and the result must stay a uniform scale of the trimmed ink.
 final class ChannelLogoOpaqueBackgroundTests: XCTestCase {
-    private func fixture(_ name: String) throws -> Data {
-        let directory = try XCTUnwrap(Bundle.module.url(
-            forResource: "ChannelLogos", withExtension: nil, subdirectory: "Fixtures"))
-        return try Data(contentsOf: directory.appendingPathComponent(name))
-    }
-
-    private func assertBackgroundRemoved(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        let data = try fixture(name)
+    private func assertBackgroundRemoved(_ logo: SyntheticLogo, file: StaticString = #filePath, line: UInt = #line) throws {
+        let data = logo.jpeg
         let source = try XCTUnwrap(ChannelLogoExtraction.decode(data), file: file, line: line)
         let sourcePixels = try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(source), file: file, line: line)
         XCTAssertTrue(ChannelLogoExtraction.isOpaque(sourcePixels), "fixture must be opaque", file: file, line: line)
@@ -29,8 +23,8 @@ final class ChannelLogoOpaqueBackgroundTests: XCTestCase {
         let total = pixels.width * pixels.height
         let clear = stride(from: 3, to: pixels.bytes.count, by: 4).filter { pixels.bytes[$0] <= 12 }.count
         let solid = stride(from: 3, to: pixels.bytes.count, by: 4).filter { pixels.bytes[$0] > 200 }.count
-        XCTAssertGreaterThan(clear, 0, "background not removed", file: file, line: line)
-        XCTAssertGreaterThan(solid, total / 20, "ink lost", file: file, line: line)
+        XCTAssertGreaterThan(clear, 0, "\(logo.name): background not removed", file: file, line: line)
+        XCTAssertGreaterThan(solid, total / 20, "\(logo.name): ink lost", file: file, line: line)
         // Trimming only ever removes pixels.
         XCTAssertLessThanOrEqual(image.width, source.width, file: file, line: line)
         XCTAssertLessThanOrEqual(image.height, source.height, file: file, line: line)
@@ -40,22 +34,8 @@ final class ChannelLogoOpaqueBackgroundTests: XCTestCase {
                        file: file, line: line)
     }
 
-    func testCTVCalgaryJPEGLosesItsBackground() throws {
-        try assertBackgroundRemoved("CA_EN__CTV_CALGARY.jpg")
-    }
-
-    func testCBCCalgaryJPEGLosesItsBackground() throws {
-        try assertBackgroundRemoved("CA_EN__CBC_CALGARY_HD.jpg")
-    }
-
-    /// The rest of the provider's CBC family: every opaque JPEG variant must be stripped the same way.
-    func testEveryCBCProviderJPEGLosesItsBackground() throws {
-        for name in [
-            "CA_EN__CBC_CHARLOTTETOWN__HD_.jpg", "CA_EN__CBC_EDMONTON_HD.jpg", "CA_EN__CBC_FREDERICTON__HD_.jpg",
-            "CA_EN__CBC_HALIFAX_HD.jpg", "CA_EN__CBC_MONTREALHD.jpg"
-        ] {
-            try assertBackgroundRemoved(name)
-        }
+    func testEveryOpaqueJPEGTileLosesItsBackground() throws {
+        for tile in SyntheticLogo.tiles { try assertBackgroundRemoved(tile) }
     }
 
     /// A flattened logo on a white box with a few see-through pixels (rounded corners, an

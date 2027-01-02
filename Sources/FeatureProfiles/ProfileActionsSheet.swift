@@ -3,29 +3,16 @@ import CoreModels
 import CoreUI
 import SwiftUI
 
-/// The sheet the picker's Edit button opens: what do you want to change about
-/// this profile?
-///
-/// Edit used to go straight to the avatar picker, which quietly decided that
-/// "edit" means "appearance". It doesn't — locking a profile and marking it as a
-/// child's are the other two things you'd come here for, and both were buried
-/// several screens into Settings.
-///
-/// The choices themselves are `ProfileActionsList`, shared with Settings, so the
-/// two surfaces can't drift.
 public struct ProfileActionsSheet: View {
     private let profile: Profile
     private let syncEnabled: Bool
     private let offersPlexPINReuse: Bool
     private let hasParentalPIN: Bool
-    /// Whether the escalation-capable actions are withheld. Required rather than
-    /// defaulted: a security control that defaults to OPEN is one forgotten
-    /// argument away from a hole.
     private let restrictedActionsSealed: Bool
     private let onEditAppearance: () -> Void
     private let onSetLock: (ProfileLock?) -> Void
     private let onSetKids: (Bool) -> Void
-    private let onSetParentalPIN: (ParentalPIN?) -> Void
+    private let onSetParentalPIN: (ParentalPIN?) -> Bool
     private let validatePlexPIN: (String) async -> PlexPINValidationResult
     private let onDelete: (() -> Void)?
     private let isUnlocked: Bool
@@ -41,7 +28,7 @@ public struct ProfileActionsSheet: View {
         onEditAppearance: @escaping () -> Void,
         onSetLock: @escaping (ProfileLock?) -> Void,
         onSetKids: @escaping (Bool) -> Void,
-        onSetParentalPIN: @escaping (ParentalPIN?) -> Void = { _ in },
+        onSetParentalPIN: @escaping (ParentalPIN?) -> Bool = { _ in false },
         validatePlexPIN: @escaping (String) async -> PlexPINValidationResult = {
             _ in .unavailable
         },
@@ -68,12 +55,6 @@ public struct ProfileActionsSheet: View {
 
     @Environment(\.themePalette) private var palette
 
-    /// Which PIN setup, if any, is showing over the actions.
-    ///
-    /// Rendered IN PLACE rather than presented. This sheet is already a
-    /// full-screen modal, so a second modal on top would be a presentation from
-    /// inside a presentation — the arrangement that fails silently. Swapping the
-    /// content is the same trick the onboarding container uses.
     private enum SetupStep: Identifiable {
         case lock
         case parental
@@ -99,8 +80,9 @@ public struct ProfileActionsSheet: View {
         case .parental:
             ParentalPINSetupView(
                 onComplete: { pin in
-                    onSetParentalPIN(pin)
+                    guard onSetParentalPIN(pin) else { return false }
                     setupStep = nil
+                    return true
                 },
                 onCancel: { setupStep = nil }
             )
@@ -112,8 +94,6 @@ public struct ProfileActionsSheet: View {
     @ViewBuilder
     private var actionsContent: some View {
         #if os(tvOS)
-        // Content-sized: roomy fixed width, intrinsic height from the header and
-        // action rows. No ScrollView, fixed height, or filler Spacer.
         VStack(alignment: .leading, spacing: 28) {
             header
             ProfileActionsList(

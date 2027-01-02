@@ -3,8 +3,8 @@ import UIKit
 import XCTest
 @testable import CoreUI
 
-/// Writes the real `ChannelLogoExtraction.prepare` output for the logo files in `_briefs/live-tv-glass/provider-logos` (both themes, and the
-/// pre-fix rule for comparison) to `_briefs/live-tv-glass/logo-test/` for the HTML gallery. Skipped when that folder is not there.
+/// Writes the real `ChannelLogoExtraction.prepare` output for the logo files under `PLOZZ_BRIEFS_DIR` (both themes, and the
+/// pre-fix rule for comparison) for the HTML gallery. Skipped when that folder is not there.
 final class ChannelLogoGalleryTests: XCTestCase {
     /// The briefs folder, from `PLOZZ_BRIEFS_DIR` (`TEST_RUNNER_PLOZZ_BRIEFS_DIR`); the test skips without it.
     private let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PLOZZ_BRIEFS_DIR"] ?? "/nonexistent")

@@ -19,21 +19,12 @@ struct PlozziOSSettingsView: View {
     @State private var showingAddServer = false
     @State private var providerSetupRouter = ManagedProviderSetupRouter()
     @State private var iptvSetup: ManagedProviderSetupRouter.Request?
-    /// A server we're signing an ADDITIONAL user into, so the Add Server sheet
-    /// opens pre-filled with it instead of at the provider chooser.
     @State private var addUserServer: MediaServer?
     let appModel: PlozziOSAppModel
     let onClose: () -> Void
-    /// Opens the profile picker. Owned by the root, because the picker can raise
-    /// PIN gates that must not be asked for from under the Settings sheet.
     var onSwitchProfile: () -> Void = {}
-    /// Requests a profile switch once Settings is actually gone.
-    ///
-    /// The gates a switch can raise are covers on the ROOT; asking for one from
-    /// under this sheet is the arrangement SwiftUI drops, and because the gate's
-    /// binding stays true it is never re-requested — switching would wedge until
-    /// relaunch. So the row hands the id up and the shell applies it in the
-    /// sheet's `onDismiss`.
+    /// Switch only in the sheet's onDismiss. SwiftUI can drop a root PIN cover requested under
+    /// Settings while leaving its binding true.
     var onSwitchTo: (String) -> Void = { _ in }
     let systemColorScheme: ColorScheme
 
@@ -120,6 +111,8 @@ struct PlozziOSSettingsView: View {
         .offlineStatusOverlay(appModel: appModel, palette: palette)
         .environment(appModel.guidePreparation)
         .environment(appModel.liveTVAlternateAddresses)
+        .environment(appModel.liveTVExtraGuides)
+        .environment(appModel.liveTVVODFilter)
         .environment(\.themePalette, palette)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
         .tint(palette.primaryText)
@@ -154,7 +147,6 @@ struct PlozziOSSettingsView: View {
                 appModel: appModel, accountIDs: selection.accountIDs
             )
         }
-        // Setup belongs to the Settings shell, not a removable child page.
         .plozzFullScreenCover(isPresented: Binding(
             get: { appModel.isPresentingProfileOnboarding(from: .settings) },
             set: { if !$0 { appModel.cancelProfileOnboarding() } }
@@ -165,9 +157,6 @@ struct PlozziOSSettingsView: View {
         }
     }
 
-    /// Signs an additional user in to a server that's already added — the iOS half
-    /// of "Watching as ▸ Add Another User". Reuses the Add Server sheet,
-    /// pre-filled, so there's one sign-in path rather than two.
     private func showAddUser(on server: MediaServer) {
         addUserServer = server
         showAddServer()
@@ -235,14 +224,9 @@ private enum PlozziOSSettingsDestination: Hashable {
     case profiles
     case servers
     case myLibraries
-    /// Parental PIN prompt unsealing a Kids Profile's restricted settings.
     case grownUps
-    /// This profile's own management page, reached from Parental Controls.
     case manageProfile
-    /// The profile's own name, avatar and colour. Deliberately outside Parental
-    /// Controls — it can't escalate anything.
     case profileAppearance
-    /// The household's Parental PIN.
     case parentalPIN
     case profile(ProfileSettingsCategory)
     case syncSetup
@@ -443,7 +427,8 @@ private struct PlozziOSProfileSettingsPage: View {
             )
         case .ratingsAndSpoilers:
             PlozziOSAllScreensSettingsView(
-                contentRatings: appModel.settings.contentRatings, spoilers: appModel.settings.spoilers
+                contentRatings: appModel.settings.contentRatings, spoilers: appModel.settings.spoilers,
+                hero: appModel.settings.hero, detailPage: appModel.settings.detailPage
             )
         case .trackers:
             PlozziOSTrackerSettingsView(appModel: appModel)
@@ -464,7 +449,6 @@ var deviceName: String {
     UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
 }
 
-/// Heading for settings shared by every profile, independent of iCloud Sync.
 private var deviceSettingsTitle: LocalizedStringResource { SettingsCopy.everyone }
 
 private struct PlozziOSSettingsSplitView: View {
@@ -474,20 +458,10 @@ private struct PlozziOSSettingsSplitView: View {
     var onAddUser: (MediaServer) -> Void = { _ in }
     let onClose: () -> Void
     var onSwitchProfile: () -> Void = {}
-    /// Requests a profile switch once Settings is actually gone.
-    ///
-    /// The gates a switch can raise are covers on the ROOT; asking for one from
-    /// under this sheet is the arrangement SwiftUI drops, and because the gate's
-    /// binding stays true it is never re-requested — switching would wedge until
-    /// relaunch. So the row hands the id up and the shell applies it in the
-    /// sheet's `onDismiss`.
     var onSwitchTo: (String) -> Void = { _ in }
     @State private var selection: PlozziOSSettingsDestination?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
-    /// Whether this profile shows a separate parent-controlled group. Only a
-    /// Kids Profile does, and only once a Parental PIN exists — without one
-    /// there's nothing to control with.
     private var showsParentalControlsSection: Bool {
         appModel.profiles.activeProfile.isKids
             && appModel.profiles.parentalPIN != nil
@@ -500,17 +474,9 @@ private struct PlozziOSSettingsSplitView: View {
     }
 
     @State private var confirmSignOutAll = false
-    /// Whether the Parental PIN has been entered for the Kids Profile currently
-    /// open. View state, cleared when the profile changes, so unsealing once
-    /// never becomes unsealing for good.
     @State private var isParentalUnlocked = false
-    /// Where to go once the Parental PIN is accepted.
-    ///
-    /// The detail pane is driven by `selection`, not a navigation stack, so the
-    /// unlock view's `dismiss()` does nothing here — it stayed on screen and let
-    /// you keep typing a PIN that had already worked. Remembering the row that
-    /// was tapped lets the unlock carry you INTO it, which is what someone
-    /// expects anyway.
+    /// The split detail pane follows selection, not a navigation stack. Dismiss cannot replace
+    /// its PIN screen after unlock.
     @State private var parentalUnlockTarget: PlozziOSSettingsDestination?
     private var developerMode: DeveloperModeModel { .shared }
 
@@ -518,8 +484,6 @@ private struct PlozziOSSettingsSplitView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             ScrollView {
                 VStack(spacing: MobileSettingsMetrics.sectionSpacing) {
-                    // Live media-share scan/enrich progress. Renders nothing when
-                    // idle, so Settings is unchanged unless a share is working.
                     ShareScanStatusHeader(
                         status: appModel.shareScanStatus,
                         shareIDs: appModel.mediaShareAccountIDs
@@ -570,8 +534,6 @@ private struct PlozziOSSettingsSplitView: View {
                         }
                     }
 
-                    // Real rows with real names; the grouping and the lock carry
-                    // the meaning. Mirrors tvOS.
                     if showsParentalControlsSection {
                         SettingsSectionGroup(KidsProfileCopy.parentalControls) {
                             sealableRow(
@@ -585,17 +547,12 @@ private struct PlozziOSSettingsSplitView: View {
                                 systemImage: "person.crop.circle"
                             )
                         } footer: {
-                            // See the tvOS twin: the lock says "sealed" already.
                             if !isParentalSealed {
                                 Text(KidsProfileCopy.parentalControlsOpen)
                             }
                         }
                     }
 
-                    // No household section on a Kids Profile. The card that used
-                    // to explain its absence was a second "Kids Profile" heading
-                    // that did nothing; once Parental Controls exists, a missing
-                    // shared section needs no caption. See the tvOS twin.
                     if !appModel.profiles.activeProfile.isKids {
                         SettingsSectionGroup(deviceSettingsTitle) {
                             Button {
@@ -609,9 +566,6 @@ private struct PlozziOSSettingsSplitView: View {
                                     .contentShape(Rectangle())
                             }
                             .settingsActionRow()
-                            // Household-level, so it sits here rather than on a
-                            // profile — one PIN for everyone, not a property of
-                            // any one person. Matches tvOS.
                             settingsRow(
                                 .parentalPIN,
                                 title: KidsProfileCopy.parentalPIN,
@@ -643,10 +597,6 @@ private struct PlozziOSSettingsSplitView: View {
                         settingsRow(.diagnostics, title: "Help & Diagnostics", systemImage: "ladybug")
                         settingsRow(.attributions, title: SettingsCopy.attributions, systemImage: "doc.text.magnifyingglass")
                     }
-                    // Hidden until Developer Mode is unlocked (tap Version seven
-                    // times). Gating on the runtime flag rather than
-                    // `#if DEBUG` hides these in every build — including the
-                    // Debug-config branded builds — while keeping them reachable.
                     if developerMode.isEnabled, !appModel.profiles.activeProfile.isKids {
                         SettingsSectionGroup("Developer") {
                             Button("Reset to First Run") {
@@ -695,15 +645,13 @@ private struct PlozziOSSettingsSplitView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        // Switching profiles re-seals: an unlock proves who is standing there
-        // now, not who was standing there for a different profile.
         .onChange(of: appModel.profiles.activeProfileID) { _, _ in
             isParentalUnlocked = false
             parentalUnlockTarget = nil
             selection = nil
         }
-        // A PIN replaced on another device must invalidate an unlock proved
-        // against the old one.
+        // Replacing the household PIN on another device invalidates proof of the old PIN
+        // here.
         .onChange(of: appModel.profiles.parentalPIN) { _, _ in
             isParentalUnlocked = false
             if showsParentalControlsSection {
@@ -730,9 +678,6 @@ private struct PlozziOSSettingsSplitView: View {
         }
     }
 
-    /// A Parental Controls row: goes to `destination`, or to the PIN prompt while
-    /// sealed — remembering `destination` so the unlock lands there rather than
-    /// dumping you back on the list to tap the same row again.
     private func sealableRow(
         _ destination: PlozziOSSettingsDestination,
         title: LocalizedStringResource,
@@ -775,8 +720,6 @@ private struct PlozziOSSettingsSplitView: View {
         settingsRow(destination, label: Text(title), systemImage: systemImage)
     }
 
-    /// A row labelled with a BRAND name (e.g. "Seerr"). Brands are never
-    /// translated, so this spelling keeps them out of the String Catalog.
     private func settingsRow(
         _ destination: PlozziOSSettingsDestination,
         verbatimTitle: String,
@@ -815,7 +758,8 @@ private struct PlozziOSSettingsSplitView: View {
 
     @ViewBuilder
     private var settingsDetail: some View {
-        // The default must also be safe for Kids, not just the visible sidebar rows.
+        // A split view can display its default detail without a sidebar tap, so the
+        // fallback must also be safe for Kids.
         switch selection ?? .profile(.playback) {
         case .search(let id):
             if let entry = SettingsSearchCatalog.entry(id: id) {
@@ -834,8 +778,6 @@ private struct PlozziOSSettingsSplitView: View {
         case .grownUps:
             PlozziOSGrownUpsUnlockView(appModel: appModel) {
                 isParentalUnlocked = true
-                // Carry on into the row that was tapped. Without this the pane
-                // would keep showing the PIN screen it just accepted.
                 selection = parentalUnlockTarget ?? .myLibraries
                 parentalUnlockTarget = nil
             }
@@ -948,7 +890,8 @@ private struct PlozziOSSettingsVersionSection<ReleaseLink: View>: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                // Developer reset can remove parental restrictions, so Kids must never unlock it.
+                // Developer reset can remove parental restrictions and must remain
+                // inaccessible to Kids profiles.
                 guard !isKidsProfile else { return }
                 if case .justEnabled = DeveloperModeModel.shared.registerUnlockActivation() {
                     showDeveloperUnlockedAlert = true
@@ -969,10 +912,6 @@ private struct PlozziOSSettingsVersionSection<ReleaseLink: View>: View {
     }
 }
 
-/// Read-only "Device & Build" facts shown under Developer Mode: which build is
-/// installed (canonical vs a `--branded` side-by-side app), release channel, and
-/// whether the App Group / crash endpoint are present. A Copy button dumps it all
-/// as text for a bug report.
 private struct PlozziOSDeveloperInfoSection: View {
     var body: some View {
         SettingsSectionGroup("Device & Build") {
@@ -1002,13 +941,6 @@ private struct PlozziOSSettingsCompactMenu: View {
     let onAddServer: () -> Void
     var onAddUser: (MediaServer) -> Void = { _ in }
     var onSwitchProfile: () -> Void = {}
-    /// Requests a profile switch once Settings is actually gone.
-    ///
-    /// The gates a switch can raise are covers on the ROOT; asking for one from
-    /// under this sheet is the arrangement SwiftUI drops, and because the gate's
-    /// binding stays true it is never re-requested — switching would wedge until
-    /// relaunch. So the row hands the id up and the shell applies it in the
-    /// sheet's `onDismiss`.
     var onSwitchTo: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var confirmSignOutAll = false
@@ -1017,12 +949,8 @@ private struct PlozziOSSettingsCompactMenu: View {
     @State private var isHeaderCollapsed = false
     @State private var expandedTitleHeight: CGFloat = 0
     private var developerMode: DeveloperModeModel { .shared }
-    /// Whether the Parental PIN has been entered for the Kids Profile currently
-    /// open. View state, cleared when the profile changes.
     @State private var isParentalUnlocked = false
 
-    /// Whether this profile shows a separate parent-controlled group. Only a
-    /// Kids Profile does, and only once a Parental PIN exists.
     private var showsParentalControlsSection: Bool {
         appModel.profiles.activeProfile.isKids
             && appModel.profiles.parentalPIN != nil
@@ -1044,7 +972,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                         expandedTitleHeight = height
                     }
 
-                // Live media-share scan/enrich progress. Renders nothing when idle.
                 ShareScanStatusHeader(
                     status: appModel.shareScanStatus,
                     shareIDs: appModel.mediaShareAccountIDs
@@ -1106,13 +1033,11 @@ private struct PlozziOSSettingsCompactMenu: View {
                     }
                 }
 
-                // Real rows with real names; the grouping and the lock carry the
-                // meaning. Mirrors the split view and tvOS.
                 if showsParentalControlsSection {
                     SettingsSectionGroup(KidsProfileCopy.parentalControls) {
-                        // Stable rows; the GATE is inside the destination. Swapping
-                        // the link on `isParentalSealed` made a correct PIN delete
-                        // the page the user was standing on.
+                        // Swapping the link on unlock removes the active
+                        // destination. Keep the link stable and gate its
+                        // contents.
                         SettingsPageLink {
                             PlozziOSParentalGate(
                                 appModel: appModel,
@@ -1161,9 +1086,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                     }
                 }
 
-                // Withheld on a Kids Profile: every destructive control in the app
-                // lives in here (remove server, delete profile, sign out of
-                // everything).
                 if !appModel.profiles.activeProfile.isKids {
                     SettingsSectionGroup(deviceSettingsTitle) {
                         SettingsPageLink {
@@ -1176,7 +1098,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                             Label("Profiles", systemImage: "person.2")
                         }
                         .settingsActionRow()
-                        // Household-level, so it sits here rather than on a profile.
                         SettingsPageLink {
                             PlozziOSParentalPINSettingsView(appModel: appModel)
                         } label: {
@@ -1193,7 +1114,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                             Label("iCloud Sync", systemImage: "icloud")
                         }
                         .settingsActionRow()
-                        // This link needs an explicit destination to keep neighboring actions independent.
                         Button {
                             showMetadata = true
                         } label: {
@@ -1238,8 +1158,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                     .settingsActionRow()
                 }
 
-                // Hidden until Developer Mode is unlocked (tap Version seven
-                // times). Gated on the runtime flag in every build.
                 if developerMode.isEnabled, !appModel.profiles.activeProfile.isKids {
                     SettingsSectionGroup("Developer") {
                         Button("Reset to First Run") {
@@ -1354,6 +1272,7 @@ private struct PlozziOSSettingsSearch: ViewModifier {
                         isKids: appModel.profiles.activeProfile.isKids,
                         wetrakrConfigured: appModel.wetrakrService.isConfigured,
                         supportsCinemaPreviews: appModel.cinemaPreviewSupport != nil,
+                        canChooseRequestServer: appModel.seerService.requestDestinations.count > 1,
                         featureFlags: appModel.runtimeFeatureFlags
                     ) { entry, _ in
                         isFocused = false
@@ -1578,7 +1497,7 @@ private struct PlozziOSSettingsSearchDestination: View {
             } else {
                 ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
             }
-        case .topShelf, .lastfm:
+        case .topShelf, .lastfm, .experimental, .sonos, .aiService:
             ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
         case .releaseNotes:
             ReleaseNotesSettingsView(model: .shared)
@@ -1613,9 +1532,7 @@ private struct PlozziOSProfilesView: View {
     @State private var pendingNewProfile: ProfileDraft?
     @State private var editingProfile: Profile?
     @State private var selectedProfileRoute: PlozziOSProfileSettingsRoute?
-    /// Closes Settings, so a switch can raise its gates from the root.
     var onClose: () -> Void = {}
-    /// Hands a requested switch to the shell, applied once Settings is gone.
     var onSwitchTo: (String) -> Void = { _ in }
     @State private var editMode: EditMode = .inactive
     private var isEditingProfiles: Bool { editMode.isEditing }
@@ -1626,9 +1543,6 @@ private struct PlozziOSProfilesView: View {
         appModel.automaticSignInSettings
     }
 
-    /// One optional route owned by this page. A row cannot activate another
-    /// row's destination, and there is no per-row NavigationLink state for
-    /// SwiftUI's split-view reconciliation to accidentally stack.
     private func openSettings(for profile: Profile) {
         selectedProfileRoute = PlozziOSProfileSettingsRoute(profileID: profile.id)
     }
@@ -1641,23 +1555,12 @@ private struct PlozziOSProfilesView: View {
                 AutomaticSignInErrorMessage(settings: automaticSignIn)
             }
             SettingsSectionGroup(isEditingProfiles ? "Edit Profiles" : "Who’s watching?") {
-                // Tapping a row switches; in editing mode it opens that
-                // profile's settings instead. Long-press does the same without
-                // leaving switching mode — the iOS Home screen pairing, and the
-                // touch answer to tvOS's "you can't put a button on a focused
-                // tile".
                 ForEach(orderedProfiles) { profile in
                     Button {
                         if isEditingProfiles {
                             openSettings(for: profile)
                         } else {
                             guard profile.id != appModel.profiles.activeProfileID else { return }
-                            // Requested, not performed here. The Parental PIN and
-                            // profile lock gates are covers on the ROOT, and one
-                            // asked for from under this sheet is the arrangement
-                            // SwiftUI drops — silently, and with the gate's
-                            // binding left true so it is never re-requested. The
-                            // shell applies this in the sheet's `onDismiss`.
                             onSwitchTo(profile.id)
                             onClose()
                         }
@@ -1669,8 +1572,6 @@ private struct PlozziOSProfilesView: View {
                             )
                             Text(profile.name)
                             Spacer()
-                            // Glance the access state so the list answers
-                            // "who's locked?" without opening each one.
                             if profile.isKids {
                                 Image(systemName: "figure.and.child.holdinghands")
                                     .plozzForeground(.secondary)
@@ -1689,13 +1590,8 @@ private struct PlozziOSProfilesView: View {
                         .contentShape(Rectangle())
                     }
                     .settingsActionRow()
-                    // Deliberately no swipe-to-delete or context-menu delete.
-                    // Both called `removeProfile` directly, which skipped the
-                    // target profile's own PIN and its confirmation — so a locked
-                    // profile could be deleted from the outside without ever
-                    // opening it. Deletion lives on the profile's own page, where
-                    // `ProfileActionsList` seals it behind that lock, exactly as
-                    // tvOS does.
+                    // Deletion belongs behind the target profile's PIN and
+                    // confirmation. A list shortcut would bypass both.
                     .contextMenu {
                         Button("Edit Profile", systemImage: "pencil") {
                             openSettings(for: profile)
@@ -1718,9 +1614,6 @@ private struct PlozziOSProfilesView: View {
                     .accessibilityIdentifier("settings-profiles-edit")
             }
         }
-        // One typed value, one push. Closure-based destinations inside this
-        // ForEach were all being activated by the containing split/stack,
-        // producing a back-stack containing every profile in list order.
         .navigationDestination(item: $selectedProfileRoute) { route in
             PlozziOSProfileSettingsView(
                 appModel: appModel,
@@ -1753,7 +1646,6 @@ private struct PlozziOSProfilesView: View {
     }
 }
 
-/// Identifies which profile a management page should open.
 struct PlozziOSProfileSettingsRoute: Hashable {
     let profileID: String
 }
@@ -1998,8 +1890,8 @@ struct PlozziOSAppearanceSettingsView: View {
     }
 }
 
-/// Split-view detail stacks retain view-driven pushes when their root changes.
-/// Pop only that native stack; keep the sidebar's search and scroll state alive.
+/// Split-view detail stacks retain pushes when their root changes. Reset only that stack to
+/// preserve sidebar search and scroll state.
 private struct SettingsCategoryNavigationReset<Identity: Equatable>: UIViewControllerRepresentable {
     let identity: Identity
 
@@ -2056,9 +1948,27 @@ struct PlozziOSMusicPlayerSettingsView: View {
 struct PlozziOSAllScreensSettingsView: View {
     let contentRatings: ContentRatingSettingsModel
     let spoilers: SpoilerSettingsModel
+    var hero: HeroSettingsModel?
+    var detailPage: DetailPageSettingsModel?
 
     var body: some View {
         List {
+            if let detailPage {
+                @Bindable var detailPage = detailPage
+                SettingsSectionGroup("Ratings") {
+                    if let hero, hero.settings.isEnabled {
+                        @Bindable var hero = hero
+                        Toggle("Show on Home", isOn: $hero.settings.showsRatings)
+                    }
+                    Toggle("Show on details", isOn: $detailPage.settings.showsHeaderRatings)
+                    SettingsPageLink {
+                        PlozziOSDetailRatingSources(model: detailPage)
+                    } label: {
+                        SettingsDisclosureLabel { Text("Rating sources") }
+                    }
+                    .settingsActionRow()
+                }
+            }
             SettingsSectionGroup {
                 ContentRatingToggle(model: contentRatings)
                     .settingsSearchAnchor("content-ratings")
@@ -2361,16 +2271,18 @@ private struct PlozziOSDetailRatingSources: View {
 
 private struct PlozziOSDetailRatingPriorityView: View {
     @Bindable var model: DetailPageSettingsModel
+    @Environment(\.mdbListService) private var mdbList
     @State private var measuredListHeight: CGFloat?
     @Environment(\.themePalette) private var palette
 
     var body: some View {
-        let sources = model.settings.orderedSources.filter { $0 != .provider }
+        let sample = RatingAvailability().includingOnline(mdbList?.detailRatingProviders ?? [:])
+        let sources = sample.providers(for: .anime, settings: model.settings)
         SettingsPageScroll {
             VStack(alignment: .leading, spacing: 8) {
                 List {
                     ForEach(sources, id: \.self) { source in
-                        RatingSourceName(source: source)
+                        RatingSourceName(source: source.source, name: sample.names[source])
                             .listRowSeparator(.hidden, edges: source == sources.last ? .bottom : [])
                             .listRowSeparatorTint(palette.separator)
                             .listRowInsets(EdgeInsets(
@@ -2381,7 +2293,7 @@ private struct PlozziOSDetailRatingPriorityView: View {
                     .onMove { offsets, destination in
                         var order = sources
                         order.move(fromOffsets: offsets, toOffset: destination)
-                        model.settings.ratingSourceOrder = order + [.provider]
+                        model.settings.setProviderOrder(order)
                     }
                 }
                 .listStyle(.plain)
@@ -2390,7 +2302,6 @@ private struct PlozziOSDetailRatingPriorityView: View {
                 .contentMargins(.vertical, 0, for: .scrollContent)
                 .environment(\.defaultMinListRowHeight, MobileSettingsMetrics.rowMinHeight)
                 .scrollDisabled(true)
-                // The page scrolls as one piece; let native rows grow for larger text and edit handles.
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
                     if height > 0 { measuredListHeight = height }
                 }
@@ -2498,11 +2409,14 @@ struct PlozziOSPlaybackSettingsView: View {
                 } description: {
                     Text("Ask each time, let Plozz choose, or use the server's first version.")
                 }
+                VersionDisplayPicker(useServerFormatting: $model.settings.useServerVersionFormatting)
+                    .settingsMenuPicker(inset: false)
+                    .settingsSearchAnchor("version-display")
                 Toggle("Remember series version choices", isOn: $model.settings.rememberVersionPerSeries)
                     .accessibilityIdentifier("playback-remember-series-version")
                     .settingsSearchAnchor("remember-series-version")
             }
-            .settingsSearchGroup(["version-selection", "remember-series-version"])
+            .settingsSearchGroup(["version-selection", "version-display", "remember-series-version"])
         case .resuming:
             SettingsSectionGroup(section.title) {
                 Toggle("Ask to resume or start over", isOn: $model.settings.askBeforeResuming)
@@ -2573,9 +2487,9 @@ struct PlozziOSPlaybackSettingsView: View {
         case .video:
             connectedCards(section) {
                 VideoUpscalingControl(selection: $model.settings.videoUpscaling)
-                if AppReleaseChannel.current.isBeta {
-                    DolbyVisionFELConversionControl(isOn: $model.settings.dolbyVisionFELConversion)
-                }
+                DolbyVisionProfile7Control(selection: $model.settings.dolbyVisionProfile7)
+                    .settingsSearchAnchor("dolby-vision-profile7")
+                HDR10PlusConversionControl().settingsSearchAnchor("hdr10-plus-conversion")
             } second: {
                 PlaybackReadAheadControl()
                     .settingsSearchAnchor("read-ahead")
@@ -2584,7 +2498,8 @@ struct PlozziOSPlaybackSettingsView: View {
                 LocalLiveRewindControl(isOn: $model.settings.localLiveRewind)
                     .settingsSearchAnchor("local-live-rewind")
             }
-            .settingsSearchGroup(["video-upscaling", "read-ahead", "live-buffer", "local-live-rewind"])
+            .settingsSearchGroup(["video-upscaling", "dolby-vision-profile7", "hdr10-plus-conversion",
+                                  "read-ahead", "live-buffer", "local-live-rewind"])
         case .streaming:
             PlozziOSStreamingSettings(
                 settings: $model.settings.streaming, hasCompatibleServer: hasStreamingServer,
@@ -2762,8 +2677,6 @@ private struct PlozziOSSubtitleSettingsView: View {
             .settingsSearchGroup(["live-subtitle-style"])
 
             SettingsSectionGroup("Behavior") {
-                // Set separately, "Everything else" takes over the one mode,
-                // so it isn't shown twice.
                 if policy.overrides.isEmpty {
                     Picker("Show subtitles", selection: $behavior.settings.subtitleMode) {
                         ForEach(SubtitleMode.allCases, id: \.self) {
@@ -2838,8 +2751,9 @@ private struct PlozziOSSubtitleSettingsView: View {
                 .settingsMenuPicker()
                 .settingsSearchAnchor("subtitle-forced-search")
                 OpenSubtitlesSettingsLink(profileID: profileID, enabled: $behavior.settings.useOpenSubtitles)
+                    .settingsSearchAnchor("subtitle-opensubtitles")
             }
-            .settingsSearchGroup(["subtitle-download", "subtitle-forced-search"])
+            .settingsSearchGroup(["subtitle-download", "subtitle-forced-search", "subtitle-opensubtitles"])
         }
         .settingsPageSurface()
         .navigationTitle("Subtitles")
@@ -2952,7 +2866,6 @@ private struct SubtitleLanguageList: View {
     }
 }
 
-/// A per-type picker's name, with what "Everything else" covers beneath it.
 private struct SeparateSettingLabel: View {
     let category: ContentCategory
 
@@ -3202,11 +3115,6 @@ private struct PlozziOSLicenseBadges: View {
     }
 }
 
-/// The active profile's avatar and name, as a button that opens the picker.
-///
-/// Tapping who you are to become someone else is the convention every streaming
-/// app shares, and it puts switching at the top of Settings instead of several
-/// rows down inside a household section a Kids Profile can't even see.
 struct PlozziOSProfileIdentityHeader: View {
     let profile: Profile
     let profileCount: Int

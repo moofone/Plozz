@@ -6,8 +6,8 @@ import XCTest
 /// Matching a US local row to a guide's station by call sign and subchannel: the readers, the station table and the rules between them.
 @MainActor
 final class LiveTVGuideCallSignTests: XCTestCase {
-    private func row(_ name: String, id: String = "row", guideID: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ name: String, id: String = "row", guideID: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: "US| LOCAL", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, groups: ["US| LOCAL"])
     }
@@ -34,12 +34,12 @@ final class LiveTVGuideCallSignTests: XCTestCase {
 
     func testRowTokensReadCallSignAndSubchannel() {
         let cases: [(String, String?, String?)] = [
-            ("US: NBC 4 (WDIV) DETROIT (A) ᴿᴬᵂ", "wdiv", "wdiv"),
-            ("TV: A3 NEW YORK 02 WCBS CBS ᴿᴬᵂ", "wcbs", "wcbs"),
-            ("US: FOX (KRQEDT2) ALBUQUERQUE NEW MEXICO", "krqe", "krqedt2"),
+            ("US: NBC 4 (WDIV) DETROIT (F) ᴿᴬᵂ", "wdiv", "wdiv"),
+            ("TV: A3 NEW YORK 02 WCBS CBS ᶠᴴᴰ", "wcbs", "wcbs"),
+            ("US: FOX (KRQEDT2) SANTA FE NEW MEXICO", "krqe", "krqedt2"),
             ("TV: WHEELING, WV  WTOV-D2 FOX 10 A3 HD CLEVELAND", "wtov", "wtovdt2"),
-            ("US: CBS 7 (KHQA-DT) QUINCY HD", "khqa", "khqa"),
-            ("US: ABC 13 LYNCHBURG VA (WSET)", "wset", "wset"),
+            ("US: CBS 7 (KHQA-DT) HANNIBAL HD", "khqa", "khqa"),
+            ("US: ABC 13 ROANOKE VA (WSET)", "wset", "wset"),
             ("US: ABC 11 (WTVD-DT2)", "wtvd", "wtvddt2"),
             ("US: ABC 11 (WTVD.3)", "wtvd", "wtvddt3"),
             ("US: METV (KJCX-LD) HELENA", "kjcxld", "kjcxld"),
@@ -98,9 +98,9 @@ final class LiveTVGuideCallSignTests: XCTestCase {
             "KRQE131.us@HD": ["CBS (KRQE) Albuquerque, NM HD"],
             "KRQE132.us@HD": ["FOX (KRQE-DT2) Albuquerque, NM"]
         ]
-        XCTAssertEqual(reads("US: NBC 12 (KBMT) BEAUMONT (D) ᴿᴬᵂ", in: dual), ["KBMT122.us@HD"])
+        XCTAssertEqual(reads("US: NBC 12 (KBMT) BEAUMONT (A) ᴿᴬᵂ", in: dual), ["KBMT122.us@HD"])
         XCTAssertEqual(reads("US: ABC 12 (KBMT) BEAUMONT HD", in: dual), ["KBMT121.us@HD"])
-        XCTAssertEqual(reads("US: FOX (KRQE) ALBUQUERQUE HD", in: dual), ["KRQE132.us@HD"])
+        XCTAssertEqual(reads("US: FOX (KRQE) ALBUQUERQUE FHD", in: dual), ["KRQE132.us@HD"])
         XCTAssertNil(reads("US: CBS 12 (KBMT) BEAUMONT HD", in: dual), "Neither main nor subchannel is CBS")
     }
 
@@ -109,7 +109,7 @@ final class LiveTVGuideCallSignTests: XCTestCase {
             "WEEKTV251.us@HD": ["NBC (WEEK) Bloomington, IL HD"],
             "WEEKTV252.us@HD": ["ABC (WEEK-DT2) Peoria, IL HD"]
         ]
-        XCTAssertEqual(reads("US: NBC 25 (WEEK) PEORIA (D) ᴿᴬᵂ", in: guide), ["WEEKTV251.us@HD"])
+        XCTAssertEqual(reads("US: NBC 25 (WEEK) PEORIA (A) ᴿᴬᵂ", in: guide), ["WEEKTV251.us@HD"])
         XCTAssertNil(reads("US: THIS WEEK IN SPORTS", in: guide))
     }
 
@@ -123,10 +123,10 @@ final class LiveTVGuideCallSignTests: XCTestCase {
             "WCHSTV81.us@HD": ["ABC (WCHS) Charleston, WV HD"],
             "WCSCTV51.us@HD": ["CBS (WCSC) Charleston, SC HD"]
         ]
-        XCTAssertEqual(reads("US: ABC 7 HD [BUFFALO]", in: guide), ["WKBWTV71.us@HD"])
+        XCTAssertEqual(reads("US: ABC 7 FHD [BUFFALO]", in: guide), ["WKBWTV71.us@HD"])
         XCTAssertEqual(reads("US: NBC LOS ANGELES", in: guide), ["KNBC41.us@HD"])
-        XCTAssertEqual(reads("US: FOX 21 HD [GREENVILLE SC]", in: guide), ["WHNS211.us@HD"])
-        XCTAssertNil(reads("US: ABC 4 HD [CHARLESTON]", in: guide), "Charleston spans SC and WV in the guide")
+        XCTAssertEqual(reads("US: FOX 21 FHD [GREENVILLE SC]", in: guide), ["WHNS211.us@HD"])
+        XCTAssertNil(reads("US: ABC 4 FHD [CHARLESTON]", in: guide), "Charleston spans SC and WV in the guide")
         XCTAssertEqual(reads("US: ABC 8 HD [CHARLESTON WV]", in: guide), ["WCHSTV81.us@HD"])
         XCTAssertNil(reads("US: NBC BOSTON NEWS", in: guide), "24/7 news stream is not the local NBC affiliate")
         XCTAssertNil(reads("US: FOX SPORTS DETROIT HD", in: guide), "RSN is not the local FOX affiliate")
@@ -162,8 +162,8 @@ final class LiveTVGuideCallSignTests: XCTestCase {
     }
 
     func testTheStationWhoseOwnIDNamesTheCallSignBeatsAMislabelledID() {
-        let guide = ["KHON.us": ["US: FOX HARTFORD (WTIC)"], "WTIC.us": ["US: FOX 61 HARTFORD (WTIC) HD"]]
-        XCTAssertEqual(reads("US: FOX 61 (WTIC) HARTFORD HD", in: guide), ["WTIC.us"])
+        let guide = ["KHON.us": ["US: FOX HARTFORD CT (WTIC)"], "WTIC.us": ["US: FOX 61 HARTFORD (WTIC) FHD"]]
+        XCTAssertEqual(reads("US: FOX 61 (WTIC) HARTFORD FHD", in: guide), ["WTIC.us"])
     }
 
     func testAnIDThatIsTheCallSignNeedsNoNetworkFromItsUnrelatedName() {
@@ -184,7 +184,7 @@ final class LiveTVGuideCallSignTests: XCTestCase {
             "K44JPD1.us@SD": ["FOX (K44JP) Cottage Grove, OR"],
             "WJLP338.us@SD": ["MeTV (WJLP) New Jersey/New York HD"]
         ]
-        XCTAssertEqual(reads("US: NBC 16 (WAGT) AUGUSTA (H) ᴿᴬᵂ", in: guide), ["WAGTCD261.us@HD"])
+        XCTAssertEqual(reads("US: NBC 16 (WAGT) AUGUSTA (S) ᴿᴬᵂ", in: guide), ["WAGTCD261.us@HD"])
         XCTAssertEqual(reads("US: FOX (K44JP) COTTAGE GROVE", in: guide), ["K44JPD1.us@SD"])
         XCTAssertNil(reads("US: METV (WJLP)", in: guide), "The name says main, the id says subchannel 8: unknown service, refused")
     }
@@ -208,7 +208,7 @@ final class LiveTVGuideCallSignTests: XCTestCase {
     }
 
     func testStationNamedLikeALineupRowIsReadForItsNetworkWord() {
-        let guide = ["KALB.us": ["US: NBC 5 ALEXANDRIA LA (KALB) HD"], "WEDW491.us@SD": ["Connecticut Public Television (WEDW) Bridgeport"]]
+        let guide = ["KALB.us": ["US: NBC 5 ALEXANDRIA LA (KALB) FHD"], "WEDW491.us@SD": ["Connecticut Public Television (WEDW) Bridgeport"]]
         XCTAssertEqual(reads("US: NBC 5 (KALB) ALEXANDRIA", in: guide), ["KALB.us"])
         XCTAssertNil(reads("US: CBS 5 (KALB) ALEXANDRIA", in: guide))
         XCTAssertEqual(reads("US: PBS 49 (WEDW) NEW YORK", in: guide), ["WEDW491.us@SD"], "A licensee name carries no network to contradict the row")
@@ -279,7 +279,7 @@ final class LiveTVGuideCallSignTests: XCTestCase {
             let (name, expected) = (fields[nameColumn], fields[expectedColumn])
             let found = reads(name, in: guide)
             let agrees = expected == "NONE" ? found == nil : found?.contains(expected) == true
-            if Self.fixtureRowsWhereTheGuideIsRight.contains(name) { continue }
+            if Self.callSignsWhereTheGuideIsRight.contains(where: name.contains) { continue }
             if fields[confidenceColumn] == "SURE" {
                 checked += 1
                 if !agrees { failures.append("\(name) expected \(expected) read \(found ?? [])") }
@@ -295,8 +295,8 @@ final class LiveTVGuideCallSignTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }
 
-    /// Fixture rows whose hand judgement the guide contradicts: `KCVU` is in the guide (`FOX (KCVU) Chico, CA HD`, with listings).
-    private static let fixtureRowsWhereTheGuideIsRight: Set<String> = ["US: FOX 20 (KCVU) CHICO / REDDING"]
+    /// Stations whose hand judgement the guide contradicts: `KCVU` is in the guide (`FOX (KCVU) Chico, CA HD`, with listings).
+    private static let callSignsWhereTheGuideIsRight = ["(KCVU)"]
 
     // MARK: A real list
 
@@ -309,14 +309,14 @@ final class LiveTVGuideCallSignTests: XCTestCase {
         guard let channelsPath = value("PLOZZ_EXTRA_GUIDE_CHANNELS"), let providerPath = value("PLOZZ_EXTRA_GUIDE_PROVIDER"),
               let providerListings = value("PLOZZ_EXTRA_GUIDE_PROVIDER_LISTINGS"), let extraPath = value("PLOZZ_EXTRA_GUIDE_STATIONS"),
               let extraListings = value("PLOZZ_EXTRA_GUIDE_LISTINGS") else {
-            throw XCTSkip("Set the PLOZZ_EXTRA_GUIDE_* files to measure a real list.")
+            throw XCTSkip("Set the PLOZZ_EXTRA_GUIDE_* files to measure a saved list.")
         }
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for line in try String(contentsOfFile: channelsPath, encoding: .utf8).split(separator: "\n") {
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = object["stableID"] as? String, let name = object["name"] as? String else { continue }
             let groups = object["groups"] as? [String] ?? []
-            rows.append(LiveTVPrototypeChannel(
+            rows.append(LiveTVChannel(
                 id: id, number: 0, name: name, category: groups.first ?? "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 guideID: object["epgID"] as? String, groups: groups))
         }
@@ -332,7 +332,7 @@ final class LiveTVGuideCallSignTests: XCTestCase {
         func ids(_ path: String) throws -> Set<String> {
             Set(try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map(String.init))
         }
-        let kept = LiveTVLineupFilter.apply(.standard, to: rows).kept
+        let kept = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept
         let provider = try stations(providerPath), providerWith = try ids(providerListings)
         let extra = try stations(extraPath), extraWith = try ids(extraListings)
         func measure() -> LiveTVGuideCoverage {

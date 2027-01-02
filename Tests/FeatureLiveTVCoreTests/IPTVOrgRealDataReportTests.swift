@@ -8,9 +8,9 @@ final class IPTVOrgRealDataReportTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         func value(_ name: String) -> String? { environment[name] ?? environment["TEST_RUNNER_" + name] }
         guard let lineupPath = value("PLOZZ_COVERAGE_CHANNELS"), let guidePath = value("PLOZZ_GUIDE_JSONL") else {
-            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_GUIDE_JSONL for the real provider snapshot report.")
+            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_GUIDE_JSONL for the saved-snapshot report.")
         }
-        var channels: [LiveTVPrototypeChannel] = []
+        var channels: [LiveTVChannel] = []
         for line in try String(contentsOfFile: lineupPath, encoding: .utf8).split(separator: "\n") {
             guard let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = row["stableID"] as? String, let name = row["name"] as? String else { continue }
@@ -25,7 +25,7 @@ final class IPTVOrgRealDataReportTests: XCTestCase {
                 stations[id] = row["displayNames"] as? [String] ?? []
             } else if row["type"] as? String == "programme", let id = row["channel"] as? String { listed.insert(id) }
         }
-        let kept = LiveTVLineupFilter.apply(.standard, to: channels).kept
+        let kept = LiveTVLineupFilter.apply(.canadaUSAndUK, to: channels).kept
         let old = IPTVOrgStationDirectory(stations: [])
         let baseline = LiveTVGuideCoverage.measure(channels: kept, stations: stations, stationsWithListings: listed, stationDirectory: old)
         let current = LiveTVGuideCoverage.measure(channels: kept, stations: stations, stationsWithListings: listed)

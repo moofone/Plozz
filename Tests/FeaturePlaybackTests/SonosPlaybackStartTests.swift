@@ -63,6 +63,20 @@ final class SonosPlaybackStartTests: XCTestCase {
         XCTAssertNil(plan.appliedKind)
     }
 
+    func testNightBeginsAndEndsWhileATitleStaysOpen() {
+        let schedule = SonosNightSchedule(isEnabled: true, startMinutes: 22 * 60, endMinutes: 7 * 60)
+        func change(_ from: Date, _ to: Date, _ schedule: SonosNightSchedule) -> Bool? {
+            SonosPlaybackStart.nightChange(schedule, from: from, to: to, calendar: calendar)
+        }
+        XCTAssertEqual(change(date(hour: 21, minute: 59), date(hour: 22), schedule), true)
+        XCTAssertNil(change(date(hour: 22), date(hour: 22, minute: 1), schedule), "once, not every reading")
+        XCTAssertEqual(change(date(hour: 6, minute: 59), date(hour: 7), schedule), false)
+        XCTAssertEqual(change(date(hour: 3), date(hour: 23), schedule), true, "the Apple TV slept through the day")
+        let off = SonosNightSchedule(isEnabled: false, startMinutes: 22 * 60, endMinutes: 7 * 60)
+        XCTAssertNil(change(date(hour: 21, minute: 59), date(hour: 22), off))
+        XCTAssertEqual(change(date(hour: 6, minute: 59), date(hour: 7), off), false, "Night by hand ends when its label says")
+    }
+
     func testNightEndsIsZeroPaddedClockTime() throws {
         let night = SonosNightSchedule(isEnabled: true, startMinutes: 22 * 60, endMinutes: 7 * 60 + 5)
         let plan = try XCTUnwrap(SonosPlaybackStart.plan(profiles: profiles(night: night), kind: .movies, at: date(hour: 12), calendar: calendar))

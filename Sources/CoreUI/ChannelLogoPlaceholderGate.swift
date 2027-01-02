@@ -1,17 +1,11 @@
+import CoreModels
 import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
 
-/// Decides whether a downloaded provider logo is really a placeholder: a national flag, or one image
-/// reused by channels of three or more different brands. Decisions are permanent; they are kept
-/// with the image's fingerprint so each image is judged once.
-///
-/// Never used for a logo the user chose or one matched automatically.
 public actor ChannelLogoPlaceholderGate {
     public static let minimumBrandKeys = 3
-    /// Interior aHash bits that may differ from a flag reference (out of 36). Kept tight: a boxed logo with a
-    /// centred mark hashes much like a tricolour.
     static let flagDistance = 2
     static let flagAspect = 1.2...2.2
     static let flagCoverage = 0.9
@@ -29,7 +23,6 @@ public actor ChannelLogoPlaceholderGate {
     private struct Index: Codable {
         var version = 1
         var fingerprints: [String: Fingerprint] = [:]
-        /// Brand keys seen with each image content, kept to the limit.
         var brands: [String: [String]] = [:]
     }
 
@@ -38,7 +31,6 @@ public actor ChannelLogoPlaceholderGate {
     private var index: Index
     private var savePending = false
 
-    /// URLs already judged a placeholder, readable without awaiting so a recycled row never flashes one.
     private static let rejected = RejectedSet()
 
     public init(indexURL: URL, data: @escaping @Sendable (URL) async -> Data?) {
@@ -55,11 +47,8 @@ public actor ChannelLogoPlaceholderGate {
         }
     }
 
-    /// True when `url` was already judged a placeholder.
     public nonisolated static func isKnownPlaceholder(_ url: URL) -> Bool { rejected.contains(Self.key(url)) }
 
-    /// Whether the image at `url`, drawn for a channel whose brand is `brandKey`, is a placeholder.
-    /// A logo that cannot be loaded is not judged here; the caller's own failure path handles it.
     public func rejects(url: URL, brandKey: String) async -> Bool {
         let key = Self.key(url)
         var fingerprint = index.fingerprints[key]
@@ -88,8 +77,6 @@ public actor ChannelLogoPlaceholderGate {
         return verdict
     }
 
-    // MARK: Flags
-
     static func isFlag(_ bytes: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -108,8 +95,6 @@ public actor ChannelLogoPlaceholderGate {
         }
     }
 
-    // MARK: Storage
-
     private static func key(_ url: URL) -> String {
         SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
@@ -118,7 +103,7 @@ public actor ChannelLogoPlaceholderGate {
         guard !savePending else { return }
         savePending = true
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await LiveTVTimer.sleep(for: .seconds(2))
             self.save()
         }
     }

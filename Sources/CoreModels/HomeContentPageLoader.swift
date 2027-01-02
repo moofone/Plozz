@@ -41,8 +41,6 @@ public extension HomeContentSnapshotProviding {
 public enum HomeContentPageLoader {
     public typealias HomeSnapshot = @Sendable (HomeGlobalRow) async throws -> [MediaItem]
 
-    /// Pins snapshot feeds and recommendation identity for one preview/browse
-    /// traversal. A later Home refresh creates a new session.
     public actor Session {
         private let accounts: [ResolvedAccount]
         private let trackerFeeds: [String: TrackerHistoryFeed]
@@ -162,8 +160,8 @@ public enum HomeContentPageLoader {
                 homeSnapshot: { try await self.snapshot($0) }
             )
             try Task.checkCancellation()
-            // List membership is cached by the service. Ownership and the
-            // per-row availability filter must not leak between rows.
+            // MDBList caches membership, but rows can differ in ownership and
+            // availability filters. Do not share filtered pages between them.
             if cachesPages && !source.isMDBList { pages[key] = page }
             return page
         }
@@ -204,7 +202,6 @@ public enum HomeContentPageLoader {
             return shelves
         }
 
-        /// A combined feed may have returned a usable subset while an owner was offline.
         package func invalidateSnapshots(_ kinds: Set<HomeGlobalRow>) {
             for kind in kinds { snapshots[kind] = nil }
         }
@@ -284,9 +281,10 @@ public enum HomeContentPageLoader {
         }
         guard source.isAvailable(accounts: accounts, visibility: visibility) else { throw AppError.notFound }
         if let list = source.mdbList {
-            guard let context = mdbListHome ?? HomeRecommendationScope.current?.mdbListHome else {
-                throw AppError.unauthorized
-            }
+            let scope = HomeRecommendationScope.current
+            var context = mdbListHome ?? scope?.mdbListHome
+            if context == nil { context = try await scope?.pendingMDBListHome?() }
+            guard let context else { throw AppError.unauthorized }
             return try await context.page(
                 list, start: start, limit: limit, includesUnavailableTitles: source.includesUnavailableTitles,
                 accounts: accounts, visibility: visibility

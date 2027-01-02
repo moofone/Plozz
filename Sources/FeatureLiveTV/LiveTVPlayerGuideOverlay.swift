@@ -4,22 +4,16 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// The EPG grid inside the player's Guide card, under the pill row.
-///
-/// The same `PrototypeBrowser` grid the guide page uses, with state of its own
-/// so opening it never disturbs the page's position or focus restoration.
-/// Down from the Guide pill walks into it and Up from its top row walks back
-/// out; opened by the remote's Guide button it takes focus on the playing
-/// channel instead. Choosing a row tunes and closes the card; Menu returns to
-/// the pills.
 struct LiveTVPlayerGuideOverlay: View {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let playingChannelID: String
-    let libraryCatalog: PrototypeLibraryCatalogRevision?
+    let libraryCatalog: LiveTVLibraryCatalogRevision?
     let loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?
     let embedding: LiveChannelGuideEmbedding
     let tune: (String) -> Void
+    let isPlayingArchive: Bool
+    let replay: ((LiveTVProgram) -> Void)?
 
     @State private var selection = LiveTVGuideHeroSelection()
     @State private var railActive = false
@@ -28,16 +22,13 @@ struct LiveTVPlayerGuideOverlay: View {
     @State private var timeAnchor = LiveTVGuideClock.windowStart(for: Date())
     @State private var timelineOffset: CGFloat = 0
     @State private var restoring: Bool
-    #if os(iOS)
-    @Environment(\.playerUsesNativeGlass) private var nativeGlass
-    @Environment(\.themePalette) private var palette
-    #endif
 
     init(
-        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel, playingChannelID: String,
-        libraryCatalog: PrototypeLibraryCatalogRevision?,
+        model: LiveTVModel, imports: LiveTVImportModel, playingChannelID: String,
+        libraryCatalog: LiveTVLibraryCatalogRevision?,
         loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?,
-        embedding: LiveChannelGuideEmbedding, tune: @escaping (String) -> Void
+        embedding: LiveChannelGuideEmbedding, tune: @escaping (String) -> Void,
+        isPlayingArchive: Bool = false, replay: ((LiveTVProgram) -> Void)? = nil
     ) {
         self.model = model
         self.imports = imports
@@ -46,11 +37,13 @@ struct LiveTVPlayerGuideOverlay: View {
         self.loadLibraryGuide = loadLibraryGuide
         self.embedding = embedding
         self.tune = tune
+        self.isPlayingArchive = isPlayingArchive
+        self.replay = replay
         _restoring = State(initialValue: embedding.focusesPlayingChannel)
     }
 
     var body: some View {
-        PrototypeBrowser(
+        LiveTVBrowser(
             model: model, imports: imports,
             selection: selection,
             railActive: $railActive, hasFocus: $hasFocus,
@@ -60,6 +53,7 @@ struct LiveTVPlayerGuideOverlay: View {
             restoresPlaybackFocus: true, watchOrigin: model.guideRow(for: playingChannelID),
             focusRestored: { _ in restoring = false },
             tune: { choose($0.channelID) },
+            replay: replay.map { action in { program in embedding.didTune(); action(program) } },
             details: { choose($0.channelID) },
             openControls: {}, openSources: {}, openGuideTime: {},
             openToolbar: { embedding.back() },
@@ -67,10 +61,6 @@ struct LiveTVPlayerGuideOverlay: View {
             libraryCatalog: libraryCatalog, loadLibraryGuide: loadLibraryGuide,
             isEmbeddedInPlayer: true
         )
-        #if os(iOS)
-        // Scope media contrast to grid content; the player owns the single glass underlay.
-        .environment(\.themePalette, nativeGlass ? .dark : palette)
-        #endif
         .onAppear {
             selection.setRow(model.guideRow(for: playingChannelID))
             selection.setChannel(playingChannelID)
@@ -80,7 +70,7 @@ struct LiveTVPlayerGuideOverlay: View {
 
     private func choose(_ channelID: String) {
         embedding.didTune()
-        if channelID != playingChannelID { tune(channelID) }
+        if channelID != playingChannelID || isPlayingArchive { tune(channelID) }
     }
 }
 #endif

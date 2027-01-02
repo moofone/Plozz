@@ -1,18 +1,12 @@
 import Foundation
 
-/// How long a launch, or an iCloud setup restore, took: fixed milestones in whole milliseconds since the process started,
-/// plus fixed categories. Nothing else, so it can go to crash reports as is.
 public struct LaunchDiagnostic: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        /// The first screen took longer than ``LaunchDiagnostics/slowLaunchMilliseconds``.
         case slow
-        /// The previous launch of this build never reached a first screen and was never sent to the background.
         case unfinished
-        /// Restoring setup from iCloud took longer than ``LaunchDiagnostics/slowRestoreMilliseconds`` or did not finish.
         case restore
     }
 
-    /// In launch order. The restore milestones are reached only when a restore runs.
     public enum Mark: String, Codable, Sendable, CaseIterable {
         case appInit, launchPrepared, stateReady, interfaceReady
         case restoreStarted, restoreProfiles, restoreServers, restoreLiveTVSources, restoreSignIn, restoreStalled
@@ -20,27 +14,21 @@ public struct LaunchDiagnostic: Codable, Equatable, Sendable {
     }
 
     public enum Restore: String, Codable, Sendable {
-        /// No restore ran.
         case none
         case running, restored, unavailable, manual, cancelled
     }
 
-    /// The first screen the launch ended on.
     public enum Screen: String, Codable, Sendable {
         case content, profiles, profileSetup, accountSetup, consent, onboarding, restoreUnavailable, setupUnavailable, error
     }
 
-    /// Larger values are clamped: a day.
     public static let maximumMilliseconds = 86_400_000
 
     public let kind: Kind
-    /// Milliseconds since the process started (or since `appInit` for a prewarmed launch), by ``Mark`` raw value.
     public let marks: [String: Int]
     public let restore: Restore
-    /// A restore was still pending from an earlier launch, so this launch opened on "Restoring setup from iCloud".
     public let restorePendingAtLaunch: Bool
     public let screen: Screen?
-    /// The system started the process ahead of use, so timing starts at `appInit` instead.
     public let prewarmed: Bool
 
     public init(
@@ -59,18 +47,14 @@ public struct LaunchDiagnostic: Codable, Equatable, Sendable {
 
     public func milliseconds(at mark: Mark) -> Int? { marks[mark.rawValue] }
 
-    /// Every key is a known mark and every value in range; a decoded record from elsewhere is checked with this.
     public var isValid: Bool {
         !marks.isEmpty && marks.allSatisfy { Mark(rawValue: $0.key) != nil && (0...Self.maximumMilliseconds).contains($0.value) }
     }
 
-    /// The latest mark reached.
     public var last: Mark? {
         Mark.allCases.filter { marks[$0.rawValue] != nil }.max { marks[$0.rawValue]! < marks[$1.rawValue]! }
     }
 
-    /// The mark that ended the longest wait, measured from the mark before it in time (or from process start). For a restore,
-    /// only the restore's own marks count.
     public var slowest: Mark? {
         let considered = kind == .restore ? Mark.allCases.filter { $0.rawValue.hasPrefix("restore") } : Mark.allCases
         let reached = considered.compactMap { mark in marks[mark.rawValue].map { (mark, $0) } }.sorted { $0.1 < $1.1 }
@@ -84,7 +68,6 @@ public struct LaunchDiagnostic: Codable, Equatable, Sendable {
         return best?.0
     }
 
-    /// What the report measures: to the first screen, to the last mark reached, or the restore's own length.
     public var totalMilliseconds: Int {
         switch kind {
         case .slow: milliseconds(at: .firstScreen) ?? 0
@@ -96,9 +79,6 @@ public struct LaunchDiagnostic: Codable, Equatable, Sendable {
     }
 }
 
-/// Records this launch's milestones and hands slow, unfinished and long-restore reports to a crash reporter once one starts.
-/// Recording stays on this device until then. The launch in progress is saved after each milestone, so a launch that
-/// never reaches a first screen is reported by the next one.
 public final class LaunchDiagnostics: @unchecked Sendable {
     public typealias Sink = @Sendable (LaunchDiagnostic) -> Void
 
@@ -131,8 +111,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         self.now = now
     }
 
-    /// Starts recording this launch, measured from `processStart` (when known and plausible) and reports the previous launch
-    /// of the same build if it never reached a first screen. Only the first call counts; before it, every other call does nothing.
     public func begin(build: String, processStart: Date? = LaunchDiagnostics.processStartDate(), prewarmed: Bool = false) {
         lock.withLock {
             guard current == nil else { return }
@@ -163,12 +141,10 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         deliver()
     }
 
-    /// Records the first time a milestone is reached.
     public func mark(_ mark: LaunchDiagnostic.Mark) {
         lock.withLock { record(mark, at: now()) }
     }
 
-    /// The launch opened with a restore still pending from an earlier launch.
     public func noteRestorePendingAtLaunch() {
         lock.withLock {
             guard current != nil, !finished else { return }
@@ -199,8 +175,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         self.mark(mark)
     }
 
-    /// A restore ended. One that took longer than ``slowRestoreMilliseconds``, failed, or was given up for manual setup is
-    /// reported once; a cancelled one (iCloud Sync turned off) is not.
     public func restoreFinished(_ outcome: LaunchDiagnostic.Restore) {
         lock.withLock {
             guard let started = current?.marks[LaunchDiagnostic.Mark.restoreStarted.rawValue],
@@ -217,8 +191,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         deliver()
     }
 
-    /// The launch reached its first screen. A launch slower than ``slowLaunchMilliseconds`` is reported once. Returns the
-    /// launch's marks the first time, for the local log.
     @discardableResult
     public func finish(screen: LaunchDiagnostic.Screen) -> [String: Int]? {
         let marks: [String: Int]? = lock.withLock {
@@ -237,7 +209,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         return marks
     }
 
-    /// Leaving the foreground mid-launch makes its timing meaningless, so it is neither slow nor unfinished.
     public func noteBackground() {
         lock.withLock {
             guard current != nil, !finished else { return }
@@ -246,7 +217,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         }
     }
 
-    /// Reports recorded so far are delivered now, later ones as they happen, until ``stop()``.
     public func start(sink: @escaping Sink) {
         lock.withLock { self.sink = sink }
         deliver()
@@ -255,8 +225,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
     public func stop() {
         lock.withLock { sink = nil }
     }
-
-    // MARK: Private (call with `lock` held unless noted)
 
     private func record(_ mark: LaunchDiagnostic.Mark, at date: Date, replacing: Bool = false) {
         guard let origin, current != nil else { return }
@@ -283,7 +251,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         )
     }
 
-    /// Without the lock: the sink may call back in.
     private func deliver() {
         let (sink, reports): (Sink?, [LaunchDiagnostic]) = lock.withLock {
             guard let sink else { return (nil, []) }
@@ -294,7 +261,6 @@ public final class LaunchDiagnostics: @unchecked Sendable {
         for report in reports { sink(report) }
     }
 
-    /// When the kernel started this process; `nil` if it cannot be read.
     public static func processStartDate() -> Date? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride

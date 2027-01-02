@@ -62,8 +62,8 @@ final class LiveTVMultiProviderReplayTests: XCTestCase {
         let westtvData = try JSONSerialization.data(withJSONObject: westtvRows, options: [.sortedKeys])
         try westtvData.write(to: westtvURL)
 
-        let northtvInput = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: northtvURL, lineup: .standard)
-        let westtvInput = try LiveTVDedupSpec.loadProviderInput(label: "westtv", url: westtvURL, lineup: .standard)
+        let northtvInput = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: northtvURL, lineup: .canadaUSAndUK)
+        let westtvInput = try LiveTVDedupSpec.loadProviderInput(label: "westtv", url: westtvURL, lineup: .canadaUSAndUK)
 
         XCTAssertEqual(northtvInput.rawCount, 5)
         XCTAssertEqual(northtvInput.placeholderCount, 1)
@@ -77,20 +77,20 @@ final class LiveTVMultiProviderReplayTests: XCTestCase {
         )
 
         // 9 kept rows across NorthTV (4) + WestTV (5):
-        // - TSN 1 merges 3 rows (XQ 4K + XQ BK + NorthTV HD) -> 1 hybrid cluster
+        // - TSN 1 merges 2 rows (XQ 4K + NorthTV HD) -> 1 cross-provider cluster; XQ BK stays its own row (1)
         // - ESPN merges 2 rows (XQ RAW + NorthTV 1080p) -> 1 cross-provider cluster
         // - CBC News Network -> NorthTV unique (1)
         // - US HGTV vs CA HGTV -> kept apart (2), flagged as near-miss with reason country(CA vs US)
         // - UK BBC One -> WestTV unique (1)
-        // Total logical channels = 6!
+        // Total logical channels = 7!
         XCTAssertEqual(report.totalRawKept, 9)
-        XCTAssertEqual(report.totalLogical, 6)
-        XCTAssertEqual(report.collapsedRows, 3)
+        XCTAssertEqual(report.totalLogical, 7)
+        XCTAssertEqual(report.collapsedRows, 2)
         XCTAssertEqual(report.crossProviderClusters, 2)
-        XCTAssertEqual(report.hybridClusters, 1)
+        XCTAssertEqual(report.hybridClusters, 0)
         XCTAssertEqual(report.withinProviderOnlyClusters, 0)
         XCTAssertEqual(report.uniqueByProvider["northtv"], 2)
-        XCTAssertEqual(report.uniqueByProvider["westtv"], 2)
+        XCTAssertEqual(report.uniqueByProvider["westtv"], 3)
 
         let hgtvMiss = try XCTUnwrap(report.nearMisses.first { $0.baseName == "hgtv" })
         XCTAssertTrue(hgtvMiss.reason.contains("country("), "Expected country separation reason, got: \(hgtvMiss.reason)")
@@ -138,8 +138,8 @@ final class LiveTVMultiProviderReplayTests: XCTestCase {
         let westtvTSV = tempDirectory.appendingPathComponent("westtv.tsv")
         try "1\tCA EN: TSN 1 4K\tCA| 4K SPORTS\tTSN1.ca\n".write(to: westtvTSV, atomically: true, encoding: .utf8)
 
-        let northtv = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: snapshotDir, lineup: .standard)
-        let westtv = try LiveTVDedupSpec.loadProviderInput(label: "westtv", url: westtvTSV, lineup: .standard)
+        let northtv = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: snapshotDir, lineup: .canadaUSAndUK)
+        let westtv = try LiveTVDedupSpec.loadProviderInput(label: "westtv", url: westtvTSV, lineup: .canadaUSAndUK)
 
         let (evaluation, report) = LiveTVDedupSpec.buildAuditReport(inputs: [westtv, northtv], now: now)
         XCTAssertEqual(report.totalLogical, 1)
@@ -163,7 +163,7 @@ final class LiveTVMultiProviderReplayTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: categories).write(to: xtreamDir.appendingPathComponent("get_live_categories.json"))
         try JSONSerialization.data(withJSONObject: streams).write(to: xtreamDir.appendingPathComponent("get_live_streams.json"))
 
-        let input = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: xtreamDir, lineup: .standard)
+        let input = try LiveTVDedupSpec.loadProviderInput(label: "northtv", url: xtreamDir, lineup: .canadaUSAndUK)
         XCTAssertEqual(input.channels.count, 2)
         XCTAssertEqual(input.channels[0].groups, ["CANADA | ENGLISH"])
         XCTAssertEqual(input.channels[1].groups, ["US| SPORTS"])
@@ -181,7 +181,7 @@ final class LiveTVMultiProviderReplayTests: XCTestCase {
         }
 
         let lineupMode = environment("PLOZZ_DEDUP_LINEUP")?.lowercased() ?? "standard"
-        let lineup: LiveTVLineup? = lineupMode == "all" ? nil : .standard
+        let lineup: LiveTVLineup? = lineupMode == "all" ? nil : .canadaUSAndUK
 
         let inputs = try specs.map { spec in
             try LiveTVDedupSpec.loadProviderInput(label: spec.label, url: spec.url, lineup: lineup)

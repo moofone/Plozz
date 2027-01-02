@@ -6,8 +6,6 @@ import FeatureLiveTVCore
 import Foundation
 import Observation
 
-/// Shared composition for all shells. Portable state and encrypted source
-/// transfer are separate channels on the existing CloudKit engine.
 @MainActor
 @Observable
 public final class LiveTVPortableSyncBridge {
@@ -65,7 +63,6 @@ public final class LiveTVPortableSyncBridge {
         let state: CaptureState
         let records: LiveTVPortableLibraryPreparation.CaptureRecords
         let status: Status
-        // Keep the small journal coordinator alive; endOperation releases decoded data.
         let adapter: LiveTVPortableSyncAdapter
     }
 
@@ -111,10 +108,11 @@ public final class LiveTVPortableSyncBridge {
 
     private func captureSerially(fallback: [SyncRecordID: Data]) async -> [SyncRecordID: Data] {
         let epoch = LiveTVPortableSyncPreferenceStore.storageEpoch(defaults: defaults)
-        let participating = scheduleSelection.map { selection in
-            fallback.filter { selection.permitsLiveTVRecord($0.key) }
-        } ?? fallback
-        let incomingRecords = participating.mapValues(Optional.some)
+        let profileFallbacks = await libraryPreparation.partitionByProfile(
+            fallback, selection: scheduleSelection
+        )
+        guard epoch == LiveTVPortableSyncPreferenceStore.storageEpoch(defaults: defaults) else { return [:] }
+        guard !Task.isCancelled else { return fallback }
         var result = fallback
         let removed: Set<String>
         do { removed = try removedProfiles() }
@@ -123,7 +121,6 @@ public final class LiveTVPortableSyncBridge {
             return fallback
         }
         clearDiagnosticFailures(.capture, profileID: "")
-        var profileFallbacks: [String: [SyncRecordID: Data]]?
         if !removed.isEmpty {
             result = result.filter {
                 guard let key = LiveTVPortableRecordKey.parse($0.key) else { return true }
@@ -140,11 +137,7 @@ public final class LiveTVPortableSyncBridge {
             guard mayApply(profile.id, epoch: epoch) else { continue }
             var stage = LiveTVSyncDiagnostic.Stage.prepareJournal
             do {
-                if profileFallbacks == nil {
-                    profileFallbacks = await libraryPreparation.partitionByProfile(participating)
-                    guard mayApply(profile.id, epoch: epoch) else { continue }
-                }
-                let profileFallback = profileFallbacks?[profile.id] ?? [:]
+                let profileFallback = profileFallbacks[profile.id] ?? [:]
                 let completed = completedCaptures[profile.id]
                 let fallbackMatches: Bool
                 if let completed {
@@ -163,6 +156,7 @@ public final class LiveTVPortableSyncBridge {
                 }
                 completedCaptures[profile.id] = nil
                 stage = trace(.capture, .prepareJournal)
+                let incomingRecords = profileFallback.mapValues(Optional.some)
                 try await prepare(adapter, profileID: profile.id, epoch: epoch, records: incomingRecords)
                 var libraryIssue: Status?
                 var reusableLibrarySizeFailure = false
@@ -224,7 +218,7 @@ public final class LiveTVPortableSyncBridge {
                         unresolvedGuideMappingIDs: mappings?.unresolvedChannelIDs ?? [],
                         identityHints: identities?.filter {
                             mappingAuthority?.authorization.allowsPlaylist($0.value.sourceID) ?? true
-                        }, fallback: participating
+                        }, fallback: profileFallback
                     )
                 }
                 guard mayApply(profile.id, epoch: epoch) else { continue }
@@ -248,8 +242,6 @@ public final class LiveTVPortableSyncBridge {
                 result.merge(eligible, uniquingKeysWith: { _, new in new })
                 stage = trace(.capture, .validateRecords)
                 try await updateStatus(pending, profileID: profile.id, epoch: epoch, operation: .capture)
-                // A deterministic size rejection may reuse its checked inputs, but
-                // pending work and transient failures must continue reconciliation.
                 let canReuseSizeFailure = reusableLibrarySizeFailure && statuses[profile.id] == .ready
                 if let libraryIssue { statuses[profile.id] = libraryIssue }
                 finishDiagnostic(.capture, profileID: profile.id)
@@ -357,8 +349,6 @@ public final class LiveTVPortableSyncBridge {
         }
     }
 
-    /// Wire to the existing profile removal lifecycle, not to a transient missing
-    /// profile roster during cloud hydration.
     public func removeProfile(_ profileID: String) throws {
         completedCaptures[profileID] = nil
         if followsMainSync { try sourceSync.removeProfile(profileID) }
@@ -398,7 +388,10 @@ public final class LiveTVPortableSyncBridge {
     private func captureState(profileID: String, epoch: String) async throws -> CaptureState? {
         guard let captureIdentityRevision, let authority = authority(profileID) else { return nil }
         let local = try await adapter(profileID).captureInputs(sourceStore: sourceStore(profileID))
-        let definitions = sharesSchedules(profileID) ? try definitions?(profileID).load() : nil
+        guard mayApply(profileID, epoch: epoch) else { throw CancellationError() }
+        let definitionStore = sharesSchedules(profileID) ? definitions?(profileID) : nil
+        let revision = definitionStore?.changeRevision
+        let definitions = try await libraryPreparation.loadDefinitions(definitionStore)
         let snapshotRevision: UUID?
         if definitions != nil {
             guard let revision = try await snapshots?.changeRevision() else { return nil }
@@ -406,13 +399,23 @@ public final class LiveTVPortableSyncBridge {
         } else {
             snapshotRevision = nil
         }
-        let identityRevision = try await captureIdentityRevision(profileID)
-        try adapter(profileID).validateCaptureInputs(local)
         guard mayApply(profileID, epoch: epoch) else { throw CancellationError() }
+        let identityRevision = try await captureIdentityRevision(profileID)
+        guard mayApply(profileID, epoch: epoch) else { throw CancellationError() }
+        let guideConfiguration: LiveTVSourcesConfiguration?
+        if guideCache(profileID) != nil {
+            guideConfiguration = try await libraryPreparation.loadGuideSources(sourceStore(profileID))
+        } else {
+            guideConfiguration = nil
+        }
+        try adapter(profileID).validateCaptureInputs(local)
+        guard mayApply(profileID, epoch: epoch), definitionStore?.changeRevision == revision else {
+            throw CancellationError()
+        }
         return CaptureState(
             authority: authority, epoch: epoch, local: local, definitions: definitions,
             snapshotRevision: snapshotRevision, identityRevision: identityRevision,
-            guideAuthority: try guideCache(profileID).map { _ in try guideAuthority(profileID) },
+            guideAuthority: try guideConfiguration.map { try guideAuthority(profileID, configuration: $0) },
             playbackHeld: LiveTVPlaybackIdentityHold.isHeld(profileID: profileID)
         )
     }
@@ -584,8 +587,6 @@ public final class LiveTVPortableSyncBridge {
         await staging.release(lease)
     }
 
-    /// Denial does not depend on downloading new revision inputs. Retain the
-    /// currently valid schedule while pausing it; never install a partial recipe.
     private func applyLibraryRevocations(
         _ report: LiveTVPortableImport, profileID: String, store: any LibraryChannelDefinitionStoring
     ) async throws {
@@ -685,14 +686,14 @@ public final class LiveTVPortableSyncBridge {
         let authorization: LiveTVSourceAuthorization
     }
 
-    private func guideAuthority(_ profileID: String) throws -> GuideAuthority {
+    private func guideAuthority(_ profileID: String, configuration: LiveTVSourcesConfiguration? = nil) throws -> GuideAuthority {
         guard let profile = profiles.profiles.first(where: { $0.id == profileID }) else {
             throw LiveTVSourceApprovalError.staleAuthority
         }
-        let configuration = try sourceStore(profileID).load()
+        let configuration = try configuration ?? sourceStore(profileID).load()
         let context = LiveTVSourceApprovalContext(
             profile: profile, parentalPIN: profiles.parentalPIN,
-            activeAccountIDs: profiles.activeAccountIDs(for: profileID, fallback: [])
+            activeAccountIDs: profiles.activeAccountIDs(for: profileID)
         )
         let authorization = try LiveTVSourceApprovalStore(
             defaults: defaults, profileID: profileID,
@@ -724,11 +725,10 @@ public final class LiveTVPortableSyncBridge {
         !Task.isCancelled
             && (!followsMainSync || SyncSetupFeatureFlag(defaults: defaults).allowsAutomaticSync)
             && epoch == LiveTVPortableSyncPreferenceStore.storageEpoch(defaults: defaults)
-            && profiles.profiles.contains { $0.id == profileID }
+            && profiles.profiles.contains { $0.id == profileID && $0.pendingSyncedDeletion != true }
             && adapter(profileID).isEnabled
             && operationAuthority[profileID] != nil
             && operationAuthority[profileID] == authority(profileID)
-            && ((try? removedProfiles().contains(profileID)) == false)
     }
 
     private func authority(_ profileID: String) -> ProfileAuthority? {
@@ -791,9 +791,8 @@ public final class LiveTVPortableSyncBridge {
         return privateIDs.isEmpty ? values : values.filter { !privateIDs.contains($0.id) }
     }
 
-    /// Main-actor methods can still interleave across cache/snapshot awaits.
-    /// Serialize channel transactions so an older acknowledgement cannot erase
-    /// a newer pending update for the same channel.
+    /// Main-actor operations can interleave at snapshot awaits. Serialize transactions so an
+    /// old acknowledgement cannot erase a newer pending update.
     private func beginOperation() async {
         if !operationInProgress {
             operationInProgress = true
@@ -812,8 +811,6 @@ public final class LiveTVPortableSyncBridge {
         else { operationWaiters.removeFirst().resume() }
     }
 
-    /// Called only after a successful cloud fetch. A joining profile cannot
-    /// publish until its verified baseline and its complete local guide agree.
     public func joiningScheduleProfiles(_ selection: DeviceSyncCategory.Participation) -> Set<String> {
         guard selection.enabled, SyncSetupFeatureFlag(defaults: defaults).allowsAutomaticSync else { return [] }
         return Set(profiles.profiles.map(\.id).filter { !selection.includes($0) })
@@ -828,8 +825,14 @@ public final class LiveTVPortableSyncBridge {
         guard let selection = scheduleSelection, selection.enabled, selection.revision == revision else { return }
         let joining = joiningScheduleProfiles(selection).intersection(baseline.profiles)
         guard !joining.isEmpty else { return }
+        let removed: Set<String>
+        do { removed = try removedProfiles() }
+        catch {
+            recordFailure(error, operation: .apply, stage: .removedProfiles)
+            return
+        }
         let byProfile = await libraryPreparation.partitionByProfile(baseline.records)
-        for id in joining where mayApply(id, epoch: epoch) {
+        for id in joining where !removed.contains(id) && mayApply(id, epoch: epoch) {
             do {
                 try await adoptScheduleBaseline(byProfile[id] ?? [:], profileID: id, epoch: epoch,
                                                 revision: revision, baseline: baseline)
@@ -854,13 +857,11 @@ public final class LiveTVPortableSyncBridge {
         let sharedIDs = Set(cloud.definitions.map(\.id))
         let category = DeviceSyncCategory.channelSchedules
         let hasGuide = !records.isEmpty || category.hadSharedSchedules(for: profileID, defaults: defaults)
-        // A shared definition or its tombstone owns that ID, even for a manual channel.
         let privateChannels = hasGuide ? original.filter {
             !$0.isAutomatic && records[LiveTVPortableRecordKey(
                 profileID: profileID, kind: .library, entityID: $0.id.uuidString
             ).recordName] == nil
         } : []
-        // The cloud may replace the timetable, never the source identity of an existing channel.
         for remote in cloud.definitions {
             if let old = original.first(where: { $0.id == remote.id }),
                old.sourceID != remote.sourceID || old.automaticKey != remote.automaticKey {
@@ -870,8 +871,8 @@ public final class LiveTVPortableSyncBridge {
         let next = hasGuide ? privateChannels + cloud.definitions : original
         guard next.count <= LibraryChannelPortableState.maximumDefinitions,
               Set(next.map(\.sourceID)).count == next.count else { throw LibraryChannelError.invalidSnapshot }
-        // A retained local channel can reference an input the shared guide doesn't use.
-        // Pin those inputs too, so a concurrent snapshot cleanup cannot break that channel.
+        // Retained local channels can need inputs absent from the shared guide. Pin those
+        // too so concurrent snapshot cleanup cannot remove them.
         var inputs = cloud.snapshots
         var itemCount = inputs.reduce(0) { $0 + $1.items.count }
         let localInputs = Set(next.flatMap(\.revisions).map(\.snapshotID)).subtracting(inputs.map(\.id))
@@ -988,8 +989,8 @@ public final class LiveTVPortableSyncBridge {
         let data = try Data(contentsOf: url)
         guard data.count <= 1_024 * 1_024 else { throw LiveTVPortableStateError.tooLarge }
         let recorded = Set(try JSONDecoder().decode([String].self, from: data))
-        // The roster can restore a profile after this device recorded its removal.
-        // A historical marker must not delete that profile's current peer state.
+        // The roster can restore a profile after a local removal. An old marker must not
+        // delete the restored profile's current peer state.
         return recorded.subtracting(profiles.profilesForSync.map(\.id)).union(pending)
     }
 
@@ -1096,8 +1097,6 @@ public final class LiveTVPortableSyncBridge {
     }
 }
 
-/// Only immutable inputs cross this boundary. Consent checks, source changes
-/// and compare-and-swap publication stay on the main actor; journal I/O is awaited.
 actor LiveTVPortableLibraryPreparation {
     struct CaptureRecords: Sendable {
         let fingerprints: [SyncRecordID: SHA256.Digest]
@@ -1109,6 +1108,7 @@ actor LiveTVPortableLibraryPreparation {
     private var cachedExport: LiveTVPortableLibraryExport?
     private struct RecordOwner {
         let profileID: String?
+        let isSchedule: Bool
     }
     private var recordOwners: [SyncRecordID: RecordOwner] = [:]
     #if DEBUG
@@ -1154,7 +1154,19 @@ actor LiveTVPortableLibraryPreparation {
         return true
     }
 
-    func partitionByProfile(_ records: [SyncRecordID: Data]) -> [String: [SyncRecordID: Data]] {
+    func loadDefinitions(_ store: (any LibraryChannelDefinitionStoring)?) throws -> [LibraryChannelDefinition]? {
+        try Task.checkCancellation()
+        return try store?.load()
+    }
+
+    func loadGuideSources(_ store: any LiveTVSourcesStoring) throws -> LiveTVSourcesConfiguration {
+        try Task.checkCancellation()
+        return try store.load()
+    }
+
+    func partitionByProfile(
+        _ records: [SyncRecordID: Data], selection: DeviceSyncCategory.Participation? = nil
+    ) -> [String: [SyncRecordID: Data]] {
         var owners: [SyncRecordID: RecordOwner] = [:]
         var profiles: [String: [SyncRecordID: Data]] = [:]
         for (name, bytes) in records {
@@ -1162,14 +1174,15 @@ actor LiveTVPortableLibraryPreparation {
             if let cached = recordOwners[name] {
                 owner = cached
             } else {
-                owner = RecordOwner(profileID: LiveTVPortableRecordKey.parse(name)?.profileID)
+                let key = LiveTVPortableRecordKey.parse(name)
+                owner = RecordOwner(profileID: key?.profileID, isSchedule: key?.isSchedule == true)
                 #if DEBUG
                 recordIDParseCount += 1
                 #endif
             }
-            // Bound retained identity data to this input; never cache payload bytes.
             owners[name] = owner
             if let profileID = owner.profileID {
+                if owner.isSchedule, let selection, !selection.includes(profileID) { continue }
                 profiles[profileID, default: [:]][name] = bytes
             }
         }

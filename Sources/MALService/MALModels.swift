@@ -3,7 +3,6 @@ import Foundation
 
 // MARK: - Stored tokens
 
-/// OAuth tokens persisted after a successful MAL connection.
 public struct MALTokens: Codable, Sendable, Equatable {
     public var accessToken: String
     public var refreshToken: String
@@ -22,7 +21,6 @@ public struct MALTokens: Codable, Sendable, Equatable {
         self.accountIdentity = accountIdentity
     }
 
-    /// Expired with a 5-minute early margin.
     public var isExpired: Bool {
         Date() >= expiresAt.addingTimeInterval(-300)
     }
@@ -42,20 +40,6 @@ public struct MALTokens: Codable, Sendable, Equatable {
 
 // MARK: - OAuth authorization-code DTOs
 
-/// State needed to complete a PKCE authorization-code flow.
-public struct MALAuthorizationRequest: Sendable, Equatable {
-    public let authorizationURL: String
-    public let codeVerifier: String
-    public let redirectURI: String
-
-    public init(authorizationURL: String, codeVerifier: String, redirectURI: String) {
-        self.authorizationURL = authorizationURL
-        self.codeVerifier = codeVerifier
-        self.redirectURI = redirectURI
-    }
-}
-
-/// Response to the token exchange.
 public struct MALTokenResponse: Decodable, Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String
@@ -78,24 +62,13 @@ public struct MALTokenResponse: Decodable, Sendable, Equatable {
 
 // MARK: - User
 
-/// Subset of MAL user info for display.
 public struct MALUserInfo: Decodable, Sendable, Equatable {
     public let id: Int
     public let name: String
 }
 
-/// Minimal decode of `GET /v2/anime?q=…` for title-based id lookup.
-public struct MALAnimeSearchResponse: Decodable, Sendable, Equatable {
-    public struct Entry: Decodable, Sendable, Equatable {
-        public struct Node: Decodable, Sendable, Equatable { public let id: Int }
-        public let node: Node
-    }
-    public let data: [Entry]
-}
-
 // MARK: - Anime list status
 
-/// MAL anime watching status values.
 public enum MALAnimeStatus: String, Sendable {
     case watching
     case completed
@@ -132,7 +105,19 @@ struct MALAnimeListNode: Decodable, Equatable {
 }
 
 struct MALAnimeListEntry: Decodable, Equatable {
+    struct ListStatus: Decodable, Equatable {
+        var updatedAt: String?
+
+        enum CodingKeys: String, CodingKey { case updatedAt = "updated_at" }
+    }
+
     var node: MALAnimeListNode?
+    var listStatus: ListStatus?
+
+    enum CodingKeys: String, CodingKey {
+        case node
+        case listStatus = "list_status"
+    }
 }
 
 struct MALAnimeListResponse: Decodable, Equatable {

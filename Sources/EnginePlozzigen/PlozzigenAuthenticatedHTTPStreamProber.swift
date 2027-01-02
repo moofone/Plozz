@@ -2,7 +2,6 @@ import Foundation
 import AetherEngine
 import CoreModels
 
-/// Positive-only source enrichment off the UI/playback critical path.
 public struct PlozzigenAuthenticatedHTTPStreamProber: AuthenticatedHTTPStreamProbing {
     private let resolver: any AuthenticatedHTTPResourceResolving
     private let operation: PlozzigenStreamProbeExecutor.Operation
@@ -85,30 +84,6 @@ public struct PlozzigenAuthenticatedHTTPStreamProber: AuthenticatedHTTPStreamPro
             facts.audioIsAtmos = audio?.isAtmos ?? false
             if facts.audioIsAtmos { facts.audioTrackID = audio?.id }
         }
-        // Base `.sdr` and unresolved detail flags never replace server metadata.
         return facts
-    }
-}
-
-extension PlozzigenAuthenticatedHTTPStreamProber: AuthenticatedHTTPStreamDetailsProbing {
-    /// One bounded header read (resolution, range, codecs, channels, Atmos) of a
-    /// direct-file locator. Returns nil on any failure; never guesses.
-    public func probeStreamDetails(
-        locator: AuthenticatedHTTPPlaybackLocator
-    ) async -> ProbedStreamFacts? {
-        guard locator.deliveryMode == .directFile, !Task.isCancelled,
-              let url = try? await resolver.resolve(locator), !Task.isCancelled else { return nil }
-        let limits = HDR10PlusProbeLimits()
-        let budget = HDR10PlusProbeBudget(limits: limits)
-        let source = HDR10PlusHTTPRangeSource(url: url, budget: budget)
-        let probe = await PlozzigenStreamProbeExecutor.runDetailProbe(
-            reader: HDR10PlusAVIOReader(source: source, budget: budget),
-            requirements: .streamDetails,
-            limits: limits,
-            budget: budget,
-            operation: operation
-        )
-        guard let probe, !Task.isCancelled else { return nil }
-        return PlozzigenNetworkFileStreamProber.facts(from: probe)
     }
 }

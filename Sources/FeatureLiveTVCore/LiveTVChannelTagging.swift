@@ -1,19 +1,7 @@
 import CoreModels
 import Foundation
 
-/// Derives a channel's stored filter tags from metadata the app already holds. Nothing is fetched and nothing is guessed
-/// beyond the closed rule tables below, which are the mockup's `chTags`, `NET_RULES` and `EVENT_SPORT` plus the provider's
-/// own group labels:
-/// - Region: the canonical places the region parser reads from a linear channel's name (`LiveTVChannelRegion`).
-/// - Country & Region, Language: the channel's `country` / `language` (filled from the name's prefix by `IPTVChannelName.split`).
-/// - 4K: the name's `4K`/`UHD`/`8K` tag, unless the measured resolution is below 2000 lines; a measured 4K counts without the tag.
-/// - Genre: the provider's group labels (a few hundred distinct labels, each read once) and the guide's programme categories.
-/// - Sport: the sports parser's league, the event-slot rules on an event's name, and sport words in a sports channel's name.
-/// - Network: the mockup's name rules.
-/// - Channels: Live Events (event slots), 4K, 24/7, Pay-per-view (group or name), Radio (provider group only: "ICI RADIO CANADA TELE" is television). Favourite Channels and Recently Watched are live
-///   and never stored; neither is the exclusion tag No 24/7 (`LiveTVFilterTagCatalog.exclusions`).
 struct LiveTVChannelTagging {
-    /// Slot → tag identifier, for every distinct tag of the vocabulary.
     static let vocabulary: [String] = {
         var seen = Set<String>()
         return LiveTVFilterTagCatalog.all.map(\.id).filter { seen.insert($0).inserted }
@@ -50,9 +38,8 @@ struct LiveTVChannelTagging {
     private var languageLists: [String: [Int]] = [:]
 
     mutating func storedSlots(
-        for channel: LiveTVPrototypeChannel, measured: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel?, into result: inout [Int]
+        for channel: LiveTVChannel, measured: (LiveTVChannel) -> LiveChannelResolutionLabel?, into result: inout [Int]
     ) {
-        // Section markers are not channels; only a name that starts with decoration can be one.
         if channel.isSectionMarker { return }
         stamp += 1
         func add(_ slots: [Int]) { for slot in slots where stamps[slot] != stamp { stamps[slot] = stamp; result.append(slot) } }
@@ -61,9 +48,6 @@ struct LiveTVChannelTagging {
         var hasExplicitLanguage = false
         var hasGroupRegion = false
 
-        // Country precedence: genuine provider `channel.country` (distinct from a parsed name prefix) -> group placement -> name prefix.
-        // When `channel.country` only echoes the parsed name prefix (e.g. `CA: BAKERSFIELD` inside `US| LATIN UNIVISION` where `CA` is
-        // California), the group (`US`) takes precedence so US state prefixes never mistag US channels as foreign countries.
         let namePrefixCountry = channel.tags.lazy.compactMap(\.country).first?.uppercased()
         let explicitProviderCountry: String? = {
             guard let country = channel.country, !country.isEmpty else { return nil }
@@ -140,8 +124,6 @@ struct LiveTVChannelTagging {
             }
         }
 
-        // Country-scoped regional parsing: each country with a dedicated table (`FR`, `GB`, `DE`, `AT`, `ES`, `NL`, `MX`,
-        // `BR`, `AU`, `PL`) runs strictly against its own table; CA/US/untagged channels use the North American table.
         var namesPlace = false
         if let tableCountry = resolvedCountries.first(where: { LiveTVPlaceNames.countryTables[$0] != nil }) {
             for place in LiveTVChannelRegion.places(for: channel, country: tableCountry) {
@@ -163,8 +145,6 @@ struct LiveTVChannelTagging {
         let isShowLoop = groupIsLoop || nameTokens.first == "24/7" || (nameTokens.count >= 2 && nameTokens[1] == "24/7")
         if isShowLoop { add([Self.twentyFourSeven]) }
 
-        // Name-level explicit language signals (Spanish brands/markers on US lineups + explicit South Asian language words)
-        // take precedence over the country default language.
         if !hasExplicitLanguage {
             for token in nameTokens {
                 if let langSlot = Self.nameLanguageOverrideTokens[token] {
@@ -174,9 +154,6 @@ struct LiveTVChannelTagging {
             }
         }
 
-        // Single-language countries imply their primary language unless the channel or group declared a different one,
-        // or the channel lives under `ASIA| UK` with a South/East Asian country prefix (`IN:`, `PK:`, etc.).
-        // Canada defaults to French for recognized French-Canadian brands/markers and English otherwise.
         let suppressEnglishDefault = groupHasAsiaPrefix || (namePrefixCountry.map { Self.nonEnglishPrefixCountries.contains($0) } == true)
         if !hasExplicitLanguage {
             if resolvedCountries.contains("CA") {
@@ -236,8 +213,6 @@ struct LiveTVChannelTagging {
         if channel.eventSlot != nil || sportsFound || stamps[Self.sports] == stamp { add(Self.sports(of: channel)) }
         if sportsFound { add([Self.sports]) }
 
-        // A network's local station is a general station, though providers file it under News and add "NEWS" to its name
-        // (`CA| NEWS EN` / `CBC WINDSOR NEWS HD`). Its news service and news feeds keep News.
         if namesPlace, stamps[Self.news] == stamp, Self.isLocalNetworkStation(nameTokens),
            let index = result.lastIndex(of: Self.news) {
             result.remove(at: index)
@@ -245,18 +220,13 @@ struct LiveTVChannelTagging {
         }
     }
 
-    /// Networks whose city-named channels are local stations rather than news channels.
     private static let localStationNetworks: Set<String> = ["CBC", "CTV", "CTV2"]
-    /// Words that name a network's news service or a news feed (`CTV NEWS CHANNEL`, `CBC NEWS NETWORK`, `CTV NEWS LIVE EVENTS`).
     private static let newsServiceWords: Set<String> = ["CHANNEL", "NETWORK", "NET", "NEWSNET", "LIVE", "EVENT", "EVENTS", "24/7"]
 
     private static func isLocalNetworkStation(_ tokens: [String]) -> Bool {
         tokens.contains { localStationNetworks.contains($0) } && !tokens.contains { newsServiceWords.contains($0) }
     }
 
-    // MARK: Country, language
-
-    /// The Country & Region tag for a viewer's ISO country code, when the vocabulary has one.
     static func countryTag(forRegion code: String) -> LiveTVFilterTag? {
         let key = code.uppercased()
         guard let normalized = countryCodes[key], let title = countryTitleByCode[normalized] else { return nil }
@@ -273,12 +243,11 @@ struct LiveTVChannelTagging {
         return found
     }
 
-    /// The slots and normalized codes of a provider `country` value, which may list several ("CA;US"). Read once per distinct value.
     private mutating func countryResolution(list: String) -> CountryResolution {
         if let known = countryLists[list] { return known }
         var codes: [String] = []
         var found: [Int] = []
-        for value in LiveTVPrototypeChannel.metadataValues(list) {
+        for value in LiveTVChannel.metadataValues(list) {
             let key = value.uppercased()
             guard let code = Self.countryCodes[key] ?? Self.countryNames[key] else { continue }
             codes.append(code)
@@ -291,7 +260,7 @@ struct LiveTVChannelTagging {
 
     private mutating func languageSlots(list: String) -> [Int] {
         if let known = languageLists[list] { return known }
-        let found = LiveTVPrototypeChannel.metadataValues(list).compactMap { value -> Int? in
+        let found = LiveTVChannel.metadataValues(list).compactMap { value -> Int? in
             let folded = value.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
             return Self.languageSlot[folded]
         }
@@ -299,14 +268,10 @@ struct LiveTVChannelTagging {
         return found
     }
 
-    // MARK: Quality
-
     private static func isUltraHD(tags: [IPTVChannelTag], measured: LiveChannelResolutionLabel?) -> Bool {
         if let measured { return measured.isUltraHD }
         return tags.contains(where: \.isUltraHighDefinition)
     }
-
-    // MARK: Groups and genres
 
     private mutating func groupInfo(_ group: String) -> GroupTagInfo {
         if let known = groupInfos[group] { return known }
@@ -316,8 +281,8 @@ struct LiveTVChannelTagging {
         let hasSportWord = wordSet.contains("SPORT") || wordSet.contains("SPORTS") || wordSet.contains("SPORTOWE") || wordSet.contains("SPOR")
         var found: [Int] = []
         for token in words {
-            if token == "DISNEY", isPPV { continue } // `FR| DISNEY+ PPV` carries live sports, not Kids/Family
-            if token == "TNT", hasSportWord { continue } // `UK| TNT SPORT` is Sports, not French TNT Entertainment
+            if token == "DISNEY", isPPV { continue }
+            if token == "TNT", hasSportWord { continue }
             if let slots = Self.genreTokens[token] { found.append(contentsOf: slots) }
             if let slots = Self.nameSportTokens[token] { found.append(contentsOf: slots); found.append(Self.sports) }
             if Self.groupSportsPackTokens.contains(token) { found.append(Self.sports) }
@@ -384,7 +349,6 @@ struct LiveTVChannelTagging {
         return info
     }
 
-    /// Tag identifiers a guide programme category names, for the majority vote over a channel's listings.
     static func genreIDs(forGuideCategory category: String) -> [String] {
         var found = Set<Int>()
         let folded = category.folding(options: [.diacriticInsensitive], locale: nil)
@@ -394,9 +358,7 @@ struct LiveTVChannelTagging {
         return found.sorted().map { vocabulary[$0] }
     }
 
-    /// The genre tags each channel's listings vote for: every genre named by at least half of the channel's categorised
-    /// programmes. Channels whose listings carry no recognised category are absent.
-    static func guideGenreVotes(_ programs: [String: [LiveTVPrototypeProgram]]) -> [String: [String]] {
+    static func guideGenreVotes(_ programs: [String: [LiveTVProgram]]) -> [String: [String]] {
         var memo: [String: [String]] = [:]
         var result: [String: [String]] = [:]
         for (channelID, listings) in programs {
@@ -422,9 +384,7 @@ struct LiveTVChannelTagging {
         return result
     }
 
-    // MARK: Sport
-
-    private static func sports(of channel: LiveTVPrototypeChannel) -> [Int] {
+    private static func sports(of channel: LiveTVChannel) -> [Int] {
         var found: [Int] = []
         if let league = LiveTVSportsEventParser.parse(channel.name, groups: channel.categories)?.league {
             found.append(contentsOf: [sport(of: league), sports])
@@ -465,8 +425,6 @@ struct LiveTVChannelTagging {
         }
     }
 
-    // MARK: Network
-
     private static let beinNonSportFollowers: Set<String> = [
         "CINEMA", "MOVIES", "MOVIE", "ACTION", "ANIME", "BOX", "SERIES", "DRAMA", "GOURMET", "OD", "KIDS", "DOCUMENTARY", "KDS"
     ]
@@ -476,14 +434,11 @@ struct LiveTVChannelTagging {
     ) -> [Int] {
         var found: [Int] = []
         func match(_ token: String, at index: Int) {
-            // `beIN CINEMA / ACTION / ANIME / BOX OFFICE / DOCUMENTARY / KDS` are non-sport channels, not `beIN Sports`.
             if token == "BEIN", index + 1 < tokens.count, beinNonSportFollowers.contains(tokens[index + 1]) { return }
-            // `Global` network is Canadian; avoid matching `Global Youth Sevens` or `Global ClipMyHorse` events.
             if token == "GLOBAL" {
                 let next = index + 1 < tokens.count ? tokens[index + 1] : nil
                 guard !isPPVOrEvent, resolvedCountries.contains("CA") || next == "TV" || next == "NEWS" else { return }
             }
-            // Suppress `Sky` on 24/7 show titles (`US: NIGHT SKY`) and `ITV` on Indian `IN: ITV GOLD`.
             if token == "SKY", isShowLoop { return }
             if token.hasPrefix("ITV"), namePrefixCountry == "IN" { return }
             for rule in networkRules[token] ?? [] where rule.matches(tokens, at: index) { found.append(rule.slot) }
@@ -548,8 +503,6 @@ struct LiveTVChannelTagging {
         return rules
     }()
 
-    // MARK: Tables
-
     private static let sports = slot("Sports"), football = slot("Football"), basketball = slot("Basketball")
     private static let americanFootball = slot("American Football"), iceHockey = slot("Ice Hockey"), baseball = slot("Baseball")
     private static let tennis = slot("Tennis"), rugby = slot("Rugby"), boxingMMA = slot("Boxing & MMA"), dartsSnooker = slot("Darts & Snooker")
@@ -565,8 +518,6 @@ struct LiveTVChannelTagging {
     private static let kids = slot("Kids"), family = slot("Family"), comedy = slot("Comedy"), drama = slot("Drama")
     private static let food = slot("Food"), lifestyle = slot("Lifestyle"), nature = slot("Nature")
 
-    /// Unambiguous genre implications of single-genre networks (e.g., BFM/CNews/CNN -> News, OCS -> Movies, Discovery/NatGeo/Arte -> Documentary,
-    /// Comedy Central -> Comedy, ESPN/DAZN/TSN/Sportsnet/Eurosport/RMC Sport/TNT Sports/Premier Sports/Ligue1+/L'Équipe/RDS -> Sports).
     private static let networkImpliedGenres: [Int: [Int]] = [
         slot("BFM"): [news], slot("CNews"): [news], slot("CNN"): [news],
         slot("OCS"): [movies], slot("Comedy Central"): [comedy],
@@ -577,8 +528,6 @@ struct LiveTVChannelTagging {
         slot("Ligue1+"): [sports, football], slot("L'Équipe"): [sports]
     ]
 
-    /// High-precision genre brands & nouns recognized directly from a channel's name even when the provider
-    /// files the channel under a generic group (`FR| FRANCE VIP`, `FR| GENERAL`, `US| TV`).
     private static let nameGenreTokens: [String: [Int]] = {
         var table: [String: [Int]] = [:]
         func add(_ words: [String], _ titles: String...) { for word in words { table[word, default: []] += titles.map(slot) } }
@@ -687,7 +636,6 @@ struct LiveTVChannelTagging {
             case ("TOP", "14"), ("PRO", "D2"), ("SIX", "NATIONS"):
                 found.append(rugby)
             case ("SUPER", "LEAGUE"):
-                // Exclude `Super League Basketball` (DAZN PPV) from Rugby.
                 let next = i + 2 < tokens.count ? tokens[i + 2] : nil
                 if next != "BASKETBALL" && !basketballContext { found.append(rugby) }
             case ("FORMULA", "1"), ("FORMEL", "1"), ("FORMULE", "1"):
@@ -698,7 +646,6 @@ struct LiveTVChannelTagging {
         return found
     }
 
-    /// Verified French-Canadian brand/marker detector for bilingual `CA` channels without an explicit `EN`/`FR` tag.
     private static let frenchCanadianTokens: Set<String> = [
         "FRENCH", "FRANCAIS", "FRANCAISE", "QUEBEC", "QUEBECOIS", "ICI", "TVA", "RDS", "NOOVO", "LCN", "TFO", "TV5",
         "VRAK", "YOOPA", "UNIS", "ADDIK", "CINEPOP", "EVASION", "FRISSON", "FRISSONS", "HISTORIA", "TELEMAGINO",
@@ -726,8 +673,7 @@ struct LiveTVChannelTagging {
 
     private static let genreSlots: Set<Int> = Set(LiveTVFilterTagCatalog.tags(in: .genre).map { slot($0.title) })
 
-    /// Words of a provider group label or a guide category that name a genre (diacritics folded).
-    private static let genreTokens: [String: [Int]] = {
+    static let genreTokens: [String: [Int]] = {
         var table: [String: [Int]] = [:]
         func add(_ words: [String], _ titles: String...) { for word in words { table[word, default: []] += titles.map(slot) } }
         add(["SPORT", "SPORTS", "DEPORTE", "DEPORTES", "DESPORTO", "ESPORTE", "ESPORTES", "SPOR", "SPORTOWE", "EUROSPORTS", "MYSPORTS"], "Sports")
@@ -758,7 +704,6 @@ struct LiveTVChannelTagging {
         return table
     }()
 
-    /// Sport words. They name the sport, and the channel is a sports channel.
     private static let nameSportTokens: [String: [Int]] = {
         var table: [String: [Int]] = [:]
         func add(_ words: [String], _ title: String) { for word in words { table[word, default: []].append(slot(title)) } }
@@ -780,8 +725,6 @@ struct LiveTVChannelTagging {
         return table
     }()
 
-    /// Whole-token event competition rules: a competition named in an event's title gives its sport (never substring matches
-    /// like `"golf"` inside `"Golfo"` or `"serie a"` inside `"Serie A2"`).
     private static let eventSportRules: [(slot: Int, phrases: [[String]], words: [String])] = [
         (football, [["PREMIER", "LEAGUE"], ["LA", "LIGA"], ["SERIE", "A"], ["LIGUE", "1"],
                     ["CHAMPIONS", "LEAGUE"], ["EUROPA", "LEAGUE"], ["FA", "CUP"]],
@@ -797,17 +740,14 @@ struct LiveTVChannelTagging {
         (slot("Boxing & MMA"), [], ["UFC", "MMA", "BOXING"])
     ]
 
-    /// Non-English country prefixes that suppress defaulting a channel's language to English when carried inside an English-country diaspora group (`ASIA| UK`).
     private static let nonEnglishPrefixCountries: Set<String> = [
         "IN", "PK", "BD", "LK", "CN", "TW", "VN", "MY", "PH", "TH", "JP", "KR", "ID", "NP"
     ]
 
-    /// Streaming/theme loop groups tagged with `24/7` (`FR| LUXPLAY`, `NETFLIX ORIGINAL`, `HULU NETWORK`, `APPLE TV+ SERIES`, `PRIME VIDEO SERIES`, `NETFLIX 4K`).
     private static let extraTwentyFourSevenGroupPrefixes: [String] = [
         "NETFLIX ORIGINAL", "HULU NETWORK", "APPLE TV+ SERIES", "PRIME VIDEO SERIES", "NETFLIX 4K"
     ]
 
-    /// Unambiguous name-level language overrides (Spanish networks/markers on US lineups + explicit South Asian language words).
     private static let nameLanguageOverrideTokens: [String: Int] = {
         var table: [String: Int] = [:]
         for w in ["TELEMUNDO", "UNIVISION", "UNIMAS", "ESTRELLATV", "GALAVISION", "ESPANOL", "NOTICIAS", "NOVELAS", "PELICULAS", "DEPORTES"] {
@@ -897,8 +837,6 @@ struct LiveTVChannelTagging {
         return table
     }()
 
-    /// Language tokens recognised inside provider group labels after any `CC|` prefix (diacritics folded).
-    /// Ambiguous 2-letter words like `IT`, `HI`, `PA`, `EL`, `IN` are excluded here (`IT` is only read under `CH|`).
     private static let groupLanguageTokens: [String: Int] = {
         var table: [String: Int] = [:]
         let rows: [(String, [String])] = [
@@ -942,8 +880,6 @@ struct LiveTVChannelTagging {
         return table
     }()
 
-    /// Primary broadcast language for single-primary-language countries when neither the channel nor its group declared an explicit
-    /// language. Multilingual countries (`CA`, `BE`, `CH`, `IN`, `PK`, `ZA`, `PH`) rely on explicit language prefixes or brand rules.
     private static let defaultLanguageSlotByCountry: [String: Int] = {
         var table: [String: Int] = [:]
         let rows: [(String, [String])] = [
@@ -981,9 +917,6 @@ struct LiveTVChannelTagging {
         return table
     }()
 
-    // MARK: Tokenizing
-
-    /// Upper-case words of a channel name or category: letters and digits, with `+`, `/` and `'` kept inside a word ("CANAL+", "24/7").
     static func tokens(_ text: String) -> [String] {
         var text = text
         let ascii: [String]? = text.withUTF8 { bytes -> [String]? in
@@ -1025,7 +958,6 @@ struct LiveTVChannelTagging {
         return result
     }
 
-    /// A provider group label's words, superscripts and diacritics folded, with `A/B` also read as `A` and `B`.
     private static func groupTokens(_ group: String) -> [String] {
         let folded = group.decomposedStringWithCompatibilityMapping.folding(options: [.diacriticInsensitive], locale: nil)
         var words: [String] = []

@@ -21,7 +21,6 @@ public struct LiveTVGuideSource: Identifiable, Equatable, Sendable {
         id: "us2", name: "EPGShare US2",
         url: URL(string: "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz")!
     )
-    // Recognition metadata for explicitly supplied guides, never a source selection.
     static let recognizedSources: [LiveTVGuideSource] = [
         LiveTVGuideSource(
             id: "pluto-us", name: "Pluto TV US", url: URL(string: "https://i.mjh.nz/PlutoTV/us.xml.gz")!,
@@ -49,12 +48,8 @@ public struct LiveTVGuideSource: Identifiable, Equatable, Sendable {
 
 public enum LiveTVGuideMatchMethod: Int, Codable, Comparable, Sendable {
     case displayName, providerName, verifiedAlias, nativeID, exactID, userConfirmed
-    /// The row's tvg-id names a station only in another letter case or with stray spaces (`ctvcalgary.ca` for `CTVCalgary.ca`).
-    /// Appended last so stored raw values stay; `trust` orders the cases.
     case idCase
-    /// The row's name matched a station of a country that shares its feeds (a Canadian `CNN` reads `CNN.us`).
     case foreignFeed
-    /// Identity resolved through the bundled iptv-org station snapshot.
     case iptvOrg
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.trust < rhs.trust }
@@ -67,7 +62,6 @@ public enum LiveTVGuideMatchMethod: Int, Codable, Comparable, Sendable {
         }
     }
 
-    /// The label the coverage log uses.
     public var sourceLabel: String {
         switch self {
         case .exactID, .nativeID, .verifiedAlias: "id"

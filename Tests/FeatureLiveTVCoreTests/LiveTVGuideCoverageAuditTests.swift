@@ -170,16 +170,16 @@ final class LiveTVGuideCoverageAuditTests: XCTestCase {
         } catch { XCTAssertTrue(error is CancellationError) }
     }
 
-    private func channel(_ id: String, name: String = "Maple", guideID: String, language: String = "en") -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, name: String = "Maple", guideID: String, language: String = "en") -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 1, name: name, category: "Canada", symbol: "tv", accent: 0, source: .iptv,
             tagline: "", streamURL: URL(string: "https://stream.example.invalid/live?token=private-token"),
             guideID: guideID, language: language, country: "CA"
         )
     }
 
-    private func program(_ start: Double, _ end: Double) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    private func program(_ start: Double, _ end: Double) -> LiveTVProgram {
+        LiveTVProgram(
             id: "\(start)-\(end)", channelID: "one", title: "Synthetic programme", subtitle: "",
             start: now.addingTimeInterval(start * 3_600), end: now.addingTimeInterval(end * 3_600)
         )

@@ -5,19 +5,16 @@ struct SchedulesDirectCachedDay: Codable, Equatable, Sendable {
     var programs: [SchedulesDirectScheduleProgram]
 }
 
-/// The on-device guide copy: `now − 6 h … now + 72 h`, capped in size.
 struct SchedulesDirectGuideCache: Codable, Equatable, Sendable {
     var lineupModified: [String: String] = [:]
     var lineupStations: [String: [String]] = [:]
     var stationOrder: [String] = []
     var stations: [String: SchedulesDirectStation] = [:]
-    /// stationID → UTC day → schedule.
     var days: [String: [String: SchedulesDirectCachedDay]] = [:]
     var programs: [String: SchedulesDirectProgram] = [:]
     var savedAt: Date?
 }
 
-/// What Settings shows without touching the network.
 public struct SchedulesDirectAccountSnapshot: Codable, Equatable, Sendable {
     public var expires: Date?
     public var maxLineups: Int?
@@ -59,7 +56,6 @@ struct SchedulesDirectGuideCacheStore: Sendable {
         _ = try? storage.write(snapshot, name: Self.accountFile, accountKey: accountKey)
     }
 
-    /// Prunes to the window, enforces the size cap, then writes. Returns the stored cache.
     @discardableResult
     func save(_ cache: SchedulesDirectGuideCache, accountKey: String, now: Date) throws -> SchedulesDirectGuideCache {
         var cache = prune(cache, now: now)
@@ -73,7 +69,6 @@ struct SchedulesDirectGuideCacheStore: Sendable {
         return cache
     }
 
-    /// Sign-out, account expiry and profile deletion: the guide copy goes away.
     func purge(accountKey: String) {
         storage.remove(name: Self.cacheFile, accountKey: accountKey)
         storage.remove(name: Self.accountFile, accountKey: accountKey)
@@ -87,12 +82,15 @@ struct SchedulesDirectGuideCacheStore: Sendable {
         for (station, days) in cache.days {
             var newDays: [String: SchedulesDirectCachedDay] = [:]
             for (day, entry) in days {
+                let dayStart = Self.start(ofDay: day)
+                let overlaps = dayStart.map { $0.addingTimeInterval(86_400) > start && $0 < end } ?? false
+                let cutoff = overlaps ? max(end, dayStart?.addingTimeInterval(86_400) ?? end) : end
                 let programs = entry.programs.filter { program in
                     guard let air = SchedulesDirectDates.parse(program.airDateTime) else { return false }
                     let finish = air.addingTimeInterval(TimeInterval(program.duration ?? 0))
-                    return finish > start && air < end
+                    return finish > start && air < cutoff
                 }
-                if !programs.isEmpty || Self.dayOverlaps(day, start: start, end: end) {
+                if !programs.isEmpty || overlaps {
                     newDays[day] = SchedulesDirectCachedDay(md5: entry.md5, programs: programs)
                     programs.forEach { kept.insert($0.programID) }
                 }
@@ -121,12 +119,10 @@ struct SchedulesDirectGuideCacheStore: Sendable {
         return cache
     }
 
-    private static func dayOverlaps(_ day: String, start: Date, end: Date) -> Bool {
+    private static func start(ofDay day: String) -> Date? {
         let calendar = SchedulesDirectDates.utcCalendar
         let parts = day.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3,
-              let dayStart = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-        else { return false }
-        return dayStart.addingTimeInterval(86_400) > start && dayStart < end
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
 }

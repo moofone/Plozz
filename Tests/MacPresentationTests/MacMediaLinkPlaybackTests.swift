@@ -116,6 +116,37 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         XCTAssertNil(session.player)
     }
 
+    func testVideoMovesBrowserTooltipRegionsOutOfWindowAndRestoresThem() async throws {
+        let session = try await makeSession()
+        let host = NSHostingController(rootView: MacRootView(session: session))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(.init(width: 960, height: 540))
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        defer { session.closePlayer(); window.close() }
+
+        func browserScrollViews(_ view: NSView) -> [NSScrollView] {
+            let children = view.subviews.flatMap(browserScrollViews)
+            guard let scroll = view as? NSScrollView, !scroll.isHiddenOrHasHiddenAncestor,
+                  !scroll.visibleRect.isEmpty else { return children }
+            return [scroll] + children
+        }
+        try await wait("Browser never appeared") { !browserScrollViews(host.view).isEmpty }
+        let browser = browserScrollViews(host.view)
+        session.open(try movieURL())
+        let player = try XCTUnwrap(session.player)
+        try await wait("Video never rendered") { player.engine.hasFirstFrameReadyForDisplay }
+        XCTAssertEqual(player.engine.volume, 0)
+        XCTAssertTrue(browser.allSatisfy { $0.window == nil || $0.isHiddenOrHasHiddenAncestor || $0.visibleRect.isEmpty },
+                      "Disabled browser views can still show AppKit tooltips inside their visible rects")
+        session.closePlayer()
+        try await wait("The original browser did not return") {
+            browser.contains { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
+        }
+    }
+
     func testMountedVideoReplacedByLatestLinkAndSameTitleCanPlayAgain() async throws {
         let session = try await makeSession()
         let window = NSWindow(contentViewController: NSHostingController(rootView: MacRootView(session: session)))
@@ -160,7 +191,12 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
             session.closePlayer()
             PlozzMacApp.hostedWindow.session = nil
         }
-        try await wait("The SwiftUI main scene did not mount") { session.playbackWindow?.toolbar?.isVisible == true }
+        try await wait("The SwiftUI main scene did not mount") {
+            session.playbackWindow?.standardWindowButton(.closeButton)?.isHidden == true
+        }
+        let window = try XCTUnwrap(session.playbackWindow)
+        let originalFrame = window.frame
+        defer { window.setFrame(originalFrame, display: false) }
         let delegate = try XCTUnwrap(NSApp.delegate)
         XCTAssertNotNil(delegate.application?(NSApp, open: [url]))
         try await wait("The AppKit URL did not reach the main scene") {
@@ -235,6 +271,8 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
             snapshot: snapshot, now: .now, family: .systemMedium
         ).items.first?.link)
         let window = try XCTUnwrap(session.playbackWindow)
+        let originalFrame = window.frame
+        defer { window.setFrame(originalFrame, display: false) }
         func verifyUnreadSheet() async throws {
             try await waitForSheet(window, open: true)
             let sheet = try XCTUnwrap(window.attachedSheet)
@@ -256,7 +294,6 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         try await verifyUnreadSheet()
 
         func rejectStaleTap() async throws {
-            // Observe receipt synchronously so the check cannot pass before AppKit delivers a URL.
             session.receiveURL(url)
             XCTAssertNotNil(session.mediaLinks.widgetRequest(in: session))
             try await wait("The stale widget link stayed pending") { !session.mediaLinks.active }
@@ -353,7 +390,6 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         let (container, widgetContainer) = try await Task.detached { try Self.signedWidgetContainers() }.value
         XCTAssertEqual(container, widgetContainer)
         XCTAssertNotNil(HomeWidgetStore.shared)
-        // Never read, replace or revoke the installed viewer's grant.
         let name = "WidgetFixture-\(UUID().uuidString)"
         let directory = container.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -562,6 +598,49 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         return try XCTUnwrap(URL(string: url.absoluteString + (play ? "?play" : "")))
     }
 
+    func testEmbyServerIntroPlaysBeforeFeatureWithSparseInventory() async throws {
+        let session = try await makeSession(previews: true, provider: .emby)
+        let root = try XCTUnwrap(session.library)
+        let movie = try await root.provider.item(id: "direct").taggingSource(root.account.id)
+        root.playback.settings.cinemaPreviews = .init(source: .server)
+        let host = NSHostingView(rootView: MacRootView(session: session))
+        let window = offscreenWindow(size: .init(width: 960, height: 540))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { session.cancelPreparation(); session.closePlayer(); window.close() }
+        session.play(movie)
+        try await wait("No Emby playback") { session.cinema.player != nil || !session.busy }
+        let intro = try XCTUnwrap(session.cinema.player)
+        XCTAssertNil(session.player)
+        XCTAssertNil(intro.request?.reportingIdentity)
+        XCTAssertEqual(intro.volume, 0)
+        try await wait("Emby bumper did not decode") {
+            intro.engine.hasFirstFrameReadyForDisplay && intro.engine.currentTime > 0
+        }
+        session.cinema.finished(intro)
+        try await wait("Emby feature did not start") { session.player != nil }
+        XCTAssertEqual(session.player?.request?.reportingIdentity?.0, movie.id)
+    }
+
+    func testEmbyAutomaticVerifiesSparseFeatureBeforePlayingPreRoll() async throws {
+        let session = try await makeSession(previews: true, provider: .emby)
+        let root = try XCTUnwrap(session.library)
+        root.home.setEnabled(false, for: "\(root.account.id):private")
+        let movie = try await root.provider.item(id: "direct").taggingSource(root.account.id)
+        XCTAssertNil(movie.libraryID)
+        root.playback.settings.cinemaPreviews = .init(source: .automatic)
+        session.play(movie)
+        try await wait("No playback decision") { session.cinema.player != nil || !session.busy }
+        XCTAssertNotNil(session.cinema.player)
+        XCTAssertNil(session.player)
+        session.cancelPreparation()
+        try await wait("Preview did not stop") { session.cinema.player == nil && !session.busy }
+        root.home.setEnabled(false, for: "\(root.account.id):movies")
+        session.play(movie)
+        try await wait("Hidden library decision did not finish") { session.cinema.player != nil || !session.busy }
+        XCTAssertNil(session.cinema.player)
+    }
+
     func testPreviewSkipsToFeatureWithoutHistoryAndCancelNeverStartsFeature() async throws {
         let session = try await makeSession(previews: true)
         let root = try XCTUnwrap(session.library)
@@ -668,7 +747,6 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
             try VNImageRequestHandler(cgImage: XCTUnwrap(frame.cgImage)).perform([scan])
             for observation in scan.results ?? [] {
                 guard let text = observation.topCandidates(1).first, let range = text.string.range(of: "Watchlist") else { continue }
-                // Vision can group Watchlist and Skip into one line.
                 button = try text.boundingBox(for: range)?.boundingBox
                 break
             }
@@ -733,7 +811,6 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         let output = AVPlayerItemVideoOutput(outputSettings: nil)
         item.add(output)
         defer { item.remove(output) }
-        // Sample the decoder at the player's actual position, not at the requested seek time.
         var displayed = CMTime.invalid
         try await wait("No decoded frame for the paused clip at \(seconds)s") {
             output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: &displayed) != nil
@@ -748,6 +825,7 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
     }
 
     private func makeSession(previews: Bool = false, advertised: Bool = false, live: Bool = false,
+                             provider: ProviderKind = .jellyfin,
                              searched: XCTestExpectation? = nil, widgets: HomeWidgetStore? = nil,
                              storage: InMemorySecureStore = InMemorySecureStore()) async throws -> MacSession {
         actor Watchlist {
@@ -762,6 +840,21 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         let movie = try Data(contentsOf: movieURL())
         let listener = try LoopbackHTTPServer { request in
             let path = request.target.prefix { $0 != "?" }
+            if provider == .emby, previews {
+                switch path {
+                case "/Users/viewer/Views":
+                    return .json(#"{"Items":[{"Id":"movies","Type":"CollectionFolder"},{"Id":"private","Type":"CollectionFolder"}]}"#)
+                case "/Items/direct/Ancestors":
+                    return .json(#"[{"Id":"movies"}]"#)
+                case "/Users/viewer/Items/direct/Intros":
+                    return .json(#"{"Items":[{"Id":"intro","Type":"Video","MediaType":"Video","LocationType":"FileSystem","Path":"/intros/opening.mp4","MediaSources":[]}]}"#)
+                case "/Users/viewer/Items/intro":
+                    return .json(#"{"Id":"intro","Name":"Opening","Type":"Video","MediaType":"Video","LocationType":"FileSystem","MediaSources":[]}"#)
+                case "/Items/intro/PlaybackInfo":
+                    return .json(#"{"MediaSources":[{"Id":"local","Protocol":"File","Container":"mp4","SupportsDirectPlay":true}]}"#)
+                default: break
+                }
+            }
             if request.target.contains("searchTerm=coastline") { searched?.fulfill() }
             if live {
                 switch path {
@@ -843,7 +936,7 @@ final class MacMediaLinkPlaybackTests: XCTestCase {
         }
         session.restore { AccountStore(secureStore: storage) }
         session.choosingServer = true
-        let server = MediaServer(id: suite, name: "Cinema", baseURL: try await listener.start(), provider: .jellyfin)
+        let server = MediaServer(id: suite, name: "Cinema", baseURL: try await listener.start(), provider: provider)
         try session.connect(UserSession(server: server, userID: "viewer", userName: "Viewer", deviceID: "test", accessToken: "fixture"))
         let viewer = try XCTUnwrap(session.viewer)
         try session.moveSetup(viewer, to: .lockOffer)

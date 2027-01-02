@@ -45,6 +45,11 @@ scan throttles, playback admission, and foreground-only operation. Cached
 catalog reads remain available without authorizing scans. Status distinguishes
 paused execution from a completed scan, preserving the last completed date.
 
+Catalog opening and migration use one actor-confined SQLite handle. A cancelled
+or contended open never exposes it to readers. If a statement still owns the
+handle, retry waits for its owner to finalize it before reopening. A completed
+schema rollback still allows legacy flat metadata reads.
+
 Artwork reference context uses a persisted account/credential-revision marker.
 Unchanged catalogue access, including after relaunch, checks that marker without
 enumerating artwork or starting a write transaction. A changed context backfills
@@ -61,6 +66,30 @@ IDs, size, and full modification/change timestamps as one catalog change token.
 An unchanged scan can keep a parsed NFO's identity available during foreground
 history comparison. A changed token invalidates that evidence; missing usable
 attributes retain the scan-bound reread. The token is not a playback ETag.
+
+## Folder covers
+
+Browse Files shows the picture stored in a plain folder (`folder.jpg`,
+`poster.jpg` and the other poster names) on that folder's tile. Folders already
+recognized as a title or season keep that title's artwork, and the raw file
+browser stays without covers. Name sorting puts navigable folders first in
+either direction. A folder recognized as a film sorts with the films.
+
+A folder that a scan has listed is answered from its artwork inventory without a
+request, including the answer that it has no picture. A folder no scan has listed
+(raw browsing alone, Personal Videos, or before the first scan), or one named like
+a folder of extras, whose pictures a scan does not record, is listed when its
+tile loads its image, never when the folder around it opens. The listing happens
+before the image cache takes a download permit, so a slow share delays only its own
+folder tiles. Listings run one at a time on a session that closes with the last
+waiting tile. Only two loads per share start their deadlines at a time for
+these folders. The last 1,000 answers are kept in memory. Browsing again after
+five minutes or relaunching gets a fresh reference. Unchanged pictures with a
+reliable file fingerprint can reuse their resized image on disk.
+
+If a picture is invalid, inaccessible or has changed during the read, the load
+tries one more candidate. Access failures are retried on the next refresh;
+invalid file versions are skipped while in the bounded rejection cache.
 
 ## Device-wide scan budget
 

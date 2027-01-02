@@ -11,9 +11,11 @@ package struct SettingsSectionLabel: View {
     let subtitleContent: AnyView?
     let accessorySymbol: String
     let isExperimental: Bool
+    let customIcon: AnyView?
 
     package init(title: Text, icon: String?, assetIcon: String?, value: Text?, subtitle: Text?,
-                 subtitleContent: AnyView? = nil, accessorySymbol: String = "chevron.forward", isExperimental: Bool = false) {
+                 subtitleContent: AnyView? = nil, accessorySymbol: String = "chevron.forward", isExperimental: Bool = false,
+                 customIcon: AnyView? = nil) {
         self.title = title
         self.icon = icon
         self.assetIcon = assetIcon
@@ -22,10 +24,12 @@ package struct SettingsSectionLabel: View {
         self.subtitleContent = subtitleContent
         self.accessorySymbol = accessorySymbol
         self.isExperimental = isExperimental
+        self.customIcon = customIcon
     }
 
     package var body: some View {
-        SettingsRowLabel(icon: icon, assetIcon: assetIcon, title: title, isExperimental: isExperimental, secondary: {
+        SettingsRowLabel(icon: icon, assetIcon: assetIcon, title: title, isExperimental: isExperimental,
+                         customIcon: customIcon, secondary: {
             Group {
                 if let subtitleContent {
                     subtitleContent
@@ -48,8 +52,6 @@ package struct SettingsSectionLabel: View {
 }
 #endif
 
-/// A settings choice is one focusable row; the system still owns its menu.
-/// Inline picker options override grouped containers that otherwise add a submenu.
 package struct SettingsMenuRow<Options: View>: View {
     let title: LocalizedStringResource
     let value: Text

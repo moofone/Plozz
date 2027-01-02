@@ -17,8 +17,6 @@ extension MacSession {
     }
 }
 
-/// A pre-show is part of the pending play intent. It never owns a feature
-/// session, history reporter, track memory, or playlist position.
 @MainActor @Observable
 final class MacCinemaPreviews {
     private(set) var player: MacPlayer?
@@ -152,11 +150,7 @@ final class MacCinemaPreviews {
         } else {
             request = try await provider.playbackInfo(for: clip.id, mediaSourceID: clip.selectedVersionID, forceTranscode: false)
         }
-        request.startPosition = offset
-        request.suppressOrdinaryWatchReporting = true
-        request.item.isExtra = true
-        request.item.isTrailer = trailer
-        request.chapters = []
+        request.configureCinemaPreview(isTrailer: trailer, startPosition: offset)
         let playback = MacPlaybackRequest.video(request)
         var settings = owner.playback.settings
         settings.identifySongs = false
@@ -182,7 +176,6 @@ final class MacCinemaPreviews {
             return try MacPlayer(url: url, title: clip.title, request: playback, provider: provider,
                                  settings: settings, subtitles: owner.subtitles)
         } catch {
-            // A cancelled negotiation must still release any late server lease.
             onRelease(Task { await playback.release(on: provider) })
             throw error
         }
@@ -278,34 +271,36 @@ struct MacCinemaSettings: View {
                     DisclosureGroup("Plozz trailer libraries") {
                         let keys = support.trailerLibraries.map(\.key)
                         let sections = settings.libraries.sections(available: keys)
-                        ForEach(sections.combined, id: \.self) { key in
-                            if let entry = support.trailerLibraries.first(where: { $0.key == key }) {
-                                let enabled = sections.enabled.contains(key)
-                                HStack {
-                                    Toggle(isOn: Binding(get: { enabled }, set: { on in
-                                        let next = on ? OrderedVisibilityList.enabling(key, in: sections)
-                                            : OrderedVisibilityList.disabling(key, in: sections)
-                                        model.settings.cinemaPreviews.libraries.apply(next, available: keys)
-                                    })) { Text(verbatim: "\(entry.serverName) · ") + entry.library.displayName }
-                                    .disabled(enabled && sections.enabled.count == 1)
-                                    ForEach([-1, 1], id: \.self) { step in
-                                        Button {
-                                            var next = sections
-                                            next.enabled = OrderedVisibilityList.moved(key, by: step, in: sections.enabled)
-                                            model.settings.cinemaPreviews.libraries.apply(next, available: keys)
-                                        } label: {
-                                            if step < 0 { Label("Move Up", systemImage: "chevron.up") }
-                                            else { Label("Move Down", systemImage: "chevron.down") }
-                                        }
-                                        .labelStyle(.iconOnly)
-                                        .disabled(!enabled || key == (step < 0 ? sections.enabled.first : sections.enabled.last))
-                                    }
-                                }
-                            }
+                        MacReorderRows(order: sections.enabled) { key, locale in
+                            guard let entry = support.trailerLibraries.first(where: { $0.key == key }) else { return nil }
+                            return "\(entry.serverName) · \(entry.library.displayName(in: locale))"
+                        } move: { offsets, destination in
+                            guard model.settings.cinemaPreviews.libraries.sections(available: keys) == sections else { return }
+                            let next = OrderedVisibilityList.moving(fromOffsets: offsets, toOffset: destination, in: sections)
+                            model.settings.cinemaPreviews.libraries.apply(next, available: keys)
+                        } content: { key in
+                            libraryToggle(key, sections: sections, keys: keys)
+                        }
+                        .id(ObjectIdentifier(model))
+                        ForEach(sections.disabled, id: \.self) { key in
+                            libraryToggle(key, sections: sections, keys: keys)
                         }
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func libraryToggle(_ key: String, sections: OrderedVisibilityList.Sections<String>, keys: [String]) -> some View {
+        if let entry = support.trailerLibraries.first(where: { $0.key == key }) {
+            let enabled = sections.enabled.contains(key)
+            Toggle(isOn: Binding(get: { enabled }, set: { on in
+                let next = on ? OrderedVisibilityList.enabling(key, in: sections)
+                    : OrderedVisibilityList.disabling(key, in: sections)
+                model.settings.cinemaPreviews.libraries.apply(next, available: keys)
+            })) { Text(verbatim: "\(entry.serverName) · ") + entry.library.displayName }
+            .disabled(enabled && sections.enabled.count == 1)
         }
     }
 }

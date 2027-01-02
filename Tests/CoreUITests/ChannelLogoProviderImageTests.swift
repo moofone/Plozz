@@ -3,34 +3,29 @@ import UIKit
 import XCTest
 @testable import CoreUI
 
-/// Real provider images for the channels reported as distorted in the guide (adult swim, AMC, Disney Channel,
-/// E!, A&E, ABC Spark, AMI télé). Whatever the source looks like, Plozz must draw the trimmed content at its own aspect.
+/// Playlist logos are often 96 x 96 opaque tiles. Whatever the source looks like, Plozz must draw the trimmed content at its own
+/// aspect, which here is known from the drawing.
 final class ChannelLogoProviderImageTests: XCTestCase {
-    private static let fixtures: [(name: String, file: String, ext: String, requestsDark: Bool)] = [
-        ("adult swim", "adult-swim", "jpg", false), ("AMC", "amc", "png", false),
-        ("Disney Channel", "disney-channel", "jpg", false), ("E!", "e", "jpg", false),
-        ("A&E", "a-and-e", "jpg", false), ("ABC Spark", "abc-spark", "jpg", false),
-        ("AMI télé", "ami-tele", "jpg", false)
-    ]
-
-    private func data(_ file: String, _ ext: String) throws -> Data {
-        let url = try XCTUnwrap(Bundle.module.url(
-            forResource: file, withExtension: ext, subdirectory: "Fixtures/ProviderLogos"))
-        return try Data(contentsOf: url)
-    }
+    private static let fixtures: [(name: String, data: Data, ink: CGRect)] =
+        SyntheticLogo.tiles.map { ($0.name, $0.jpeg, $0.inkRect) }
+        + [("opaque PNG", SyntheticLogo.tiles[1].png, SyntheticLogo.tiles[1].inkRect)]
+    /// JPEG noise around the ink may add a pixel or two on each side of the trim.
+    private static let trimTolerance: CGFloat = 4
 
     func testDrawnLogoKeepsTheTrimmedContentAspectForEveryProviderImage() throws {
         let cell = CGSize(width: 252, height: 82)
         let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: cell)
         var table = ["channel | source px | trimmed px | trimmed aspect | view aspect | drawn w×h (no badge) | drawn w×h (4K) | low quality"]
         for fixture in Self.fixtures {
-            let source = try data(fixture.file, fixture.ext)
+            let source = fixture.data
             let decoded = try XCTUnwrap(ChannelLogoExtraction.decode(source), fixture.name)
             let prepared = try XCTUnwrap(
-                ChannelLogoExtraction.prepare(data: source, providerRequestsDarkBackground: fixture.requestsDark),
+                ChannelLogoExtraction.prepare(data: source, providerRequestsDarkBackground: false),
                 fixture.name)
             let cg = try XCTUnwrap(prepared.image.cgImage, fixture.name)
             let contentAspect = Double(cg.width) / Double(cg.height)
+            XCTAssertEqual(CGFloat(cg.width), fixture.ink.width, accuracy: Self.trimTolerance, "\(fixture.name): trimmed to the drawn ink")
+            XCTAssertEqual(CGFloat(cg.height), fixture.ink.height, accuracy: Self.trimTolerance, "\(fixture.name): trimmed to the drawn ink")
             XCTAssertEqual(prepared.aspect, contentAspect, accuracy: contentAspect * 0.001, fixture.name)
             let viewAspect = BareChannelLogo.drawnAspect(of: prepared.image, fallback: prepared.aspect)
             XCTAssertEqual(viewAspect, contentAspect, accuracy: contentAspect * 0.001, fixture.name)
@@ -55,7 +50,7 @@ final class ChannelLogoProviderImageTests: XCTestCase {
 
     func testPreparedImageAlwaysCarriesItsOwnAspectWhenTrimmingAndBackgroundRemovalApply() throws {
         for fixture in Self.fixtures {
-            let source = try data(fixture.file, fixture.ext)
+            let source = fixture.data
             let prepared = try XCTUnwrap(
                 ChannelLogoExtraction.prepare(data: source, providerRequestsDarkBackground: false), fixture.name)
             let cg = try XCTUnwrap(prepared.image.cgImage, fixture.name)
@@ -64,13 +59,13 @@ final class ChannelLogoProviderImageTests: XCTestCase {
         }
     }
 
-    /// The provider's flat background (white, or black for AMC) must be gone: a logo drawn on a see-through
+    /// The provider's flat background (white or black) must be gone: a logo drawn on a see-through
     /// background, not a white square. The ring around the image is mostly see-through where the background was.
     func testFlatBackgroundBoxIsRemovedFromEveryProviderImage() throws {
         var lines: [String] = []
         for fixture in Self.fixtures {
             let prepared = try XCTUnwrap(ChannelLogoExtraction.prepare(
-                data: data(fixture.file, fixture.ext), providerRequestsDarkBackground: false, whitensMixedInk: false), fixture.name)
+                data: fixture.data, providerRequestsDarkBackground: false, whitensMixedInk: false), fixture.name)
             let pixels = try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(XCTUnwrap(prepared.image.cgImage)), fixture.name)
             var transparent = 0
             var opaqueNearWhiteOnRing = 0, ring = 0

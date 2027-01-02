@@ -12,7 +12,7 @@ import ShareRuntimeCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor private enum MusicLayout {
+@MainActor enum MusicLayout {
     static let trackNumberWidth: CGFloat = 28
     static let sectionSpacing: CGFloat = 24
     static let gridSpacing: CGFloat = 18
@@ -337,8 +337,6 @@ struct MacMusicTransport: View {
     private var large: Bool { expandedWidth != nil }
     @Environment(MacSession.self) private var session
 
-    // The three original slots are 40, 36 and 40 points wide. Keep their
-    // centers fixed and limit the circles to the nearest neighboring center.
     private var skipPitch: CGFloat { min(87, max(38, (expandedWidth ?? 0) * 0.1875)) }
     private var diameter: CGFloat? {
         guard let expandedWidth else { return nil }
@@ -384,7 +382,6 @@ struct MacMusicTransport: View {
         .disabled(player == nil)
     }
 
-    // Keep skip centers at most 87 points from Play. Wider rows grow only the outer gaps.
     private var transport: some View {
         let playing = player?.playing ?? true
         return HStack(spacing: 0) {
@@ -518,7 +515,7 @@ struct MacMiniPlayer: View {
 
     private var options: some View {
         @Bindable var session = session
-        return Menu("Playback options", systemImage: "ellipsis") {
+        return Menu {
             if let player {
                 Button("Now Playing", systemImage: "arrow.up.left.and.arrow.down.right") {
                     if session.player === player { session.showNowPlaying() }
@@ -545,7 +542,11 @@ struct MacMiniPlayer: View {
                     if session.player == nil && session.preparingMusic { session.cancelPreparation() }
                 }
             }
+        } label: {
+            Label("Playback options", systemImage: "ellipsis").labelStyle(.iconOnly)
         }
+        // macOS Sequoia propagates the dock's icon-only label style to menu items.
+        .labelStyle(.titleAndIcon)
         .menuStyle(.button).menuIndicator(.hidden).help("Playback options")
     }
 
@@ -941,15 +942,8 @@ private struct MacMusicHome: View {
                 switch model.state {
                 case .idle, .loading:
                     ForEach(sections.filter { $0 != .browse }, id: \.self) { section in
-                        MacCardRail(title: Text(section.title), customTitle: nil) { width in
-                            ForEach(0..<10, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: MusicLayout.rowInset) {
-                                    RoundedRectangle(cornerRadius: section == .artists ? width / 2 : CardGeometry.radius)
-                                        .fill(.quaternary).frame(width: width, height: width)
-                                    Text("Loading music…").font(.headline).redacted(reason: .placeholder)
-                                }
-                            }
-                        }
+                        MacCardRail(title: Text(section.title), customTitle: nil,
+                                    loadingCard: .init(layout: .music(artist: section == .artists))) { _ in EmptyView() }
                     }
                     .accessibilityHidden(true).allowsHitTesting(false)
                 case .empty:
@@ -1294,25 +1288,55 @@ private struct MacMusicPlayButtons: View {
     let scope: MacMusicScope
     let tracks: [MusicTrack]
     @Environment(MacSession.self) private var session
-    @Environment(\.themePalette) private var palette
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: MusicLayout.rowSpacing) {
+                play
+                secondaryActions(compact: false)
+            }
+            HStack(spacing: MusicLayout.rowSpacing) {
+                play
+                secondaryActions(compact: true)
+            }
+            VStack(alignment: .leading, spacing: MusicLayout.rowSpacing) {
+                play
+                secondaryActions(compact: true)
+            }
+        }
+        .environment(\.macHeroControlSize, MacHeroButtonMetrics.controlSize)
+        .disabled(tracks.isEmpty)
+    }
+
+    private var play: some View {
+        Button {
+            scope.play(tracks, startingAt: 0, in: session)
+        } label: {
+            Label("Play", systemImage: "play.fill").padding(.horizontal, 6)
+        }
+        .modifier(MacHeroButton(.play))
+        .fixedSize()
+    }
+
+    private func secondaryActions(compact: Bool) -> some View {
         HStack(spacing: MusicLayout.rowSpacing) {
-            Button("Play", systemImage: "play.fill") {
-                scope.play(tracks, startingAt: 0, in: session)
-            }.buttonStyle(.borderedProminent).tint(palette.accent)
-            Button("Shuffle", systemImage: "shuffle") {
+            Button {
                 scope.play(tracks, startingAt: 0, shuffled: true, in: session)
-            }.buttonStyle(.bordered)
+            } label: {
+                let label = Label("Shuffle", systemImage: "shuffle")
+                if compact { label.labelStyle(.iconOnly) }
+                else { label.padding(.horizontal, 6) }
+            }
+            .modifier(MacHeroButton(compact ? .icon : .secondary))
+            .help("Shuffle")
             if let player = session.player, session.canQueueMusic(from: scope.accountID) {
                 Menu("Queue", systemImage: "ellipsis") {
                     MacQueueActions(scope: scope, tracks: tracks, player: player)
                 }
-                .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize().help("Queue")
+                .labelStyle(.iconOnly).menuIndicator(.hidden)
+                .modifier(MacHeroButton(.menu)).fixedSize().help("Queue")
             }
         }
-        .buttonBorderShape(.capsule)
-        .disabled(tracks.isEmpty)
     }
 }
 
@@ -1431,6 +1455,7 @@ private struct MacMusicTrackRow: View {
 
 @MainActor
 final class MacArtworkCache {
+    let refreshed = RefreshedArtwork()
     let id = UUID()
     let memory: MacArtworkMemory
     private let images: MacArtworkMemory.Partition
@@ -1523,7 +1548,8 @@ final class MacArtworkCache {
     }
 
     func rememberFallback(_ reference: ArtworkReference, in references: [ArtworkReference]) {
-        // A temporarily unreachable share must get another chance before a cached remote fallback.
+        // Retry higher-priority network shares before reusing a remote fallback cached
+        // during an outage.
         guard let index = references.firstIndex(of: reference),
               !references[..<index].contains(where: { if case .networkFile = $0 { true } else { false } }) else { return }
         fallbackChoices.setObject(NSNumber(value: index), forKey: references as NSArray)
@@ -1546,6 +1572,7 @@ final class MacArtworkCache {
             guard let owner = library.shares?.artwork.owner(for: file, in: library) else { throw AppError.accessRestricted }
             let bitmap = try await image(key: key, library: library) {
                 let loader = try library.shareArtworkLoader(for: file)
+                await loader.prepareArtwork(file)
                 let bitmap = try await self.slots.runUnlessCancelled {
                     try await Self.load(file, with: loader, maxPixels: maxPixels, blurred: blurred)
                 }
@@ -1659,7 +1686,8 @@ final class MacArtworkCache {
     private func coverOwner(_ entry: AggregatedLibrary, in library: MacLibrary) throws -> MacLibrary {
         guard !retired, library.artwork === self, entry.library.imageURL == nil,
               let owner = library.source(entry.accountID), owner.authorized,
-              owner.libraries.contains(entry.library), library.home.isVisibleOnHome(entry) else { throw AppError.accessRestricted }
+              owner.libraries.contains(where: { $0.taggingSource(entry.accountID) == entry.library.taggingSource(entry.accountID) }),
+              library.home.isVisibleOnHome(entry) else { throw AppError.accessRestricted }
         if owner.provider.kind == .mediaShare, owner.shares?.artwork.admits(owner) != true {
             throw AppError.accessRestricted
         }
@@ -1708,7 +1736,6 @@ final class MacArtworkCache {
         let images = await withTaskGroup(of: (Int, CGImage?).self) { group in
             for (index, candidate) in candidates.enumerated() {
                 group.addTask {
-                    // A cached cover remains visible when the viewer turns on spoiler protection.
                     let item = candidate.item.artworkLookupItem
                     let references = item.kind == .episode
                         ? item.protectedSeriesArtworkReferences(prefersPortrait: true) : candidate.references
@@ -1762,7 +1789,8 @@ final class MacArtworkCache {
             throw AppError.invalidResponse
         }
         guard blurred else { return image }
-        // Never hand the original still to a protected view, even while compositing or resizing.
+        // A spoiler-protected view must never receive the original still, even during
+        // resizing or compositing.
         let sourceImage = CIImage(cgImage: image)
         let softened = sourceImage.clampedToExtent().applyingGaussianBlur(sigma: 10)
         guard let result = blurContext.createCGImage(softened, from: sourceImage.extent) else { throw AppError.invalidResponse }
@@ -1776,6 +1804,7 @@ struct MacArtwork<Content: View>: View {
     let blurred: Bool
     private let fadeIn: Bool
     private var retainWhileLoading = false
+    private var prefersLandscape = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.macArtworkSelectionPending) private var selectingArtwork
     private let content: (CGImage?, ArtworkReference?, Bool) -> Content
@@ -1785,6 +1814,31 @@ struct MacArtwork<Content: View>: View {
         let maxPixels: Int
         let blurred: Bool
         let owner: UUID
+        let prefersLandscape: Bool
+
+        @MainActor func cached(in cache: MacArtworkCache) -> (CGImage?, ArtworkReference?) {
+            guard let first = cache.preferred(in: candidates, maxPixels: maxPixels, blurred: blurred) else { return (nil, nil) }
+            let bitmap = cache.cachedBitmap(first, maxPixels: maxPixels, blurred: blurred)
+            guard prefersLandscape, let bitmap else { return (bitmap, first) }
+            var choice = LandscapeChoice()
+            if choice.accepts(bitmap, for: first) { return (bitmap, first) }
+            for reference in candidates.drop(while: { $0 != first }).dropFirst() {
+                guard let image = cache.cachedBitmap(reference, maxPixels: maxPixels, blurred: blurred) else { return (nil, nil) }
+                if choice.accepts(image, for: reference) { return (image, reference) }
+            }
+            return (choice.poster?.image, choice.poster?.reference)
+        }
+    }
+
+    private struct LandscapeChoice {
+        var poster: (image: CGImage, reference: ArtworkReference)?
+
+        mutating func accepts(_ image: CGImage, for reference: ArtworkReference) -> Bool {
+            guard image.width <= 3 * image.height else { return false }
+            if image.width > image.height { return true }
+            if poster == nil { poster = (image, reference) }
+            return false
+        }
     }
     @State private var resolved: (request: Request, image: CGImage?, reference: ArtworkReference?)?
 
@@ -1794,7 +1848,6 @@ struct MacArtwork<Content: View>: View {
                   retainWhileLoading: retainWhileLoading) { image, _ in content(image) }
     }
 
-    /// `unavailable` distinguishes a missing or failed logo from a pending one.
     init(url: URL?, maxPixels: Int = 560, blurred: Bool = false, fadeIn: Bool = false, retainWhileLoading: Bool = false,
          @ViewBuilder content: @escaping (_ image: Image?, _ unavailable: Bool) -> Content) {
         candidates = url.map { [.remote($0)] } ?? []
@@ -1809,42 +1862,59 @@ struct MacArtwork<Content: View>: View {
     }
 
     init(candidates: [ArtworkReference], maxPixels: Int = 560, blurred: Bool = false, fadeIn: Bool = false,
-         retainWhileLoading: Bool = false,
+         retainWhileLoading: Bool = false, prefersLandscape: Bool = false,
          @ViewBuilder content: @escaping (CGImage?, ArtworkReference?, Bool) -> Content) {
         self.candidates = candidates
         self.retainWhileLoading = retainWhileLoading
+        self.prefersLandscape = prefersLandscape
         self.maxPixels = maxPixels
         self.blurred = blurred
         self.fadeIn = fadeIn
         self.content = content
     }
 
+    private static func wasInterrupted(_ error: Error) -> Bool {
+        switch error {
+        case let error as ArtworkNetworkFileLoadError: error.failure == .unavailable
+        case let error as AppError: error == .serverUnreachable
+        default: true
+        }
+    }
+
     var body: some View {
         let library = session.library.flatMap { $0.active ? $0 : nil }
         let awaitingMetadata = retainWhileLoading && candidates.isEmpty && session.preparingMusic
         let request = library.flatMap { owner -> Request? in
+            let candidates = owner.artwork.refreshed.resolve(owner.cards.artwork.allowedArtwork(self.candidates))
             if awaitingMetadata, resolved?.request.owner == owner.artwork.id { return resolved?.request }
             guard !candidates.isEmpty else { return nil }
             for case let .networkFile(file) in candidates {
                 guard owner.shares?.artwork.owner(for: file, in: owner) != nil else { return nil }
             }
-            return Request(candidates: candidates, maxPixels: maxPixels, blurred: blurred, owner: owner.artwork.id)
+            return Request(candidates: candidates, maxPixels: maxPixels, blurred: blurred, owner: owner.artwork.id,
+                           prefersLandscape: prefersLandscape)
         }
         let current = resolved?.request == request
-        let reference = current ? resolved?.reference : request.flatMap {
-            library?.artwork.preferred(in: $0.candidates, maxPixels: maxPixels, blurred: blurred)
+        let (bitmap, reference): (CGImage?, ArtworkReference?) = if current {
+            (resolved?.image, resolved?.reference)
+        } else if let request, let library {
+            request.cached(in: library.artwork)
+        } else {
+            (nil, nil)
         }
-        let visible = (current ? resolved?.image : nil) ?? reference.flatMap {
-            library?.artwork.cachedBitmap($0, maxPixels: maxPixels, blurred: blurred)
-        }
-        // Keep the current library bitmap while a preferred provider image loads.
-        // Never carry it over to another source or across a spoiler-policy change.
+        let visible = bitmap.flatMap { prefersLandscape && selectingArtwork && $0.width <= $0.height ? nil : $0 }
+        // Retain artwork during an upgrade only for the same source and spoiler policy.
         let retained = resolved.flatMap { prior -> CGImage? in
             guard !current, prior.request.owner == request?.owner, prior.request.blurred == blurred,
-                  prior.request.maxPixels == maxPixels, let previous = prior.reference, candidates.contains(previous) else { return nil }
+                  prior.request.maxPixels == maxPixels, prior.request.prefersLandscape == prefersLandscape,
+                  let previous = prior.reference,
+                  request?.candidates.contains(where: previous.isSameArtwork) == true else { return nil }
+            if prefersLandscape, let image = prior.image, image.width <= image.height { return nil }
             return prior.image
         }
         let unavailable = !selectingArtwork && (request == nil || (current && visible == nil))
+        let selected = visible == nil && retained != nil ? resolved?.reference : reference
+        let logicalReference = selected.map { library?.artwork.refreshed.original(for: $0) ?? $0 }
         Group {
             if retainWhileLoading {
                 let held = !unavailable && visible == nil && resolved?.request.owner == request?.owner
@@ -1853,17 +1923,17 @@ struct MacArtwork<Content: View>: View {
                 } : nil
                 let shown = (held ? resolved?.image : visible) ?? thumbnail
                 let identity = held ? resolved?.reference : reference
-                content(shown, identity, unavailable)
+                content(shown, identity.map { library?.artwork.refreshed.original(for: $0) ?? $0 }, unavailable)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: identity)
             } else if fadeIn {
                 MacPosterReveal(image: visible ?? retained, unavailable: unavailable) { image in
-                    content(image, visible == nil && retained != nil ? resolved?.reference : reference, unavailable)
+                    content(image, logicalReference, unavailable)
                 }
                 .id(request)
                 .transition(.identity)
             } else {
-                content(visible ?? retained, visible == nil && retained != nil ? resolved?.reference : reference, unavailable)
+                content(visible ?? retained, logicalReference, unavailable)
             }
         }
         .task(id: request) {
@@ -1872,24 +1942,38 @@ struct MacArtwork<Content: View>: View {
             guard resolved?.request != request || resolved?.image == nil else { return }
             if let visible { resolved = (request, visible, reference); return }
             if !retainWhileLoading, retained == nil, resolved != nil { resolved = nil }
-            for candidate in request.candidates {
-                do {
-                    let image = try await library.artwork.image(reference: candidate, maxPixels: maxPixels, library: library,
-                                                                 blurred: request.blurred)
-                    try Task.checkCancellation()
-                    guard session.library === library, library.active else { return }
-                    if candidate != request.candidates.first { library.artwork.rememberFallback(candidate, in: request.candidates) }
-                    resolved = (request, image, candidate)
-                    return
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled, session.library === library, library.active else { return }
-                    PlozzLog.networking.error("Mac artwork unavailable.")
-                    if (error as? AppError) == .unauthorized || (error as? AppError) == .accessRestricted { break }
+            var choice = LandscapeChoice()
+            for attempt in 1...ArtworkResolveRetry.maxAttempts {
+                var interrupted = false
+                for candidate in request.candidates {
+                    do {
+                        let image = try await library.artwork.image(reference: candidate, maxPixels: maxPixels, library: library,
+                                                                     blurred: request.blurred)
+                        try Task.checkCancellation()
+                        guard session.library === library, library.active else { return }
+                        if request.prefersLandscape, !choice.accepts(image, for: candidate) { continue }
+                        if candidate != request.candidates.first { library.artwork.rememberFallback(candidate, in: request.candidates) }
+                        resolved = (request, image, candidate)
+                        return
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !Task.isCancelled, session.library === library, library.active else { return }
+                        PlozzLog.networking.error("Mac artwork unavailable.")
+                        if (error as? AppError) == .unauthorized || (error as? AppError) == .accessRestricted {
+                            resolved = (request, nil, nil)
+                            return
+                        }
+                        if Self.wasInterrupted(error) { interrupted = true }
+                    }
                 }
+                guard interrupted, choice.poster == nil, attempt < ArtworkResolveRetry.maxAttempts else { break }
+                do { try await ArtworkResolveRetry.pause() } catch { return }
             }
-            resolved = (request, nil, nil)
+            if let poster = choice.poster, poster.reference != request.candidates.first {
+                library.artwork.rememberFallback(poster.reference, in: request.candidates)
+            }
+            resolved = (request, choice.poster?.image, choice.poster?.reference)
         }
     }
 }
@@ -1937,7 +2021,6 @@ struct MacPosterReveal<Content: View>: View {
     }
 }
 
-/// Sample the clipped viewport only on delivery, without observing scrolling on every card.
 private struct MacPendingPoster: NSViewRepresentable {
     @MainActor final class Reference {
         weak var view: NSView?

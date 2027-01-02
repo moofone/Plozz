@@ -3,22 +3,16 @@ import CoreModels
 import CoreUI
 import SwiftUI
 
-/// A channel's provider tags (`EN`, `HD`, `1080p`, `CA`…) in one line, drawn with the detail pages' badges (`MediaBadgeChip`,
-/// styled by `MediaBadge.channelTag`). `.hero` is the detail hero's size (the hero and the channel panel); `.row` is the compact size
-/// Plozz uses beside a row's metadata (Channel List cards).
 struct LiveTVGlassTagRow: View {
     enum Size {
         case hero, row
-        /// The detail pages' factors: 1 in the hero, 0.75 for a metadata row (`MetadataMediaBadgeChip`).
         var factor: CGFloat { self == .hero ? 1 : 0.75 }
     }
 
     let texts: [String]
-    /// The texts that are languages (`IPTVChannelTag.language`): drawn as audio badges.
     var languages: Set<String> = []
     let size: Size
     let glass: LiveTVGlassLayout
-    /// On a focused (white) card the badges are drawn in reverse, dark on white.
     var onLight = false
 
     var body: some View {

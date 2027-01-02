@@ -8,8 +8,8 @@ import XCTest
 /// provider; the data tables are `LiveTVGuideStationData`.
 @MainActor
 final class LiveTVGuideMatchRound2Tests: XCTestCase {
-    private func channel(_ id: String, _ name: String, group: String = "CA| CANADA", guideID: String? = nil, country: String? = nil, language: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, group: String = "CA| CANADA", guideID: String? = nil, country: String? = nil, language: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, language: language, country: country, groups: [group])
     }
@@ -32,7 +32,7 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         let index = index()
         XCTAssertEqual(index.resolve(name: "CA FR: ICI RADIO-CANADA TÉLÉ MONTREAL HD", country: "CA"), "ICITeleMontreal.ca")
         XCTAssertEqual(index.resolve(name: "CA FR: ICI  RADIO CANADA TELE  MONTREAL", country: "CA"), "ICITeleMontreal.ca")
-        XCTAssertEqual(index.resolve(name: "CA EN: HBO 2 (R)", country: "CA"), "HBO2.ca")
+        XCTAssertEqual(index.resolve(name: "CA: HBO 2 (R)", country: "CA"), "HBO2.ca")
         XCTAssertEqual(index.resolve(name: "CA EN: HBO2 (CA)", country: "CA"), "HBO2.ca")
         XCTAssertEqual(index.resolve(name: "CA: HBO 2 [FR]", country: "CA"), "HBO2.ca")
         XCTAssertEqual(index.resolve(name: "CA FR: ICI EXPLORA HD", country: "CA"), "Explora.ca", "the brand word ici is generic")
@@ -155,21 +155,21 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         "E4plus1.uk": [], "More4.uk": [], "tntsports1.uk": [], "SkySports2.uk": [], "NatGeo.uk": [], "DiscoveryChannel.uk": [], "TS": []
     ]
 
-    private func gb(_ id: String, _ name: String, guideID: String? = nil) -> LiveTVPrototypeChannel {
+    private func gb(_ id: String, _ name: String, guideID: String? = nil) -> LiveTVChannel {
         channel(id, name, group: "UK| GENERAL", guideID: guideID)
     }
 
-    private func gbMatch(_ rows: [LiveTVPrototypeChannel]) -> [String: LiveTVGuideMatch] {
+    private func gbMatch(_ rows: [LiveTVChannel]) -> [String: LiveTVGuideMatch] {
         LiveTVGuideMatcher().matching(channels: rows, guideChannels: gbGuide, trustsGuideIDs: true).assignments
     }
 
     func testAProviderIDOfAnotherRegionIsVetoedAndTheNameIsRead() {
         let result = gbMatch([
-            gb("wales", "UK: BBC ONE WALES 4K ◉", guideID: "BBCOneNorthWest.uk"),
-            gb("london", "UK: BBC ONE LONDON 4K ◉", guideID: "BBCOneOxford.uk"),
+            gb("wales", "UK: BBC ONE WALES FHD ◉", guideID: "BBCOneNorthWest.uk"),
+            gb("london", "UK: BBC ONE LONDON FHD ◉", guideID: "BBCOneOxford.uk"),
             gb("ok", "UK: BBC ONE NORTH WEST", guideID: "BBCOneNorthWest.uk"),
-            gb("two", "UK: BBC TWO HD ◉", guideID: "BBCTwoWales.uk"),
-            gb("ni", "UK: BBC ONE NI HD ◉", guideID: "bbc1.uk")
+            gb("two", "UK: BBC TWO FHD ◉", guideID: "BBCTwoWales.uk"),
+            gb("ni", "UK: BBC ONE NI FHD ◉", guideID: "bbc1.uk")
         ])
         XCTAssertEqual(result["two"]?.guideChannelID, "BBC2.uk", "the id names a region the row does not")
         XCTAssertEqual(result["ni"]?.guideChannelID, "BBCOneNorthernIreland.uk", "NI is northern ireland; the national id is not its feed")
@@ -189,21 +189,21 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         XCTAssertTrue(LiveTVGuideStationIndex.isPlaceholderID("TS"))
         XCTAssertTrue(LiveTVGuideStationIndex.isPlaceholderID(" tbd "))
         XCTAssertFalse(LiveTVGuideStationIndex.isPlaceholderID("E4.uk"))
-        let result = gbMatch([gb("more4", "UK: MORE4 ◉", guideID: "TS"), gb("e4", "UK: E4", guideID: "TS")])
+        let result = gbMatch([gb("more4", "UK: MORE4 ᶠᴴᴰ ◉", guideID: "TS"), gb("e4", "UK: E4", guideID: "TS")])
         XCTAssertEqual(result["more4"]?.guideChannelID, "More4.uk", "TS is not read as a station even when the guide has one")
         XCTAssertEqual(result["more4"]?.method, .displayName)
         XCTAssertEqual(result["e4"]?.guideChannelID, "E4.uk")
     }
 
     func testTimeShiftedRowsAreLeftUnmatched() {
-        for name in ["UK: E4 +1 ◉", "UK: ITV 2+1 ◉", "UK: NATIONAL GEOGRAPHIC +1 ◉", "UK: DISCOVERY +6H"] {
+        for name in ["UK: E4 +1 ᶠᴴᴰ ◉", "UK: ITV 2+1 ᶠᴴᴰ ◉", "UK: NATIONAL GEOGRAPHIC +1 ◉", "UK: DISCOVERY +6H"] {
             XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted(name), name)
         }
         for name in ["UK: SKY SPORTS +", "UK: AMC+ 4K", "US: ESPN+ 2", "UK: E4", "CA: HBO2"] {
             XCTAssertFalse(LiveTVGuideStationIndex.isTimeShifted(name), name)
         }
         let result = gbMatch([
-            gb("e4", "UK: E4 +1 ◉", guideID: "E4.uk"), gb("itv2", "UK: ITV 2+1", guideID: "ITV2.uk"),
+            gb("e4", "UK: E4 +1 ᶠᴴᴰ ◉", guideID: "E4.uk"), gb("itv2", "UK: ITV 2+1", guideID: "ITV2.uk"),
             gb("geo", "UK: NATIONAL GEOGRAPHIC +1", guideID: "TS"), gb("own", "UK: E4 +1", guideID: "E4plus1.uk")
         ])
         XCTAssertEqual(result["e4"]?.guideChannelID, "E4plus1.uk", "the guide has its own +1 feed, found by name"); XCTAssertNil(result["itv2"]); XCTAssertNil(result["geo"])
@@ -244,17 +244,17 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         "WestPalmBeach.us": [], "IndependentFilmChannel.us": [], "ESPNNews.us": [], "EEntertainment.us": [], "KIDS.us": []
     ]
 
-    private func us(_ id: String, _ name: String, guideID: String? = nil) -> LiveTVPrototypeChannel {
+    private func us(_ id: String, _ name: String, guideID: String? = nil) -> LiveTVChannel {
         channel(id, name, group: "US| GENERAL", guideID: guideID)
     }
 
-    private func usMatch(_ rows: [LiveTVPrototypeChannel]) -> [String: LiveTVGuideMatch] {
+    private func usMatch(_ rows: [LiveTVChannel]) -> [String: LiveTVGuideMatch] {
         LiveTVGuideMatcher().matching(channels: rows, guideChannels: usGuide, trustsGuideIDs: true).assignments
     }
 
     func testCallSignsAreReadFromNames() {
         let cases: [(String, String?)] = [
-            ("US: CBS (WSBK) BOSTON HD", "wsbk"), ("US: FOX HARTFORD (WTIC)", "wtic"), ("TV: DENVER, CO KMGH ABC 7 A3 HD (D11)", "kmgh"),
+            ("US: CBS (WSBK) BOSTON FHD", "wsbk"), ("US: FOX HARTFORD CT (WTIC)", "wtic"), ("TV: DENVER, CO KMGH ABC 7 A3 HD (D11)", "kmgh"),
             ("US: NBC 4 (KARK-DT2) LITTLE ROCK", "kark"), ("US: CBS WCBS-TV NEW YORK", "wcbs"), ("US: FOX WEST HD", nil),
             ("US: KIDS CHANNEL", nil), ("US: WWE NETWORK", nil), ("US: HBO WEST", nil)
         ]
@@ -270,7 +270,7 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
     func testACallSignMatchesItsStationAndRefusesAnotherMarketsID() {
         let result = usMatch([
             us("sign", "US: CBS (WBZ) BOSTON HD"), us("dt", "US: CW (WZTV-DT2) NASHVILLE"), us("net", "US: ABC 11 (WTVD) RALEIGH HD"),
-            us("conflict", "US: FOX HARTFORD (WTIC)", guideID: "KHON.us"), us("wrong", "US: CBS 5 (KENS) SAN ANTONIO HD", guideID: "KPIX.us"),
+            us("conflict", "US: FOX HARTFORD CT (WTIC)", guideID: "KHON.us"), us("wrong", "US: CBS 5 (KENS) SAN ANTONIO FHD", guideID: "KPIX.us"),
             us("gap", "US: CBS (WGCL) ATLANTA", guideID: "WBZ.us"), us("agree", "US: FOX 2 (KHON) HONOLULU", guideID: "KHON.us")
         ])
         XCTAssertEqual(result["sign"]?.guideChannelID, "WBZ.us")
@@ -283,11 +283,11 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
     }
 
     func testLocalStationsWithoutACallSignStayUnmatched() {
-        XCTAssertTrue(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: ABC 7 HD [BUFFALO]"))
-        XCTAssertTrue(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: FOX NET [WAUSAU]"))
+        XCTAssertTrue(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: ABC 7 FHD [BUFFALO]"))
+        XCTAssertTrue(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: FOX NET [EAU CLAIRE]"))
         XCTAssertFalse(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: FOX NEWS"))
         XCTAssertFalse(LiveTVGuideStationIndex.isLocalWithoutCallSign("US: NBC 6 (WTVJ) MIAMI"))
-        XCTAssertNil(usMatch([us("fox", "US: FOX NET [WAUSAU]")])["fox"])
+        XCTAssertNil(usMatch([us("fox", "US: FOX NET [EAU CLAIRE]")])["fox"])
         XCTAssertEqual(usMatch([us("news", "US: FOX NEWS HD")])["news"]?.guideChannelID, "FOXNews.us")
     }
 
@@ -329,18 +329,18 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
     // MARK: Radio and event slots
 
     func testRadioIsRecognisedBySignalAndTVBrandsAreKept() {
-        for name in ["CA: Best Hits Radio 80's", "CA: CJWV Oldies 96.7 FM", "CA FR: CANAL M FM", "US: KISS 1010 AM", "FM 101.1 Rock", "NL: Sky Radio"] {
+        for name in ["CA: Golden Hits Radio 70's", "CA: CHUM Oldies 104.5 FM", "CA FR: CANAL M FM", "US: KISS 1010 AM", "FM 101.1 Rock", "NL: Sky Radio"] {
             XCTAssertTrue(LiveTVChannelKind.isRadio(name: name), name)
-            XCTAssertEqual(LiveTVChannelKind.classify(name: name, groups: ["CA| GENERAL EN"]), .radio, name)
+            XCTAssertEqual(LiveTVChannelKind.classify(name: name, groups: ["CA| ENTERTAINMENT EN"]), .radio, name)
         }
-        for name in ["CA FR: ICI RADIO-CANADA TÉLÉ TORONTO", "CA FR: ICI RADIO CANADA TELE VANCOUVER HD", "CA FR: ICI RADIO TELE TORONTO HD",
+        for name in ["CA FR: ICI RADIO-CANADA TÉLÉ TORONTO", "CA FR: ICI RADIO CANADA TELE VANCOUVER FHD", "CA FR: ICI RADIO TELE TORONTO FHD",
                      "CA EN: CTV NEWS", "US: AMC HD", "CA EN: CANAL FAMILY", "CA: FAMILY JR"] {
             XCTAssertFalse(LiveTVChannelKind.isRadio(name: name), name)
         }
     }
 
     func testRadioIsNotInTheLinearCountsOrTheDenominator() {
-        let rows = [channel("radio", "CA: CJWV Oldies 96.7 FM"), channel("tv", "CA EN: THE COOKING CHANNEL")]
+        let rows = [channel("radio", "CA: CHUM Oldies 104.5 FM"), channel("tv", "CA EN: THE COOKING CHANNEL")]
         let coverage = LiveTVGuideCoverage.measure(channels: rows, stations: guide)
         XCTAssertEqual(coverage.radio, 1)
         XCTAssertEqual(coverage.linear, 1)
@@ -351,14 +351,14 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
     func testNumberedLiveEventSlotsAreEventsNotLinearAndIdleOnesArePlaceholders() {
         for number in 1...6 {
             let name = "CA EN: CTV NEWS LIVE EVENTS \(number) HD"
-            XCTAssertEqual(LiveTVChannelKind.classify(name: name, groups: ["CA| NEWS EN"]), .event, name)
-            XCTAssertTrue(LiveTVPlaceholder.isPlaceholder(name: name, groups: ["CA| NEWS EN"], eventGroups: ["CA| NEWS EN"]), "idle: nothing shows")
+            XCTAssertEqual(LiveTVChannelKind.classify(name: name, groups: ["CA| NEWS TV EN"]), .event, name)
+            XCTAssertTrue(LiveTVPlaceholder.isPlaceholder(name: name, groups: ["CA| NEWS TV EN"], eventGroups: ["CA| NEWS TV EN"]), "idle: nothing shows")
         }
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "CA EN: CTV NEWS CHANNEL HD", groups: ["CA| NEWS EN"]), .linear)
-        XCTAssertFalse(LiveTVChannelKind.isEventForLogos(name: "CA EN: CTV NEWS LIVE EVENTS 2 HD", groups: ["CA| NEWS EN"]), "the brand still names it")
-        XCTAssertTrue(LiveTVChannelKind.isEventForLogos(name: "CA EN: ROGERS SUPER SPORTS PACK 12 ᴴᴰ", groups: ["CA| ROGERS SUPER SPORTS PACK EN"]))
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "CA EN: CTV NEWS CHANNEL HD", groups: ["CA| NEWS TV EN"]), .linear)
+        XCTAssertFalse(LiveTVChannelKind.isEventForLogos(name: "CA EN: CTV NEWS LIVE EVENTS 2 HD", groups: ["CA| NEWS TV EN"]), "the brand still names it")
+        XCTAssertTrue(LiveTVChannelKind.isEventForLogos(name: "CA EN: ROGERS SUPER SPORTS PACK 12 ᴴᴰ", groups: ["CA| SUPER SPORTS PACK EN"]))
         let coverage = LiveTVGuideCoverage.measure(
-            channels: [channel("event", "CA EN: CTV NEWS LIVE EVENTS 1 HD", group: "CA| NEWS EN")], stations: guide)
+            channels: [channel("event", "CA EN: CTV NEWS LIVE EVENTS 1 HD", group: "CA| NEWS TV EN")], stations: guide)
         XCTAssertEqual(coverage.linear, 0, "not in the linear denominator")
     }
 
@@ -374,14 +374,14 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
     func testRealListMatchReport() throws {
         guard let channelsPath = value("PLOZZ_COVERAGE_CHANNELS"),
               value("PLOZZ_COVERAGE_STATIONS") != nil || value("PLOZZ_GUIDE_JSONL") != nil else {
-            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_COVERAGE_STATIONS (or PLOZZ_GUIDE_JSONL) to measure a real list.")
+            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_COVERAGE_STATIONS (or PLOZZ_GUIDE_JSONL) to measure a saved list.")
         }
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for line in try String(contentsOfFile: channelsPath, encoding: .utf8).split(separator: "\n") {
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = object["stableID"] as? String, let name = object["name"] as? String else { continue }
             let groups = object["groups"] as? [String] ?? []
-            rows.append(LiveTVPrototypeChannel(
+            rows.append(LiveTVChannel(
                 id: id, number: 0, name: name, category: groups.first ?? "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 guideID: object["epgID"] as? String, groups: groups))
         }
@@ -399,7 +399,7 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
             for id in try String(contentsOfFile: stationsPath, encoding: .utf8).split(separator: "\n") { stations[String(id)] = [] }
             listed = Set(stations.keys)
         }
-        let kept = LiveTVLineupFilter.apply(.standard, to: rows).kept
+        let kept = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept
         let coverage = LiveTVGuideCoverage.measure(channels: kept, stations: stations, stationsWithListings: listed)
         // Optional extra guide (`PLOZZ_EXTRA_GUIDE_STATIONS`, `PLOZZ_EXTRA_GUIDE_LISTINGS`), as the app merges it: each row
         // still unmatched after the extra guide is listed, so a run is comparable row by row with one that had it.
@@ -418,7 +418,7 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         var report = [coverage.logLine]
         report.append("providerGaps\t\(coverage.providerGaps.count)\tmatcherMisses\t\(coverage.unmatched.count - coverage.providerGaps.count)")
         // The match pass alone, over the whole list and over the rows the lineup keeps: median of five.
-        func passMedian(_ channels: [LiveTVPrototypeChannel]) -> Int {
+        func passMedian(_ channels: [LiveTVChannel]) -> Int {
             var timings: [Double] = []
             for _ in 0..<5 {
                 let start = Date()

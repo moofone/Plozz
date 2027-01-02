@@ -1,7 +1,6 @@
 import Foundation
+import os
 
-/// Identifies the iptv-org station a Live TV row carries, from the bundled local snapshot.
-/// Ambiguous names and feeds deliberately produce no answer.
 public final class IPTVOrgStationDirectory: @unchecked Sendable {
     public struct GuideMapping: Sendable, Equatable {
         public let feed: String
@@ -25,20 +24,28 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         }
         struct Mapping: Decodable { let feed: String; let provider: String; let id: String }
     }
-    private let lock = NSLock()
-    private var loaded: [String: Station]?
-    private var namesByCountry: [String: Set<String>]?
-    private var stationsByFoldedID: [String: Station]?
-    private var stationsByCallSign: [String: [Station]]?
+    private struct CacheState: Sendable {
+        var loaded: [String: Station]?
+        var namesByCountry: [String: Set<String>]?
+        var stationsByFoldedID: [String: Station]?
+        var stationsByCallSign: [String: [Station]]?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: CacheState())
     private let supplied: [String: Station]?
     public static let shared = IPTVOrgStationDirectory()
 
+    public static func warmUp() {
+        DispatchQueue.global(qos: .utility).async {
+            let rows = shared.records()
+            _ = shared.nameIndex(in: rows)
+        }
+    }
+
     public init() { supplied = nil }
 
-    /// Internal fixture seam; production loads the immutable bundle resource lazily.
     init(stations: [Station]) { supplied = Dictionary(uniqueKeysWithValues: stations.map { ($0.id, $0) }) }
 
-    public func stationID(for channel: LiveTVPrototypeChannel) -> IPTVOrgStationID? {
+    public func stationID(for channel: LiveTVChannel) -> IPTVOrgStationID? {
         let rows = records()
         var classifier = LiveTVLineupClassifier()
         let country = LiveTVGuideStationIndex.country(of: channel, classifier: &classifier)
@@ -60,7 +67,6 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         let key = Self.stationKey(name)
         guard !key.isEmpty else { return nil }
         var candidates = nameIndex(in: rows)[country + "|" + key] ?? []
-        // Use the guide matcher's call-sign parser, retaining its subchannel and country safeguards.
         let facts = LiveTVGuideStationIndex.RowFacts(name: name, groups: channel.categories)
         let sign = facts.callSign?.full.uppercased()
         if let sign, key == sign {
@@ -75,10 +81,7 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         return IPTVOrgStationID(feed.map { "\(id)@\($0)" } ?? id)
     }
 
-    /// Share a logo only for recognised US imports with no domestic namesake. Never share schedules here.
-    public func logoStationID(for channel: LiveTVPrototypeChannel) -> IPTVOrgStationID? {
-        // The catalogue already stripped provider tags. Reject impossible name-only rows
-        // with a dictionary lookup before invoking the full parser on the scrolling path.
+    public func logoStationID(for channel: LiveTVChannel) -> IPTVOrgStationID? {
         if channel.guideID == nil, channel.guideName == nil, !channel.tags.isEmpty {
             let index = nameIndex(in: records())
             guard let key = LiveTVGuideStationIndex.key(of: channel.name),
@@ -114,61 +117,72 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
     }
 
     private func nameIndex(in rows: [String: Station]) -> [String: Set<String>] {
-        lock.lock(); defer { lock.unlock() }
-        if let namesByCountry { return namesByCountry }
-        var index: [String: Set<String>] = [:]
-        for station in rows.values {
-            for name in [station.name] + station.altNames {
-                let key = Self.stationKey(name)
-                if !key.isEmpty { index[station.country + "|" + key, default: []].insert(station.id) }
+        state.withLock { cache in
+            if let namesByCountry = cache.namesByCountry { return namesByCountry }
+            var index: [String: Set<String>] = [:]
+            for station in rows.values {
+                for name in [station.name] + station.altNames {
+                    let key = Self.stationKey(name)
+                    if !key.isEmpty { index[station.country + "|" + key, default: []].insert(station.id) }
+                }
             }
+            cache.namesByCountry = index
+            return index
         }
-        namesByCountry = index
-        return index
     }
 
     private func lookup(_ id: String, in rows: [String: Station]) -> Station? {
         if let exact = rows[id] { return exact }
-        lock.lock(); defer { lock.unlock() }
-        if stationsByFoldedID == nil {
-            stationsByFoldedID = Dictionary(rows.values.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        return state.withLock { cache in
+            if cache.stationsByFoldedID == nil {
+                cache.stationsByFoldedID = Dictionary(
+                    rows.values.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first }
+                )
+            }
+            return cache.stationsByFoldedID?[id.lowercased()]
         }
-        return stationsByFoldedID?[id.lowercased()]
     }
 
     private func callSignIndex(in rows: [String: Station]) -> [String: [Station]] {
-        lock.lock(); defer { lock.unlock() }
-        if let stationsByCallSign { return stationsByCallSign }
-        var index: [String: [Station]] = [:]
-        for station in rows.values {
-            for sign in station.callSigns { index[sign.uppercased(), default: []].append(station) }
-        }
-        stationsByCallSign = index
-        return index
-    }
-    private func records() -> [String: Station] {
-        lock.lock(); defer { lock.unlock() }
-        if let supplied { return supplied }
-        if let loaded { return loaded }
-        let decoded = DispatchQueue.global(qos: .utility).sync { () -> Snapshot? in
-            guard let url = Bundle.module.url(forResource: "iptv-org-stations", withExtension: "json"),
-                  let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(Snapshot.self, from: data)
-        }
-        guard let decoded else { loaded = [:]; return [:] }
-        loaded = Dictionary(uniqueKeysWithValues: decoded.stations.map { row in
-            var guides: [String: [GuideMapping]] = [:]
-            for map in row.guides {
-                guard let provider = LiveTVGuideProvider(rawValue: map.provider) else { continue }
-                guides[provider.rawValue, default: []].append(.init(feed: map.feed, provider: provider, guideID: map.id))
+        state.withLock { cache in
+            if let stationsByCallSign = cache.stationsByCallSign { return stationsByCallSign }
+            var index: [String: [Station]] = [:]
+            for station in rows.values {
+                for sign in station.callSigns { index[sign.uppercased(), default: []].append(station) }
             }
-            let stem = String(row.id.split(separator: ".", maxSplits: 1).first ?? "")
-            let parsedCallSign = LiveTVGuideStationIndex.callSign(ofStem: stem.lowercased())?.full.uppercased()
-            let callSigns = Array(Set(row.callSigns + (parsedCallSign.map { [$0] } ?? []))).sorted()
-            return (row.id, Station(id: row.id, country: row.country, name: row.name, altNames: row.altNames,
-                                    feeds: row.feeds, callSigns: callSigns, guides: guides))
-        })
-        return loaded!
+            cache.stationsByCallSign = index
+            return index
+        }
+    }
+
+    private func records() -> [String: Station] {
+        if let supplied { return supplied }
+        return state.withLock { cache in
+            if let loaded = cache.loaded { return loaded }
+            let decoded: Snapshot? = {
+                guard let url = Bundle.module.url(forResource: "iptv-org-stations", withExtension: "json"),
+                      let data = try? Data(contentsOf: url) else { return nil }
+                return try? JSONDecoder().decode(Snapshot.self, from: data)
+            }()
+            guard let decoded else {
+                cache.loaded = [:]
+                return [:]
+            }
+            let built = Dictionary(uniqueKeysWithValues: decoded.stations.map { row in
+                var guides: [String: [GuideMapping]] = [:]
+                for map in row.guides {
+                    guard let provider = LiveTVGuideProvider(rawValue: map.provider) else { continue }
+                    guides[provider.rawValue, default: []].append(.init(feed: map.feed, provider: provider, guideID: map.id))
+                }
+                let stem = String(row.id.split(separator: ".", maxSplits: 1).first ?? "")
+                let parsedCallSign = LiveTVGuideStationIndex.callSign(ofStem: stem.lowercased())?.full.uppercased()
+                let callSigns = Array(Set(row.callSigns + (parsedCallSign.map { [$0] } ?? []))).sorted()
+                return (row.id, Station(id: row.id, country: row.country, name: row.name, altNames: row.altNames,
+                                        feeds: row.feeds, callSigns: callSigns, guides: guides))
+            })
+            cache.loaded = built
+            return built
+        }
     }
 
     private static func normalizedCountry(_ value: String) -> String { value.uppercased() == "UK" ? "GB" : value.uppercased() }

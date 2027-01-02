@@ -10,9 +10,6 @@ protocol UIKitGuideRowCellDelegate: AnyObject {
     func rowCellDidScrollTimeline(_ cell: UIKitGuideRowCell, to offset: CGFloat, isUserDragging: Bool)
 }
 
-/// Pure UIKit EPG row cell shared across tvOS and iOS.
-/// Recycles its station button, timeline scroll view, and pooled programme tiles in place —
-/// zero `UIHostingController` creation, zero SwiftUI AttributeGraph teardown on scroll.
 @MainActor
 final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
     static let reuseIdentifier = "uikit-guide-row"
@@ -137,7 +134,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         self.actions = actions
         self.currentTimelineOffset = timelineOffset
 
-        // Fast path: only focus policy or touch selection changed on an already-configured row
         if sameRow,
            let previousSnapshot,
            previousMetrics == metrics,
@@ -178,7 +174,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
             return
         }
 
-        // Section header
         if snapshot.showsSectionHeader {
             sectionLabel.isHidden = false
             sectionLabel.configure(snapshot.section, environment: environment)
@@ -186,7 +181,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
             sectionLabel.isHidden = true
         }
 
-        // Station button
         stationButton.setBlockedByFutureScroll(!atLeadingEdge)
         stationButton.configure(
             snapshot: snapshot,
@@ -195,7 +189,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
             actions: actions
         )
 
-        // Timeline vs full-row gap
         if snapshot.programs.isEmpty {
             timelineMaskContainer.isHidden = true
             fullRowGapButton.isHidden = false
@@ -243,7 +236,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         layoutIfNeeded()
         let geometryChanged = previousMetrics != metrics || previousSnapshot?.span != snapshot.span
             || previousEnvironment?.isRTL != environment.isRTL
-        // Preserve focus-driven scrolling unless its coordinate system changed.
         if !sameRow || geometryChanged || !containsFocusedTimelineTile {
             syncTimelineOffset(timelineOffset, timelinePage: timelinePage, atLeadingEdge: atLeadingEdge)
         }
@@ -257,37 +249,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         #endif
     }
 
-    func updateFocusPolicyInPlace(_ policy: LiveTVGuideRowFocusPolicy, gatesFocus: Bool, returnTarget: LiveTVGuideFocusTarget?) {
-        guard let snapshot, let environment else { return }
-        let updated = UIKitGuideRowSnapshot(
-            rowID: snapshot.rowID,
-            channel: snapshot.channel,
-            section: snapshot.section,
-            showsSectionHeader: snapshot.showsSectionHeader,
-            programs: snapshot.programs,
-            favorite: snapshot.favorite,
-            playing: snapshot.playing,
-            gapState: snapshot.gapState,
-            selectionAction: snapshot.selectionAction,
-            selectionMarked: snapshot.selectionMarked,
-            canHide: snapshot.canHide,
-            canOfferReplay: snapshot.canOfferReplay,
-            gatesFocus: gatesFocus,
-            returnTarget: returnTarget,
-            focusPolicy: policy,
-            selectedTarget: snapshot.selectedTarget,
-            start: snapshot.start,
-            span: snapshot.span,
-            now: snapshot.now
-        )
-        self.snapshot = updated
-        stationButton.updateFocusGate(snapshot: updated, environment: environment)
-        fullRowGapButton.updateFocusGate(snapshot: updated, environment: environment)
-        for tile in tilesBySlotID.values {
-            tile.updateFocusGate(snapshot: updated, environment: environment)
-        }
-    }
-
     func updateTouchSelectionInPlace(_ selectedTarget: LiveTVGuideFocusTarget?) {
         #if os(iOS)
         fullRowGapButton.updateTouchSelection(selectedTarget == fullRowGapButton.target)
@@ -297,8 +258,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         #endif
     }
 
-    /// Expands/updates the mounted slot window on the actively scrolling row without
-    /// modifying `timelineScrollView.contentOffset` (preserving in-flight focus/momentum scroll).
     func updateTimelineWindow(timelinePage: Int, atLeadingEdge: Bool) {
         guard let snapshot, !snapshot.programs.isEmpty, let metrics, let environment, let actions else { return }
         stationButton.setBlockedByFutureScroll(!atLeadingEdge)
@@ -315,7 +274,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         layoutTimelineTiles()
     }
 
-    /// Synchronizes horizontal offset directly in UIKit when another row or the controller scrolls.
     func syncTimelineOffset(_ offset: CGFloat, timelinePage: Int, atLeadingEdge: Bool) {
         currentTimelineOffset = offset
         guard let snapshot, let metrics, let environment else { return }
@@ -350,7 +308,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         updateHorizontalFade(offset: offset, metrics: metrics, span: snapshot.span, isRTL: environment.isRTL)
     }
 
-    /// Resolves the UIKit control matching a requested focus target on tvOS.
     func focusView(for target: LiveTVGuideFocusTarget) -> UIView? {
         if stationButton.target == target {
             return stationButton
@@ -367,7 +324,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
     }
 
     #if os(tvOS)
-    /// True when `tile` represents a programme/slot strictly after the current-time slot.
     func isFutureTile(_ tile: UIKitGuideTileButton) -> Bool {
         guard tile !== fullRowGapButton, let snapshot else { return false }
         guard let slotID = tilesBySlotID.first(where: { $0.value === tile })?.key,
@@ -408,17 +364,12 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         }
     }
 
-    /// True when `tile` itself is strictly wider than `timelineScrollView`'s viewport
-    /// so its adjacent slot in `delta` direction can lie beyond tvOS's focus search reach.
     func isAdjacentSlotBeyondViewport(from tile: UIKitGuideTileButton, delta: Int) -> Bool {
         guard let metrics, tile !== fullRowGapButton else { return false }
         guard adjacentSlot(from: tile, delta: delta) != nil else { return false }
         return tile.bounds.width > metrics.timelineWidth
     }
 
-    /// Fallback: steps one slot earlier (`delta == -1`) or later (`delta == +1`) from `currentTile`,
-    /// mounting and revealing the target tile if UIKit's geometric search would otherwise
-    /// skip slots or escape to the station column / sidebar.
     func stepTimelineTile(from currentTile: UIKitGuideTileButton, delta: Int) -> UIKitGuideTileButton? {
         guard let nextSlot = adjacentSlot(from: currentTile, delta: delta),
               let snapshot, let metrics, let environment, let actions else { return nil }
@@ -433,14 +384,13 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         )
         layoutTile(nextTile, slot: nextSlot, snapshot: snapshot, metrics: metrics, isRTL: environment.isRTL)
 
-        // Ensure the newly stepped tile (and its next neighbor) are comfortably inside the viewport.
         let startSeconds = nextSlot.start.timeIntervalSince(snapshot.start)
         let slotLeading = metrics.timelineX(for: startSeconds)
         let slotWidth = metrics.cellWidth(nextSlot)
         let slotTrailing = slotLeading + slotWidth
         let viewportW = metrics.timelineWidth
         let maxOffset = metrics.maximumTimelineOffset(span: snapshot.span)
-        let margin = min(PrototypeLayout.horizontalFade * 2, viewportW * 0.15)
+        let margin = min(LiveTVLayout.horizontalFade * 2, viewportW * 0.15)
 
         var desiredOffset = currentTimelineOffset
         if delta < 0 {
@@ -540,7 +490,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         var windowEnd = snapshot.start.addingTimeInterval(Double(timelinePage + 4) * metrics.viewportSeconds)
         #if os(tvOS)
         if atLeadingEdge, !snapshot.gatesFocus, !snapshot.focusPolicy.usesNativeNavigation {
-            // Vertical browsing stays at Now: keep visible slots + one offscreen candidate for the first Right move.
             let visibleEnd = snapshot.start.addingTimeInterval(metrics.viewportSeconds)
             windowEnd = allSlots.first(where: { $0.start >= visibleEnd })?.end ?? visibleEnd
         }
@@ -550,9 +499,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         var neededIDs = Set<String>()
         for slot in allSlots {
             let nearby = slot.end > windowStart && slot.start < windowEnd
-            // Only force-mount the current-time slot when browsing near page 0; mounting a
-            // distant slot[0] while scrolled deep into the future creates a focusable island
-            // across unmounted slots.
             let current = timelinePage == 0 && slot.start <= snapshot.now && snapshot.now < slot.end
             if nearby || current {
                 neededSlots.append(slot)
@@ -564,7 +510,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
         builtAtLeadingEdge = atLeadingEdge
         builtUsesNativeNavigation = snapshot.focusPolicy.usesNativeNavigation
 
-        // Preserve identity for overlapping slots and never recycle a currently focused tile.
         var removedIDs: [String] = []
         for (slotID, tile) in tilesBySlotID where !neededIDs.contains(slotID) {
             #if os(tvOS)
@@ -614,7 +559,7 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
 
         let rowH = metrics.rowContentHeight
         let stationW = metrics.stationWidth
-        let gap = PrototypeLayout.columnGap
+        let gap = LiveTVLayout.columnGap
         let timelineW = max(1, b.width - stationW - gap)
 
         let stationX = isRTL ? b.width - stationW : 0
@@ -629,8 +574,6 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
             let contentW = max(timelineW, metrics.timelineContentWidth(span: snapshot.span))
             let contentSize = CGSize(width: contentW, height: rowH)
             if timelineScrollView.frame != timelineMaskContainer.bounds || timelineScrollView.contentSize != contentSize {
-                // RTL measures Now from the far end. Resizing either dimension changes
-                // its physical offset even when the logical programme time is unchanged.
                 isSyncingTimeline = true
                 timelineScrollView.frame = timelineMaskContainer.bounds
                 timelineScrollView.contentSize = contentSize
@@ -653,7 +596,7 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
     ) {
         let rowH = metrics.rowContentHeight
         let programH = metrics.programHeight
-        let programY = PrototypeLayout.programInset
+        let programY = LiveTVLayout.programInset
         let contentW = max(metrics.timelineWidth, metrics.timelineContentWidth(span: snapshot.span))
         let startSeconds = slot.start.timeIntervalSince(snapshot.start)
         let rawX = metrics.timelineX(for: startSeconds)
@@ -701,14 +644,14 @@ final class UIKitGuideRowCell: UICollectionViewCell, UIScrollViewDelegate {
             tile.updateTitleViewport(viewport)
         }
         let maxOffset = metrics.maximumTimelineOffset(span: span)
-        let fade = PrototypeScrollFade(
+        let fade = LiveTVScrollFade(
             before: offset,
             after: maxOffset - offset,
-            distance: PrototypeLayout.horizontalFade
+            distance: LiveTVLayout.horizontalFade
         )
         horizontalFade.update(
             bounds: timelineMaskContainer.bounds,
-            fadeSize: PrototypeLayout.horizontalFade,
+            fadeSize: LiveTVLayout.horizontalFade,
             leadingStrength: leadingContinuation != nil && leadingContinuation?.isFocused != true
                 && environment?.contrast != .increased && environment?.reduceTransparency == false
                 ? max(0.82, fade.leading) : fade.leading,

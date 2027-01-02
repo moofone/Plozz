@@ -253,4 +253,58 @@ final class LiveTVChannelLogoSyncTests: XCTestCase {
         XCTAssertTrue(second.deletes.isEmpty, "no published record is pushed out")
         XCTAssertTrue(second.uploads.isEmpty, "channels that did not fit stay out")
     }
+
+    func testApplySyncedIncrementsChoicesRevisionAndPostsOnMainThread() throws {
+        let clock = Clock(1_000)
+        let first = makeStore("sync-a", clock: clock)
+        let second = makeStore("sync-b", clock: clock)
+        first.setOverride(.url(mine), for: key)
+        let before = second.artworkChoicesRevision
+
+        let appliedExpectation = expectation(description: "didApplyRemoteChanges on main thread")
+        let resolvedExpectation = expectation(description: "didResolveArtworkChoices on main thread")
+        let appliedToken = NotificationCenter.default.addObserver(
+            forName: LiveTVChannelLogoStore.didApplyRemoteChangesNotification, object: second, queue: nil
+        ) { _ in
+            XCTAssertTrue(Thread.isMainThread)
+            appliedExpectation.fulfill()
+        }
+        let resolvedToken = NotificationCenter.default.addObserver(
+            forName: LiveTVChannelLogoStore.didResolveArtworkChoices, object: second, queue: nil
+        ) { _ in
+            XCTAssertTrue(Thread.isMainThread)
+            resolvedExpectation.fulfill()
+        }
+        defer {
+            NotificationCenter.default.removeObserver(appliedToken)
+            NotificationCenter.default.removeObserver(resolvedToken)
+        }
+
+        let records = first.syncSnapshot()
+        XCTAssertEqual(records.count, 1)
+        let payload = try XCTUnwrap(LiveTVChannelLogoSync.capture(first))
+        let changed = DispatchQueue.global(qos: .utility).sync {
+            LiveTVChannelLogoSync.apply(payload.mapValues { Optional($0) }, to: second)
+        }
+        XCTAssertTrue(changed)
+        XCTAssertGreaterThan(second.artworkChoicesRevision, before)
+        wait(for: [appliedExpectation, resolvedExpectation], timeout: 5)
+    }
+
+    func testPublishRankRanksShowMatchesWithNetworkMatches() {
+        let clock = Clock(1_000)
+        let store = makeStore("show-rank", clock: clock)
+        let showKey = LiveTVChannelLogoKey(sourceID: "s", channelID: "show-1")
+        let noneKey = LiveTVChannelLogoKey(sourceID: "s", channelID: "none-1")
+        let netKey = LiveTVChannelLogoKey(sourceID: "s", channelID: "net-1")
+        store.recordMatches([
+            .init(key: showKey, nameKey: "show"): .show(id: 42, filePath: "/show.png"),
+            .init(key: noneKey, nameKey: "none"): .none(directoryDate: clock.date),
+            .init(key: netKey, nameKey: "net"): .network(id: 7, filePath: "/net.png")
+        ])
+        let items = Dictionary(uniqueKeysWithValues: store.syncSnapshot().map { ($0.key, $0) })
+        XCTAssertEqual(LiveTVChannelLogoSync.publishRank(of: items[showKey]!), 1)
+        XCTAssertEqual(LiveTVChannelLogoSync.publishRank(of: items[netKey]!), 1)
+        XCTAssertEqual(LiveTVChannelLogoSync.publishRank(of: items[noneKey]!), 2)
+    }
 }

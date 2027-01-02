@@ -1,8 +1,10 @@
 #if DEBUG && canImport(SwiftUI) && canImport(UIKit)
 import CoreGraphics
+import CoreModels
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
+import UIKit
 import XCTest
 @testable import FeatureLiveTV
 
@@ -22,17 +24,17 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(M.titleLead(offset: .nan, cellX: 0, cellWidth: 1_200), 0)
     }
 
-    /// Mockup `appleHero`: one meta line (no time while on now; labels inline, category first, no country) and the
+    /// Mockup hero: one meta line (no time while on now; labels inline, category first, no country) and the
     /// synopsis alone, so the description keeps its two lines in the fixed-height hero.
     func testHeroMetaLineAndDescriptionFollowTheMockup() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let locale = Locale(identifier: "en_US")
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "c", number: 1, name: "CA EN: CITYTV TORONTO HD", category: "News", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", tags: [.country("CA"), .language("EN"), .hd])
         let details = LiveTVProgramDetails(description: "  Debra gets her sanctuary.\n", categories: [" ", "Reality"])
-        func program(from: TimeInterval, to: TimeInterval, subtitle: String = "") -> LiveTVPrototypeProgram {
-            LiveTVPrototypeProgram(
+        func program(from: TimeInterval, to: TimeInterval, subtitle: String = "") -> LiveTVProgram {
+            LiveTVProgram(
                 id: "p", channelID: "c", title: "Home Town Takeover", subtitle: subtitle,
                 start: now.addingTimeInterval(from), end: now.addingTimeInterval(to), details: details)
         }
@@ -51,14 +53,14 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(labels.languages, ["EN"], "a language is drawn as the detail pages' audio badge")
         XCTAssertEqual(PrototypeGlassHero.description(of: program(from: -600, to: 600, subtitle: "Bandshell")),
                        "Debra gets her sanctuary.", "the episode is on the meta line, not repeated in the synopsis")
-        XCTAssertNil(PrototypeGlassHero.description(of: LiveTVPrototypeProgram(
+        XCTAssertNil(PrototypeGlassHero.description(of: LiveTVProgram(
             id: "q", channelID: "c", title: "Bare", subtitle: "", start: now, end: now.addingTimeInterval(60))))
     }
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func program(from: TimeInterval, to: TimeInterval) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    private func program(from: TimeInterval, to: TimeInterval) -> LiveTVProgram {
+        LiveTVProgram(
             id: "p", channelID: "c", title: "Show", subtitle: "",
             start: now.addingTimeInterval(from), end: now.addingTimeInterval(to))
     }
@@ -218,7 +220,7 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(PrototypeGuidePlateContent.logoCellHeight(rowHeight: 82), 82 * k, accuracy: 0.001)
         // A zone wider than the scaled box keeps all of it.
         XCTAssertEqual(PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: 400, scale: 1), 252 * k, accuracy: 0.001)
-        let fullZone = PrototypeLayout.stationColumnWidth - PrototypeLayout.plateLeadingInset - PrototypeLayout.plateLogoTrailingInset
+        let fullZone = LiveTVLayout.stationColumnWidth - LiveTVLayout.plateLeadingInset - LiveTVLayout.plateLogoTrailingInset
         XCTAssertGreaterThanOrEqual(fullZone, 164)
         for zone in [fullZone, 120] {
             let reference = PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zone, scale: 1)
@@ -228,18 +230,138 @@ final class PrototypeGuideGlassTests: XCTestCase {
     }
 
     func testLiquidGlassGuideMetrics() {
-        XCTAssertEqual(PrototypeLayout.rowHeight, 82)
-        XCTAssertEqual(PrototypeLayout.rowGap, 10)
-        XCTAssertEqual(PrototypeLayout.stationColumnWidth, 204)
-        XCTAssertEqual(PrototypeLayout.columnGap, 12)
-        XCTAssertEqual(PrototypeLayout.cellGap, 12)
-        XCTAssertEqual(PrototypeLayout.rowRadius, 24)
-        XCTAssertEqual(PrototypeLayout.rulerHeight, 52)
+        XCTAssertEqual(LiveTVLayout.rowHeight, 82)
+        XCTAssertEqual(LiveTVLayout.rowGap, 10)
+        XCTAssertEqual(LiveTVLayout.stationColumnWidth, 204)
+        XCTAssertEqual(LiveTVLayout.columnGap, 12)
+        XCTAssertEqual(LiveTVLayout.cellGap, 12)
+        XCTAssertEqual(LiveTVLayout.rowRadius, 24)
+        XCTAssertEqual(LiveTVLayout.rulerHeight, 52)
         // First cell starts 216 pt right of the plate's leading edge.
-        XCTAssertEqual(PrototypeLayout.stationColumnWidth + PrototypeLayout.columnGap, 216)
+        XCTAssertEqual(LiveTVLayout.stationColumnWidth + LiveTVLayout.columnGap, 216)
         // 1696 pt guide: the ruler spans 2 h across the timeline width.
-        XCTAssertEqual(PrototypeLayout.timelineWidth(for: 1_696), 1_480)
+        XCTAssertEqual(LiveTVLayout.timelineWidth(for: 1_696), 1_480)
+    }
+
+    @MainActor
+    func testGapCellNeverRendersBlankTextWhileAwaitingListings() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let channel = LiveTVChannel(
+            id: "ch-1", number: 1, name: "CTV News", category: "Canada",
+            symbol: "tv", accent: 0, source: .iptv, tagline: ""
+        )
+        let rowID = LiveTVGuideRowID(channelID: channel.id, section: .channels)
+        let states: [LiveTVGuideGapState?] = [.unrequested, .loading, .noListings, .failed, .unmatched, .disabled, nil]
+        for gapState in states {
+            let cell = PrototypeGuideGlassCell(frame: CGRect(x: 0, y: 0, width: 1_200, height: 82))
+            let rowModel = PrototypeGuideGlassRowModel(
+                row: rowID, channel: channel, programs: [], slots: [],
+                start: now, span: 7_200, now: now, width: 1_696, rowHeight: 82, fontSize: 28,
+                favorite: false, playing: false, gapState: gapState, selectionAction: nil,
+                selectionMarked: false, offersReminders: false, reminders: [], gatesFocus: false,
+                returnTarget: nil,
+                plate: PrototypeGuideGlassPlateModel(mark: .name, qualityBadge: nil, isLightTheme: false),
+                animatesBars: false, isRightToLeft: false, isEnabled: true,
+                locale: Locale(identifier: "en_US"), timeZone: .gmt, calendar: Calendar(identifier: .gregorian)
+            )
+            cell.apply(.gap(slotID: nil, cellWidth: 1_200), model: rowModel)
+            cell.layoutIfNeeded()
+            let labels = cell.subviews.compactMap { $0 as? UILabel }
+            XCTAssertEqual(
+                labels.first?.text, "No guide information",
+                "Gap cell must never render empty text for gapState=\(String(describing: gapState))"
+            )
+            XCTAssertEqual(labels.first?.isHidden, false)
+        }
+    }
+
+    @MainActor
+    func testSmartGuideStartupPreloadPopulatesActiveAndSavedSmartGuidesFromCache() async throws {
+        let now = LiveTVImportModel.guideStart(at: Date(timeIntervalSince1970: 1_800_000_000))
+        let channels: [ServerLiveTVChannel] = (0..<30).map { index in
+            let isNorthAmerica = index >= 20
+            return ServerLiveTVChannel(
+                id: "ch-\(index)",
+                name: isNorthAmerica ? "US | Channel \(index)" : "FR | Channel \(index)",
+                number: String(index + 1),
+                groups: [isNorthAmerica ? "USA" : "France"],
+                guideCountry: isNorthAmerica ? "US" : "FR"
+            )
+        }
+        let cachedPrograms = (20..<30).map { index in
+            ServerLiveTVProgramme(
+                id: "prog-\(index)", channelID: "ch-\(index)", title: "Show \(index)",
+                startDate: now, endDate: now.addingTimeInterval(3_600)
+            )
+        }
+        let provider = SmartGuideStartupCachedProvider(channels: channels, cachedPrograms: cachedPrograms)
+        let source = LiveTVServerSource(id: "iptv-1", name: "IPTV", accountID: "acct-1", isEnabled: true)
+        let model = LiveTVModel(now: now)
+        let usTag = try XCTUnwrap(
+            LiveTVFilterTagCatalog.all.first { $0.section == .countryRegion && ($0.title == "US" || $0.title == "United States") }
+        )
+        let usFilter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: [usTag.id], name: "US"))
+        let imports = LiveTVImportModel(
+            configuration: LiveTVSourcesConfiguration(playlists: [], servers: [source]),
+            serverProviderResolver: { accountID in
+                guard accountID == "acct-1" else { return nil }
+                return LiveTVAuthorizedServerProvider(
+                    accountID: accountID, authorizationID: "auth-1", kind: .iptv, provider: provider
+                )
+            }
+        )
+        let result = await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: true)
+        XCTAssertEqual(result, LiveTVImportModel.ReloadResult.completed)
+
+        // Wait briefly for the background Smart Guide cached preload to populate saved Smart Guides.
+        let usChannelID = try XCTUnwrap(model.channels.first { $0.name.contains("Channel 25") }?.id)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.programs(for: usChannelID, from: now, hours: 6).isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(
+            model.programs(for: usChannelID, from: now, hours: 6).map(\.title),
+            ["Show 25"],
+            "Saved Smart Guide channels must be preloaded from cached SQLite listings at startup"
+        )
+        // Selecting the saved Smart Guide immediately has its cached listings available.
+        XCTAssertTrue(model.selectFavoriteFilter(usFilter.id))
+        XCTAssertEqual(model.programs(for: usChannelID, from: now, hours: 6).map(\.title), ["Show 25"])
     }
     #endif
 }
+
+#if os(tvOS)
+private actor SmartGuideStartupCachedProvider: ServerLiveTVProviding {
+    private let channels: [ServerLiveTVChannel]
+    private let cachedPrograms: [ServerLiveTVProgramme]
+
+    init(channels: [ServerLiveTVChannel], cachedPrograms: [ServerLiveTVProgramme]) {
+        self.channels = channels
+        self.cachedPrograms = cachedPrograms
+    }
+
+    nonisolated var usesPerChannelLiveTVGuide: Bool { true }
+
+    func liveTVAvailability() async throws -> ServerLiveTVAvailability {
+        ServerLiveTVAvailability(status: .available, channelCount: channels.count, supportsGuide: true)
+    }
+
+    func liveTVChannels() async throws -> [ServerLiveTVChannel] { channels }
+
+    func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
+        let requested = Set(channelIDs)
+        return cachedPrograms.filter { requested.contains($0.channelID) && $0.endDate > from && $0.startDate < to }
+    }
+
+    func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? {
+        let requested = Set(channelIDs)
+        return cachedPrograms.filter { requested.contains($0.channelID) && $0.endDate > from && $0.startDate < to }
+    }
+
+    func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease {
+        throw AppError.notFound
+    }
+}
+#endif
 #endif

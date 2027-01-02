@@ -61,14 +61,14 @@ final class ChannelLogoExtractionTests: XCTestCase {
         }
         XCTAssertEqual(try treatment(0, 0, 0), .whole, "black")
         XCTAssertEqual(try treatment(40, 42, 44), .whole, "dark grey")
-        XCTAssertEqual(try treatment(10, 20, 80), .whole, "navy (CTV News Channel)")
+        XCTAssertEqual(try treatment(10, 20, 80), .whole, "navy")
         XCTAssertEqual(try treatment(110, 20, 30), .unchanged, "maroon is a colour")
         XCTAssertEqual(try treatment(240, 70, 60), .unchanged, "red")
         XCTAssertEqual(try treatment(255, 255, 255), .unchanged, "white is already light")
         XCTAssertTrue(ChannelLogoExtraction.isDark(try solid(10, 20, 80), providerRequestsDarkBackground: false))
     }
 
-    /// CBC and Global: a black wordmark beside a red mark. The wordmark turns white, the red stays exactly as it was.
+    /// A black wordmark beside a red mark. The wordmark turns white, the red stays exactly as it was.
     func testDarkWordmarkBesideAColourMarkIsWhitenedAndTheMarkKept() throws {
         let pixels = try buffer(width: 20, height: 10) { x, _ in
             x < 6 ? (230, 30, 40, 255) : x < 18 ? (12, 12, 14, 255) : (0, 0, 0, 0)
@@ -156,7 +156,7 @@ final class ChannelLogoExtractionTests: XCTestCase {
         XCTAssertLessThanOrEqual(column.height, box.height + 0.001)
     }
 
-    /// E! trims to a 0.31 aspect: a tall mark is fitted by height to the whole logo box, scaled uniformly.
+    /// A tall mark (0.31 aspect) is fitted by height to the whole logo box, scaled uniformly.
     func testATallNarrowMarkUsesTheFullBoxHeight() {
         let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
         for aspect in [0.31, 0.2, 0.5] {
@@ -233,73 +233,53 @@ final class ChannelLogoExtractionTests: XCTestCase {
         XCTAssertNil(ChannelLogoExtraction.prepare(data: Data([1, 2, 3]), providerRequestsDarkBackground: false))
     }
 
-    // MARK: Fixtures from the reference design
+    // MARK: Drawn logos against the design's sizes
 
-    private struct Expected: Decodable {
-        struct Trim: Decodable { let x: Int; let y: Int; let w: Int; let h: Int }
-        struct Size: Decodable { let w: Double; let h: Double }
-        let naturalW: Int
-        let naturalH: Int
-        let trim: Trim
-        let dark: Bool
-        let guideSize: Size
-        let guideSizeWithBadge: Size
-    }
+    /// The size the design draws a logo at in the 252 x 82 guide row, by the size of its trimmed ink in pixels: equal area (42% of the
+    /// 164 x 52 box), clamped to the box. Worked out from the mockup, not from the code under test.
+    private static let designSizes: [(inkWidth: Int, inkHeight: Int, guideWidth: Double, guideHeight: Double)] = [
+        (320, 32, 164, 16.4), (320, 55, 144.358, 24.812), (320, 57, 141.803, 25.259), (320, 66, 131.781, 27.18),
+        (320, 70, 127.96, 27.991), (320, 77, 122.005, 29.357), (320, 83, 117.513, 30.48), (320, 87, 114.779, 31.206),
+        (320, 90, 112.85, 31.739), (320, 92, 111.617, 32.09), (320, 102, 106.004, 33.789), (320, 105, 104.479, 34.282),
+        (320, 110, 102.077, 35.089), (320, 117, 98.976, 36.188), (320, 118, 98.556, 36.342), (320, 124, 96.142, 37.255),
+        (320, 150, 87.413, 40.975), (320, 185, 78.711, 45.505), (320, 199, 75.892, 47.195), (320, 205, 74.773, 47.902),
+        (320, 208, 74.232, 48.251), (320, 263, 63.27, 52), (236, 320, 38.35, 52)
+    ]
 
-    private struct Reference: Decodable {
-        let logos: [String: Expected]
-    }
-
-    private var fixtureDirectory: URL {
-        get throws {
-            try XCTUnwrap(Bundle.module.url(forResource: "ChannelLogos", withExtension: nil, subdirectory: "Fixtures"))
-        }
-    }
-
-    /// Unmanaged RGBA, straight alpha, straight from the PNG.
-    private func fixturePixels(_ url: URL) throws -> ChannelLogoPixels {
-        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
-        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        return try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(image))
-    }
-
-    func testEveryReferenceLogoMatchesTheDesignOracle() throws {
-        let directory = try fixtureDirectory
-        let reference = try JSONDecoder().decode(
-            Reference.self, from: Data(contentsOf: directory.appendingPathComponent("expected.json"))
-        )
-        XCTAssertEqual(reference.logos.count, 25)
+    /// Each ink size is drawn flush with the image and inside uneven transparent margins, in every ink the dark test tells apart.
+    func testDrawnLogosMatchTheDesignOracle() throws {
+        typealias Colour = SyntheticLogo.Colour
+        let inks: [(first: Colour, second: Colour, dark: Bool)] = [
+            (.red, .black, false), (.white, .white, false), (.black, .navy, true), (.blue, .orange, false)]
+        let margins: [(left: Int, top: Int, right: Int, bottom: Int)] = [(0, 0, 0, 0), (17, 9, 40, 23)]
         let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
-        for (key, expected) in reference.logos.sorted(by: { $0.key < $1.key }) {
-            let pixels = try fixturePixels(directory.appendingPathComponent("\(key).png"))
-            XCTAssertEqual(pixels.width, expected.naturalW, key)
-            XCTAssertEqual(pixels.height, expected.naturalH, key)
-            let trim = try XCTUnwrap(ChannelLogoExtraction.trimRect(pixels), key)
-            XCTAssertEqual(
-                trim,
-                ChannelLogoPixelRect(x: expected.trim.x, y: expected.trim.y, width: expected.trim.w, height: expected.trim.h),
-                key
-            )
-            // The design's LIGHTEN set maps to the provider's dark-background flag.
-            let providerFlag = key == "paramount-plus-us"
-            XCTAssertEqual(
-                ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: providerFlag),
-                expected.dark, key
-            )
-            let aspect = Double(trim.width) / Double(trim.height)
-            let plain = geometry.logoSize(aspect: aspect, hasBadge: false)
-            XCTAssertEqual(plain.width, expected.guideSize.w, accuracy: 0.01, key)
-            XCTAssertEqual(plain.height, expected.guideSize.h, accuracy: 0.01, key)
-            // The oracle's badged sizes reserve the mockup's 46 pt for an 18.5 pt badge word (its `room`: 118). The badge is now the
-            // 15 pt resolution chip, so a badged logo is the oracle's plain size scaled uniformly into the 126 pt that remain.
-            let mockupRoom: CGFloat = 118
-            let mockupScale = min(1, mockupRoom / expected.guideSize.w)
-            XCTAssertEqual(expected.guideSizeWithBadge.w, expected.guideSize.w * mockupScale, accuracy: 0.01, "\(key): oracle rule")
-            XCTAssertEqual(expected.guideSizeWithBadge.h, expected.guideSize.h * mockupScale, accuracy: 0.01, "\(key): oracle rule")
-            let badgeScale = min(1, Self.referenceBadgedLogoRoom / expected.guideSize.w)
-            let badged = geometry.logoSize(aspect: aspect, hasBadge: true)
-            XCTAssertEqual(badged.width, expected.guideSize.w * badgeScale, accuracy: 0.01, key)
-            XCTAssertEqual(badged.height, expected.guideSize.h * badgeScale, accuracy: 0.01, key)
+        for size in Self.designSizes {
+            for (index, ink) in inks.enumerated() {
+                let margin = margins[index % 2], key = "\(size.inkWidth) x \(size.inkHeight), ink \(index)"
+                // Two halves side by side: a block, and a word that reaches the right, top and bottom edges.
+                let half = size.inkWidth / 2
+                let logo = SyntheticLogo(
+                    name: key, width: margin.left + size.inkWidth + margin.right, height: margin.top + size.inkHeight + margin.bottom,
+                    marks: [
+                        .init(.box, ink.first, x: margin.left, y: margin.top, width: half - 8, height: size.inkHeight),
+                        .init(.word("ZEN"), ink.second, x: margin.left + half, y: margin.top, width: size.inkWidth - half, height: size.inkHeight)
+                    ])
+                let pixels = try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(try XCTUnwrap(ChannelLogoExtraction.decode(logo.png))), key)
+                XCTAssertEqual([pixels.width, pixels.height], [logo.width, logo.height], key)
+                let trim = try XCTUnwrap(ChannelLogoExtraction.trimRect(pixels), key)
+                XCTAssertEqual(trim, ChannelLogoPixelRect(x: margin.left, y: margin.top, width: size.inkWidth, height: size.inkHeight), key)
+                XCTAssertEqual(ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: false), ink.dark, key)
+                XCTAssertTrue(ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: true), "\(key): the provider's flag wins")
+                let aspect = Double(trim.width) / Double(trim.height)
+                let plain = geometry.logoSize(aspect: aspect, hasBadge: false)
+                XCTAssertEqual(plain.width, size.guideWidth, accuracy: 0.01, key)
+                XCTAssertEqual(plain.height, size.guideHeight, accuracy: 0.01, key)
+                // Beside a badge the logo is scaled uniformly into the 126 pt that remain.
+                let badgeScale = min(1, Self.referenceBadgedLogoRoom / size.guideWidth)
+                let badged = geometry.logoSize(aspect: aspect, hasBadge: true)
+                XCTAssertEqual(badged.width, size.guideWidth * badgeScale, accuracy: 0.01, key)
+                XCTAssertEqual(badged.height, size.guideHeight * badgeScale, accuracy: 0.01, key)
+            }
         }
     }
 

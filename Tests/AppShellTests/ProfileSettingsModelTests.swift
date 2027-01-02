@@ -1,15 +1,34 @@
 import Foundation
 import XCTest
 import CoreModels
+import FeatureAuth
 @testable import AppShell
 
-/// Unit tests for ``ProfileSettingsModel`` — the per-profile settings facet split
-/// out of ``AppState``. Verifies the two behaviours that used to live in
-/// `AppState.rebuildSettingsModels()`: namespace-scoped (re)builds swap the
-/// sub-models on profile switch, and injected models (the test path) are treated
-/// as immutable and never rebuilt.
 @MainActor
 final class ProfileSettingsModelTests: XCTestCase {
+    func testCloudChangesForAnotherViewerPreserveHomeButActiveSettingsStillRefresh() throws {
+        let suite = "ProfileSettingsSync.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profiles = ProfilesModel(store: ProfileStore(defaults: defaults))
+        let viewer = profiles.add(name: "Viewer")
+        let other = profiles.add(name: "Other")
+        profiles.select(viewer.id)
+        let app = AppState(accountStore: AccountStore(secureStore: InMemorySecureStore()), profilesModel: profiles)
+        let home = app.profileSettings.heroSettingsModel
+        let key = ContentRatingSettingsStore.storageKey
+        let scoped = SettingsKey.scoped(key, namespace: viewer.id)
+        defer { UserDefaults.standard.removeObject(forKey: scoped) }
+        app.profileSettings.contentRatingModel.showsRatings = false
+
+        app.applySyncRecords([SyncRecordKey(kind: .setting, id: other.id, subkey: key).recordName: nil])
+        XCTAssertTrue(app.profileSettings.heroSettingsModel === home)
+        XCTAssertFalse(app.profileSettings.contentRatingModel.showsRatings)
+
+        app.applySyncRecords([SyncRecordKey(kind: .setting, id: viewer.id, subkey: key).recordName: nil])
+        XCTAssertTrue(app.profileSettings.contentRatingModel.showsRatings)
+    }
+
     func testPlayerCircadianModelSurvivesOnlySameProfileRefresh() {
         let model = ProfileSettingsModel(namespace: nil)
         let player = model.nightShiftModel
@@ -109,7 +128,6 @@ final class ProfileSettingsModelTests: XCTestCase {
         let model = ProfileSettingsModel(namespace: "ns-a")
         let themeBefore = ObjectIdentifier(model.themeModel)
         let subtitleBefore = ObjectIdentifier(model.subtitleBehaviorModel)
-        // A non-injectable model (always built) must also swap.
         let heroBefore = ObjectIdentifier(model.heroSettingsModel)
         let detailBefore = ObjectIdentifier(model.detailPageModel)
 
@@ -121,11 +139,6 @@ final class ProfileSettingsModelTests: XCTestCase {
         XCTAssertNotEqual(detailBefore, ObjectIdentifier(model.detailPageModel))
     }
 
-    /// `rebuild(namespace:)` must swap *every* sub-model, not just a
-    /// representative few — a missed model would silently freeze to the old profile.
-    /// The language model is here because it WAS missed: it existed and supported
-    /// namespacing, but nothing rebuilt it, so "per-profile language" was in truth
-    /// device-wide.
     func testRebuildSwapsAllSubModelInstances() {
         let model = ProfileSettingsModel(namespace: "ns-a")
 
@@ -183,21 +196,14 @@ final class ProfileSettingsModelTests: XCTestCase {
         }
     }
 
-    /// A namespace round-trip: rebuilding to a new namespace and back builds fresh
-    /// instances each time (state is scoped to the namespace, never reused), and a
-    /// same-namespace round-trip still swaps because rebuild always constructs anew.
     func testRebuildRoundTripScopesToNamespace() {
         let model = ProfileSettingsModel(namespace: "ns-a")
-        // Retain the instances: a released object's address can be reused by a
-        // later allocation and is not evidence that the model was reused.
         let themeA = model.themeModel
 
         model.rebuild(namespace: "ns-b")
         let themeB = model.themeModel
         XCTAssertFalse(themeA === themeB)
 
-        // Returning to the original namespace rebuilds fresh state scoped to it
-        // rather than restoring the prior instance.
         model.rebuild(namespace: "ns-a")
         let themeABack = model.themeModel
         XCTAssertFalse(themeB === themeABack)
@@ -266,9 +272,6 @@ final class ProfileSettingsModelTests: XCTestCase {
         XCTAssertEqual(model.navigationStyleModel.style, navigation)
     }
 
-    /// The three models that previously had no injection parameter
-    /// (`subtitlePolicyModel`, `audioPolicyModel`, `heroSettingsModel`) are now
-    /// injectable and preserved as-is, mirroring the other injected models.
     func testNewlyInjectableModelsArePreservedAndNotRebuilt() {
         let injectedContentRatings = ContentRatingSettingsModel(store: ContentRatingSettingsStore(namespace: "seed"))
         let injectedSubtitlePolicy = SubtitlePolicyModel(store: SubtitlePolicyStore(namespace: "seed"))
@@ -289,7 +292,6 @@ final class ProfileSettingsModelTests: XCTestCase {
         XCTAssertTrue(model.heroSettingsModel === injectedHero)
         XCTAssertTrue(model.contentRatingModel === injectedContentRatings)
 
-        // Rebuild is a no-op under injection: identities are preserved.
         model.rebuild(namespace: "ns-b")
         XCTAssertTrue(model.subtitlePolicyModel === injectedSubtitlePolicy)
         XCTAssertTrue(model.audioPolicyModel === injectedAudioPolicy)
@@ -306,7 +308,6 @@ final class ProfileSettingsModelTests: XCTestCase {
         let subtitleBefore = ObjectIdentifier(model.subtitleBehaviorModel)
         model.rebuild(namespace: "ns-b")
 
-        // Rebuild is a no-op when models were injected: identity is preserved.
         XCTAssertTrue(model.themeModel === injectedTheme)
         XCTAssertEqual(subtitleBefore, ObjectIdentifier(model.subtitleBehaviorModel))
     }

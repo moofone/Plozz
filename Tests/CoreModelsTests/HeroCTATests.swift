@@ -1,9 +1,6 @@
 import XCTest
 import CoreModels
 
-/// The pure hero CTA decision that drives Play vs. Request vs. download status vs.
-/// no-button for featured (Seerr) titles, and Play/Resume for ordinary library
-/// items. Kept exhaustive so the UI's button choice can never drift.
 final class HeroCTATests: XCTestCase {
     func testServerAvailabilityWithoutVerifiedAccessNeverOffersDuplicateRequestOrPlay() {
         for availability in [MediaAvailabilityStatus.available, .partiallyAvailable] {
@@ -39,7 +36,7 @@ final class HeroCTATests: XCTestCase {
         let release = try XCTUnwrap(MediaItem.calendarDayReleaseDate(from: "2099-10-20"))
         let now = release.addingTimeInterval(-7 * 86_400)
         for (availability, expected) in [
-            (MediaAvailabilityStatus.pending, HeroCTA.requested),
+            (MediaAvailabilityStatus.pending, HeroCTA.awaitingApproval),
             (.unknown, .request), (.deleted, .request),
             (.available, .play), (.partiallyAvailable, .play)
         ] {
@@ -176,21 +173,31 @@ final class HeroCTATests: XCTestCase {
     func testRequestableOnlyWhenConnected() {
         XCTAssertEqual(item(.unknown).heroCTA(seerConnected: true), .request)
         XCTAssertEqual(item(.deleted).heroCTA(seerConnected: true), .request)
-        // Not connected → no Play/Request button (still shown in the carousel).
         XCTAssertEqual(item(.unknown).heroCTA(seerConnected: false), .unavailable)
         XCTAssertEqual(item(.deleted).heroCTA(seerConnected: false), .unavailable)
     }
 
-    func testPendingShowsRequestedOnlyWhenConnected() {
-        XCTAssertEqual(item(.pending).heroCTA(seerConnected: true), .requested)
+    func testOnlyConfirmedPendingRequestsShowApprovalWait() {
+        let pending = item(.pending).heroCTA(seerConnected: true)
+        XCTAssertEqual(pending, .awaitingApproval)
+        XCTAssertEqual(pending.requestStatusTitle, "Requested · Awaiting Approval")
+        XCTAssertEqual(pending.requestStatusSystemImage, "clock")
         XCTAssertEqual(item(.pending).heroCTA(seerConnected: false), .unavailable)
+        func afterTap(_ status: MediaAvailabilityStatus, progress: Double? = nil) -> HeroCTA {
+            MediaItem.heroCTA(
+                availability: status, requestOverride: .pending, downloadProgress: progress,
+                hasValidatedPlayableSource: false, seerConnected: true
+            )
+        }
+        XCTAssertEqual(afterTap(.unknown), .requested)
+        XCTAssertEqual(afterTap(.pending), .awaitingApproval)
+        XCTAssertEqual(afterTap(.processing), .requested)
+        XCTAssertEqual(afterTap(.processing, progress: 0.45), .downloading(progress: 0.45))
+        XCTAssertEqual(afterTap(.available), .unavailable)
     }
 
     func testProcessingShowsDownloadingOnlyWithActiveProgress() {
-        // Actively downloading (a real queue item reports progress) → Downloading %.
         XCTAssertEqual(item(.processing, download: 0.42).heroCTA(seerConnected: true), .downloading(progress: 0.42))
-        // Approved but not downloading yet (no queue item / size) → still Requested,
-        // NOT "Downloading".
         XCTAssertEqual(item(.processing, download: nil).heroCTA(seerConnected: true), .requested)
         XCTAssertEqual(item(.processing, download: 0.42).heroCTA(seerConnected: false), .unavailable)
     }
@@ -198,9 +205,6 @@ final class HeroCTATests: XCTestCase {
     // MARK: - isNotInLibraryDiscovery
 
     func testNotInLibraryDiscoveryIsFalseForLibraryAndOwnedTitles() {
-        // Ordinary library item (no availability) and owned featured titles must
-        // NOT be treated as discovery — they resolve to a real library copy, so
-        // their Play/Watchlist/etc. actions stay live.
         XCTAssertFalse(item(nil).isNotInLibraryDiscovery)
         XCTAssertFalse(item(.available).isNotInLibraryDiscovery)
         XCTAssertFalse(item(.partiallyAvailable).isNotInLibraryDiscovery)

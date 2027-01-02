@@ -34,6 +34,8 @@ struct TopBarNavigation: View {
     var onOpenProfileSwitcher: (() -> Void)?
     var chrome: NavigationChromeModel?
     var pinsSettings = true
+    var preloadsLiveTV = false
+    var waitForLiveTVPreload: @MainActor () async throws -> Void = {}
     @State private var fallbackChrome = NavigationChromeModel()
     @Environment(\.navigationStartupFocusAllowed) private var startupFocusAllowed
 
@@ -52,6 +54,8 @@ struct TopBarNavigation: View {
                     chrome: chrome, safeAreaInsets: geometry.safeAreaInsets,
                     maximumBarWidth: geometry.size.width * TopBarNavigationMetrics.maximumWidthFraction,
                     pinsSettings: pinsSettings,
+                    preloadsLiveTV: preloadsLiveTV,
+                    waitForLiveTVPreload: waitForLiveTVPreload,
                     startupFocusAllowed: startupFocusAllowed,
                     onNavigationFocusChanged: { [weak owner] in owner?.isNavigationFocused = $0 }
                 )
@@ -75,6 +79,8 @@ private struct TopBarNavigationContent: View {
     let safeAreaInsets: EdgeInsets
     let maximumBarWidth: CGFloat
     let pinsSettings: Bool
+    let preloadsLiveTV: Bool
+    let waitForLiveTVPreload: @MainActor () async throws -> Void
     let startupFocusAllowed: Bool
     let onNavigationFocusChanged: (Bool) -> Void
 
@@ -94,7 +100,6 @@ private struct TopBarNavigationContent: View {
     @Environment(\.isEnabled) private var isEnabled
     private var contentInsets: EdgeInsets {
         EdgeInsets(
-            // Settings retains its root scroll view beneath subpages.
             top: chrome.isChromeHidden && current != .settings
                 ? 0 : TopBarNavigationMetrics.topMargin + TopBarNavigationMetrics.panelHeight,
             leading: safeAreaInsets.leading + PlozzTheme.Metrics.screenPadding,
@@ -115,7 +120,6 @@ private struct TopBarNavigationContent: View {
         let holdsPageFocus = destinationFocus.isWaiting || (isNavigating && contentRequest == nil && !hasEnteredContent)
         ZStack(alignment: .top) {
             pages
-                // While the top bar owns focus, keep the guide's native controls at their resting brightness.
                 .allowsHitTesting(current != .liveTV || !holdsPageFocus)
                 .accessibilityHidden(current == .liveTV && holdsPageFocus)
                 .background {
@@ -255,9 +259,11 @@ private struct TopBarNavigationContent: View {
                     .id(current)
                     .transition(.identity)
             }
-            // Preserve the guide's filters and sources without keeping every
-            // library grid mounted as focus traverses a long navigation list.
-            RetainedLiveTVDestination(isActive: current == .liveTV) {
+            RetainedLiveTVDestination(
+                isActive: current == .liveTV,
+                preloads: preloadsLiveTV,
+                waitForPreload: waitForLiveTVPreload
+            ) {
                 content(.liveTV, selection == .liveTV)
             }
             .opacity(current == .liveTV ? 1 : 0)
@@ -380,6 +386,7 @@ private struct TopBarNativeScrollSurface: UIViewControllerRepresentable {
     let content: AnyView
     let scroll: TopNavigationScroll
     let onDown: (() -> Void)?
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeUIViewController(context: Context) -> Controller {
         Controller(content: hosted(context), scroll: scroll, onDown: onDown)
@@ -396,8 +403,8 @@ private struct TopBarNativeScrollSurface: UIViewControllerRepresentable {
     }
 
     private func hosted(_ context: Context) -> AnyView {
-        AnyView(content.transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: context.environment)
+        AnyView(content.transformEnvironment(\.self) { [isEnabled] target in
+            target.copyHostedPresentation(from: context.environment, isEnabled: isEnabled)
             target.plozzReducePanelGlass = context.environment.plozzReducePanelGlass
             target.plozzHardwareTier = context.environment.plozzHardwareTier
             target.plozzHDRDisplayActive = context.environment.plozzHDRDisplayActive
@@ -462,7 +469,6 @@ private struct TopBarNativeScrollSurface: UIViewControllerRepresentable {
     }
 }
 
-/// Down is an explicit page-entry command, not a geometric move within the bar.
 final class TopBarDownPressRecognizer: UIGestureRecognizer {
     var canEnter: () -> Bool = { false }
     var onDown: (() -> Void)?

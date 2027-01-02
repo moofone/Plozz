@@ -15,12 +15,12 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
     private let canvas = CGSize(width: 1_920, height: 1_080)
     private let tolerance: CGFloat = 6
     private var table: [String] = []
-    private var model: LiveTVPrototypeModel!
+    private var model: LiveTVModel!
 
     override func setUp() async throws {
         try await super.setUp()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "LiveTVGlassFilterScreenHostedTests.\(UUID().uuidString)"))
-        model = LiveTVPrototypeModel(channels: Self.channels(), favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "ff"))
+        model = LiveTVModel(channels: Self.channels(), favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "ff"))
         // The render reference has exactly two rows, not the new-profile starter guide.
         for filter in model.favoriteFilterList {
             XCTAssertTrue(model.deleteFavoriteFilter(id: filter.id))
@@ -36,8 +36,8 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
 
     /// Seven Canadian channels, five of them sports in 4K (the reference's Canada 7 and Sports · 4K 5), a UK lineup with the
     /// reference's suggested tags, and a live event.
-    private static func channels() -> [LiveTVPrototypeChannel] {
-        func channel(_ id: Int, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
+    private static func channels() -> [LiveTVChannel] {
+        func channel(_ id: Int, _ name: String, _ group: String) -> LiveTVChannel {
             .init(id: "\(id)", number: id, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
         }
         let canada = [
@@ -49,7 +49,7 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
             channel(8, "UK EN: BBC News", "UK| NEWS"), channel(9, "UK EN: Sky Cinema", "UK| MOVIES"),
             channel(10, "UK EN: Sky Sports Football", "UK| FOOTBALL"), channel(11, "UK EN: Sky Sports F1", "UK| SPORT"),
             channel(12, "UK EN: Disney Channel", "UK| FAMILY"), channel(13, "UK EN: CBeebies", "UK| KIDS"),
-            channel(14, "TSN+ 01 | Leafs vs. Bruins (2026-11-19 21:25:00)", "CA| TSN+ PPV")]
+            channel(14, "TSN+ 01 | Leafs vs. Bruins (2026-11-19 21:25:00)", "CA| TSN+ EVENTS PPV")]
         return canada + rest
     }
 
@@ -237,7 +237,7 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
         .environment(\.locale, Locale(identifier: "en_US"))
     }
 
-    /// The mockup's Plozz-like sheet (`tagLayout`), measured from the panel's top-left: the title at 48, the name box 48…668 at 122…178,
+    /// The mockup's Plozz-like sheet, measured from the panel's top-left: the title at 48, the name box 48…668 at 122…178,
     /// the section name column at 48 and the first section's first word at 48 + 250.
     func testTagSheetMatchesTheMockupAtBothSizes() throws {
         for (glass, name) in [(LiveTVGlassLayout.hd1080, "1080"), (.uhd4K, "4K")] {

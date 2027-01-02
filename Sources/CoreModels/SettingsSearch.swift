@@ -62,7 +62,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     case downloads, profiles, sync, metadata, diagnostics, trackers, liveTVSources
     case playerTabs, playbackAdvanced, streamingAdvanced, metadataDiagnostics, detailRatingSources
     case liveTVGuide, liveTVVisibility, profileAppearance, profileSettings, accountLibraries, seerr
-    case releaseNotes, publicMetaDB
+    case releaseNotes, publicMetaDB, experimental, sonos, aiService
     case trakt, simkl, wetrakr, anilist, myanimelist, lastfm
     case mdbList = "mdblist"
 
@@ -98,6 +98,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
 
     fileprivate func path(on platform: SettingsSearchEntry.Platform) -> [SettingsSearchLabel] {
         if self == .seerr { return [.verbatim("Seerr")] }
+        if self == .sonos { return [.localized("Experimental"), .verbatim("Sonos")] }
         if let trackerAccount { return SettingsSearchPage.trackers.path + [.verbatim(trackerAccount.name)] }
         return localizedPath(on: platform).map(SettingsSearchLabel.localized)
     }
@@ -118,7 +119,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .cards: ["Appearance", "Cards"]
         case .artwork: ["Appearance", "Artwork"]
         case .circadian: ["Appearance", "Circadian Mode"]
-        case .allScreens: platform == .television ? ["Screens & Navigation", "All screens"] : ["Ratings & spoilers"]
+        case .allScreens: ["Ratings & spoilers"]
         case .navigation: platform == .television ? ["Screens & Navigation", "App navigation"] : ["App navigation"]
         case .searchScreen: platform == .television ? ["Screens & Navigation", "Search"] : ["App navigation"]
         case .home: home
@@ -151,13 +152,15 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .playbackAdvanced: ["Playback", "Advanced"]
         case .streamingAdvanced: ["Playback", "Streaming quality", "Advanced"]
         case .metadataDiagnostics: ["Metadata Providers", "Diagnostics"]
+        case .aiService: ["AI Service"]
         case .detailRatingSources: SettingsSearchPage.detail.localizedPath(on: platform) + ["Rating sources"]
         case .liveTVGuide: ["Live TV", "Guide preferences"]
         case .liveTVVisibility: ["Live TV", "Channel visibility"]
         case .profileAppearance: ["Profiles", "Appearance"]
         case .profileSettings: ["Profiles", "Manage profile"]
         case .accountLibraries: ["Sources"]
-        case .seerr, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: []
+        case .seerr, .sonos, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: []
+        case .experimental: ["Experimental"]
         case .detail: platform == .television ? ["Screens & Navigation", "Movie & show details"] : ["Movie & show details"]
         case .liveTV: ["Live TV"]
         case .language: ["Language"]
@@ -183,16 +186,19 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .profiles, .profileAppearance, .profileSettings: "person.2"
         case .sync: "icloud"
         case .metadata, .metadataDiagnostics: "sparkles.rectangle.stack"
+        case .aiService: "sparkles"
         case .diagnostics: "ladybug"
         case .trackers, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: "link"
         case .seerr: "sparkles.tv"
         case .releaseNotes: "doc.text"
+        case .experimental: "flask"
+        case .sonos: "hifispeaker.2"
         }
     }
 
     public var requiresAdultProfile: Bool {
         switch self {
-        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr, .searchScreen, .mdbList: true
+        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .aiService, .topShelf, .seerr, .searchScreen, .mdbList, .experimental, .sonos: true
         default: false
         }
     }
@@ -204,7 +210,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     public var platform: SettingsSearchEntry.Platform? {
         switch self {
         case .downloads, .streamingAdvanced, .detailRatingSources: .mobile
-        case .topShelf, .lastfm: .television
+        case .topShelf, .lastfm, .experimental, .sonos, .aiService: .television
         default: nil
         }
     }
@@ -273,6 +279,7 @@ public struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
     ) -> Bool {
         osVersion >= minimumOSVersion && !(isKids && requiresAdultProfile)
             && (id != "offline-mode" || featureFlags.isEnabled(.offlineMode))
+            && (id != "schedules-direct" || featureFlags.isEnabled(.schedulesDirect))
             && (page != .musicPlayer || platform == .television || releaseChannel.isBeta)
             && (self.platform == nil || self.platform == platform
                 || (self.platform == .mobile && platform != .television))
@@ -313,11 +320,12 @@ public struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A local, bounded index. Queries and results never leave the device or enter logs.
+/// Settings searches stay on device. Neither queries nor results belong in logs.
 public struct SettingsSearchIndex {
     private struct Document {
         let entry: SettingsSearchEntry
         let title: String
+        let labelWords: [String]
         let words: [String]
         let aliases: String
         let preferredQueries: Set<String>
@@ -332,6 +340,7 @@ public struct SettingsSearchIndex {
                 SettingsSearchLabel.localized(resource).resolved(locale: locale)
             }
             let title = Self.normalize(entry.title.resolved(locale: locale), locale: locale)
+            let marker = entry.skipKind.map { resolve($0.settingsTitle) } ?? ""
             let aliases = Self.normalize(resolve(entry.keywords), locale: locale)
             let preferredQueries = entry.preferredQueries.map {
                 Self.tokens(Self.normalize(resolve($0), locale: locale), locale: locale)
@@ -343,6 +352,7 @@ public struct SettingsSearchIndex {
             ).map { $0.resolved(locale: locale) }.joined(separator: " ")
             return Document(
                 entry: entry, title: title,
+                labelWords: Self.tokens(title + " " + marker, locale: locale),
                 words: Self.tokens(
                     ([title, aliases, path] + preferredQueries).joined(separator: " "), locale: locale
                 ),
@@ -370,8 +380,7 @@ public struct SettingsSearchIndex {
             else if document.title.hasPrefix(meaningfulQuery) { score += 800 }
             else if document.title.contains(meaningfulQuery) { score += 600 }
             else if document.aliases.contains(meaningfulQuery) { score += 400 }
-            let titleWords = Self.tokens(document.title, locale: locale)
-            score += words.map { word in titleWords.map { Self.match(word, to: $0) }.max() ?? 0 }
+            score += words.map { word in document.labelWords.map { Self.match(word, to: $0) }.max() ?? 0 }
                 .reduce(0, +)
             if document.entry.page == .liveSubtitleStyle { score -= 1 }
             return (document.entry, score)
@@ -475,6 +484,8 @@ public enum SettingsSearchCatalog {
               keywords: "show controls on tap touch surface touchpad transport overlay click", platform: .television),
         .init("version-selection", page: .playback, title: "Version selection",
               keywords: "choose select version edition video file quality ask automatically multiple versions"),
+        .init("version-display", page: .playback, title: "Version display",
+              keywords: "server formatting filename file name standard badges versions"),
         .init("remember-series-version", page: .playback, title: "Remember series version choices",
               keywords: "remember edition file choice episodes"),
         .init("autoplay-next-episode", page: .playback, title: "Autoplay next episode",
@@ -508,6 +519,10 @@ public enum SettingsSearchCatalog {
               keywords: "buffering streaming cache ahead slow network stuttering loading memory"),
         .init("video-upscaling", page: .playback, title: "Video upscaling",
               keywords: "picture resolution SDR automatic standard animation anime4k super resolution metalfx"),
+        .init("dolby-vision-profile7", page: .playback, title: "Dolby Vision Profile 7",
+              keywords: "picture P7 FEL curves MEL Standard HDR10 UHD Blu-ray"),
+        .init("hdr10-plus-conversion", page: .playback, title: "Convert HDR10+ to Dolby Vision",
+              keywords: "picture HDR10 plus dynamic range conversion"),
         .init("live-buffer", page: .playback, title: "Live TV buffer",
               keywords: "live channel buffering cache ahead slow network memory"),
         .init("local-live-rewind", page: .playback, title: "Local live rewind",
@@ -518,6 +533,9 @@ public enum SettingsSearchCatalog {
               keywords: "cinema trailers intros pre-roll pre-rolls server before movies episodes watched libraries order", requiresAdultProfile: true),
         .init("seek-without-pausing", page: .playback, title: "Seek without pausing",
               keywords: "scrub swipe accidentally jump timeline pause seeking"),
+        .init("touch-scrub-requires-open-controls", page: .playback, title: "Require open controls for touch scrubbing",
+              keywords: "siri remote clickpad ring circular touch scrub scroll accidental live tv transport controls",
+              platform: .television),
         .init("background-audio", page: .playback, title: "Background Audio",
               keywords: "keep sound playing locked screen other apps background playback", platform: .mobile),
         .init("player-orientation", page: .playback, title: "Player orientation",
@@ -605,13 +623,26 @@ public enum SettingsSearchCatalog {
         .init("channel-order", page: .liveTV, title: "Channel order",
               keywords: "sort channels alphabetically name number order"),
         .init("channel-filter-style", page: .liveTV, title: "Filter channels by",
-              keywords: "smart guides favourite favorite filters provider groups categories playlist group-title"),
+              keywords: "smart guides favourite favorite filters provider groups categories playlist group-title", platform: .television),
+        .init("live-tv-my-channels", page: .liveTV, title: "My Channels",
+              keywords: "live tv lineup countries languages categories channels", platform: .television,
+              preferredQueries: ["my channels", "set up my channels"]),
         .init("guide-display", page: .liveTV, title: "Show channels as",
-              keywords: "channel list grid guide epg no guide layout view display"),
+              keywords: "channel list grid guide epg no guide layout view display", platform: .television),
         .init("combine-duplicates", page: .liveTV, title: "Combine duplicate channels",
               keywords: "duplicate channels merge dedupe providers playlists combine backup quality", platform: .television),
+        .init("live-auto-preview", page: .liveTV, title: "Live previews",
+              keywords: "auto preview behind guide top right corner off browsing channels", platform: .television),
+        .init("live-stream-format", page: .liveTV, title: "Live stream format",
+              keywords: "live television IPTV Xtream HLS MPEG TS stream format", platform: .television),
         .init("guide-density", page: .liveTV, title: "Guide density",
-              keywords: "dense compact smaller text two lines programme program titles"),
+              keywords: "dense compact smaller text two lines programme program titles", platform: .television),
+        .init("guide-wallpaper", page: .liveTV, title: "Guide wallpaper",
+              keywords: "background backdrop picture color colour rotate aurora idle nothing playing", platform: .television),
+        .init("schedules-direct", page: .liveTV, title: .verbatim("Schedules Direct"),
+              keywords: "live television guide data EPG XMLTV lineup sync", platform: .television),
+        .init("live-clean-channel-names", page: .liveTV, title: "Clean channel names",
+              keywords: "iptv names cleanup decorations spacing region quality labels", platform: .mobile),
         .init("guide-preferences", page: .liveTV, title: "Guide preferences",
               keywords: "channel preview recently watched guide", platform: .mobile),
         .init("channel-visibility", page: .liveTV, title: "Channel visibility",
@@ -658,15 +689,16 @@ public enum SettingsSearchCatalog {
                     "subtitle-default-\(category.rawValue)", page: .subtitles, title: category.displayName,
                     keywords: "subtitle captions show forced foreign language separate",
                     contentCategory: category
-                ),
-                SettingsSearchEntry(
-                    "skip-content-\(category.rawValue)", page: .skipMarkers, title: category.displayName,
-                    keywords: "enable skip intros credits markers movies shows anime",
-                    contentCategory: category
                 )
             ]
+        } + skipCategories.map { category in
+            SettingsSearchEntry(
+                "skip-content-\(category.rawValue)", page: .skipMarkers, title: category.displayName,
+                keywords: "enable skip intros credits markers movies shows anime",
+                contentCategory: category
+            )
         } + MediaSegment.Kind.skippable.flatMap { kind in
-            SubtitleContentCategory.allCases.filter { $0 != .other }.flatMap { category in
+            skipCategories.flatMap { category in
                 [
                     SettingsSearchEntry(
                         "skip-rule-\(kind.rawValue)-\(category.rawValue)", page: .skipMarkers,
@@ -681,6 +713,14 @@ public enum SettingsSearchCatalog {
                 ]
             }
         }
+
+    private static var skipCategories: [SubtitleContentCategory] {
+        #if os(macOS)
+        SubtitleContentCategory.allCases
+        #else
+        SubtitleContentCategory.allCases.filter { $0 != .other }
+        #endif
+    }
 
     private static let homeEntries: [SettingsSearchEntry] = [
         .init("home-layout", page: .homeRowStyle, title: "Row style",

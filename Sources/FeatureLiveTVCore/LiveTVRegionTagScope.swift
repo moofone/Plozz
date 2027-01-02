@@ -1,13 +1,6 @@
 import Foundation
 
-/// Which Region tags the tag picker offers for the countries picked so far. Places only make sense inside a country, so with no
-/// country picked there is no Region section; with one or more, only the places carried by channels of those countries.
-/// A region the draft already has stays offered (and selected) whatever the countries say, so a saved choice is never hidden.
 public enum LiveTVRegionTagScope {
-    /// - Parameters:
-    ///   - carriedRegionTags: the Region tags at least one channel of the lineup carries, in catalogue order.
-    ///   - selectedTagIDs: every tag picked in the draft.
-    ///   - placesCarried: the Region tag identifiers carried by channels of one country tag (called once per picked country).
     public static func offeredRegionTags(
         carriedRegionTags: [LiveTVFilterTag], selectedTagIDs: [String], placesCarried: (_ countryTagID: String) -> Set<String>
     ) -> [LiveTVFilterTag] {

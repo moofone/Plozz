@@ -3,6 +3,7 @@ import SQLite3
 import CoreModels
 import CoreNetworking
 import MetadataKit
+import MediaTransportCore
 
 struct ShareScanResumeCheckpoint: Sendable, Equatable {
     let scanGeneration: UUID
@@ -26,23 +27,6 @@ struct ShareScanResumeCheckpoint: Sendable, Equatable {
     }
 }
 
-/// SQLite-backed catalog for one share — the persistent index that lets a share
-/// answer `latest()`, `search()`, and browse **Movies / TV Shows / Anime**
-/// instantly, without a live SMB walk on the Home hot path.
-///
-/// Why SQLite (not JSON): low memory on tvOS (reads only what a query needs, not
-/// the whole file), indexed search, relational series→season→episode grouping,
-/// and incremental scan upserts. Uses the system `libsqlite3` (no dependency).
-///
-/// **Location & durability:** `Library/Caches/Plozz/share-catalog-<accountKey>.sqlite`,
-/// mirroring `ShareWatchStore` — `Application Support` does NOT survive relaunch on
-/// tvOS (see `ShareWatchStore.defaultDirectory()`), whereas `Library/Caches`
-/// persists across launches and is only purged under genuine storage pressure. The
-/// catalog is therefore a **rebuildable cache**: if purged, the next scan rebuilds
-/// it. Personal state (watch/resume) never lives here.
-///
-/// An `actor` so the single SQLite connection is only ever touched from one task
-/// at a time (the connection is used single-threaded).
 actor ShareCatalogStore {
     struct ArtworkAssociationMaterializationStats: Sendable, Equatable {
         var passes: Int
@@ -53,33 +37,17 @@ actor ShareCatalogStore {
     private let url: URL
     private let enrichmentSaveFailurePoint: EnrichmentSaveFailurePoint?
     private let metadataConfig: @Sendable () -> MetadataEnrichmentConfig
-    /// The actor-confined SQLite handle owner. Never escapes this actor and is only
-    /// ever touched under the store's isolation, preserving the single-connection,
-    /// single-threaded invariant. See `CatalogConnection`.
     private let connection: CatalogConnection
-    /// Bridge so the store's existing raw `sqlite3_*` call sites read the connection's
-    /// handle unchanged; the connection owns its lifetime (open/close).
     private var db: OpaquePointer? {
         guard !isSuspended else { return nil }
         return connection.db
     }
-    /// Transaction-bound series reconciler over the same actor-confined connection.
-    /// A cheap value type constructed on demand; it holds no state of its own and
-    /// only runs while the store's actor is executing a catalog transaction.
     private var reconciler: ShareSeriesReconciler { ShareSeriesReconciler(connection: connection) }
     private var scanWriter: ScanCatalogWriter { ScanCatalogWriter(connection: connection) }
     private var localRepo: LocalMetadataRepository { LocalMetadataRepository(connection: connection) }
     private var artworkRepo: LocalArtworkRepository { LocalArtworkRepository(connection: connection) }
     private var enrichmentRepo: EnrichmentRepository { EnrichmentRepository(connection: connection) }
     private var extraRepo: ShareExtraRepository { ShareExtraRepository(connection: connection) }
-    /// Pure, transaction-free read-query composition over the same actor-confined
-    /// connection. A cheap value type constructed on demand; it holds no state of its
-    /// own, opens no transaction, and only runs while the store's actor is executing.
-    /// `normalizedMetadataReady` is snapshotted by value (reads are serialized on this
-    /// actor, so the snapshot equals the live value for one read) and the "has any
-    /// local metadata" memo is shared through the store-owned `localMetadataPresence`
-    /// box, which the store's write paths invalidate. The store's public read methods
-    /// `ensureOpen()` before delegating here.
     private var readQueries: CatalogReadQueries {
         CatalogReadQueries(
             connection: connection,
@@ -97,24 +65,19 @@ actor ShareCatalogStore {
         UUID: CheckedContinuation<Bool, Never>
     ] = [:]
     private var didEmitCatalogDiagnostics = false
-    /// Cached "does ANY local (NFO/filename) metadata_values row exist" check —
-    /// avoids a real query on every read-path call (`withLocalOverlay`/grid sort
-    /// join) for the common no-NFO catalog, where it must add negligible
-    /// overhead over the existing no-NFO behavior. `nil` until first computed;
-    /// flips true immediately on a successful local write, never flips back to
-    /// false speculatively (a stale `true` after the last sidecar is removed just
-    /// costs one harmless empty-result query, not a correctness issue). Shared with
-    /// `CatalogReadQueries` (which lazily populates it) via a reference box.
     private let localMetadataPresence = LocalMetadataPresence()
     private var studioFacetCache = ShareStudioFacetCache()
     private var activeScanGeneration: UUID?
     private var pendingMergedSeriesLocalRepairs = Set<String>()
-    /// Runtime-only credential-safe context used solely to materialize transport
-    /// references. The SQLite inventory never stores credentials, endpoints, or URLs.
     private var artworkReferenceContext: (accountID: String, credentialRevision: CredentialRevision)?
-    /// Persisted only as an opaque hash of account identity + credential revision.
-    /// This avoids rematerializing every item after a process relaunch while never
-    /// storing credentials or artwork paths in catalog metadata.
+    private let personalArtwork = PersonalVideoArtwork()
+    private let unlistedCoverFolders: NSCache<NSString, NSString> = {
+        let paths = NSCache<NSString, NSString>()
+        paths.countLimit = 8_192
+        return paths
+    }()
+    private var unlistedCoverCheck = (revision: UUID(), startedAt: Date())
+    static let unlistedCoverLifetime: TimeInterval = 5 * 60
     private static let artworkReferenceContextMetaKey = "artwork_reference_context_v3"
     private var artworkReferenceContextPreparationCount = 0
     static let libraryAnimeContextMetaKey = "library_anime_context"
@@ -125,13 +88,7 @@ actor ShareCatalogStore {
     )
     private let writeChunkBoundary: (@Sendable () async -> Void)?
 
-    /// Bounded catalog writes keep the actor cooperative with Home/grid/search
-    /// reads while a large share is scanning.
     private static let writeChunkSize = 200
-    /// - Parameters:
-    ///   - accountKey: stable per-share id (`server.id`) — names the DB file so two
-    ///     shares keep separate catalogs. Shares the key with `ShareWatchStore`.
-    ///   - directory: container dir (defaults to `Library/Caches/Plozz`).
     init(
         accountKey: String,
         directory: URL? = nil,
@@ -153,18 +110,13 @@ actor ShareCatalogStore {
 
     // MARK: - Open / schema
 
-    /// Opens the connection and migrates schema (idempotent), then runs the one-time
-    /// post-open local-projection repairs exactly once, on the transition where the
-    /// schema was just committed ready. All raw SQLite mechanics — open, pragmas,
-    /// transaction scope, and DDL — live in `CatalogConnection`; the legacy
-    /// metadata-values migration (a store-owned data concern) runs inside that same
-    /// transaction via the supplied closure at its original point.
     private func ensureOpen() {
         guard !isSuspended else { return }
         if connection.isClosed { studioFacetCache = ShareStudioFacetCache() }
         let becameReady = connection.ensureOpen(legacyMetadataMigration: { conn in
-            guard !self.enrichmentRepo.metadataMigrationComplete() else { return true }
-            guard self.enrichmentRepo.migrateLegacyEnrichmentMetadata(),
+            let migration = EnrichmentRepository(connection: conn)
+            guard !migration.metadataMigrationComplete() else { return true }
+            guard migration.migrateLegacyEnrichmentMetadata(),
                   conn.exec("""
                       INSERT INTO meta(key, value) VALUES('metadata_values_migrated_v1', '1')
                       ON CONFLICT(key) DO UPDATE SET value=excluded.value;
@@ -180,12 +132,8 @@ actor ShareCatalogStore {
         emitCatalogDiagnosticsOnce()
     }
 
-    /// Prevents any late foreground worker from reopening the catalog, then closes
-    /// the actor-confined handle so suspension cannot catch SQLite holding a lock.
-    /// A scanner-owned checkpoint snapshot is retained in memory only; it is
-    /// flushed on resume, never by reopening SQLite after this method returns.
-    /// Returns `false` for a stale lifecycle request or when caller-owned SQLite
-    /// work still makes the handle non-idle; callers must not treat that as closed.
+    /// Reopening SQLite to flush a checkpoint can leave a lock held during suspension. Keep the
+    /// checkpoint in memory until resume.
     @discardableResult
     func prepareForSuspension(
         revision: UInt64,
@@ -223,9 +171,6 @@ actor ShareCatalogStore {
         return connection.closeForSuspension()
     }
 
-    /// Flushes any cancellation checkpoint before reopening the read gate. This is
-    /// synchronous actor work: no reader can observe the temporary ungated state
-    /// until the checkpoint has committed or the store has returned to suspension.
     @discardableResult
     func resumeAfterSuspension(revision: UInt64) -> Bool {
         guard revision >= lifecycleRevision else { return false }
@@ -284,9 +229,6 @@ actor ShareCatalogStore {
         return committed
     }
 
-    /// Suspended foreground reads wait without touching SQLite. Cancellation
-    /// removes the waiter and returns the method's neutral value to a caller that
-    /// has already abandoned the result.
     private func waitUntilResumed() async -> Bool {
         while isSuspended {
             guard !Task.isCancelled else { return false }
@@ -331,10 +273,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// One-shot catalog telemetry, emitted the first time anything opens this
-    /// store. Off unless the process was launched with `PLZXFAN_STDOUT=1`, so a
-    /// normal build pays nothing; `PLZXCATPROBE` adds `rel_path LIKE` probes for
-    /// diagnosing "my show isn't in the TV Shows library".
     private func emitCatalogDiagnosticsOnce() {
         guard FanoutDiagnostics.isEnabled, !didEmitCatalogDiagnostics else { return }
         didEmitCatalogDiagnostics = true
@@ -353,9 +291,6 @@ actor ShareCatalogStore {
 
     // MARK: - Scan write path
 
-    /// Insert or update a batch of discovered assets under one scan id. Preserves
-    /// `first_seen_at` for rows already present (so "date added" = first discovery,
-    /// never a re-scan), and refreshes size/mtime/parse/library. Idempotent.
     func activateScanGeneration(_ generation: UUID) {
         guard !isSuspended else { return }
         activeScanGeneration = generation
@@ -367,8 +302,6 @@ actor ShareCatalogStore {
         suspendedCheckpointValues.removeAll()
     }
 
-    /// A delayed lifecycle drain may invalidate only the revision it was created
-    /// under; it cannot clear a replacement scan activated after foreground resume.
     @discardableResult
     func invalidateScanGeneration(
         revision expectedRevision: UInt64,
@@ -389,17 +322,18 @@ actor ShareCatalogStore {
             : nil
     }
 
+    @discardableResult
     func upsert(
         _ assets: [CatalogAsset],
         scanID: Int64,
         now: Date = Date(),
         scanGeneration: UUID? = nil,
         recordPlayableInventory: Bool = true
-    ) async {
+    ) async -> Bool {
         ensureOpen()
         let operationRevision = lifecycleRevision
         guard admits(scanGeneration, lifecycleRevision: operationRevision),
-              db != nil, !assets.isEmpty else { return }
+              db != nil, !assets.isEmpty else { return false }
         let started = Date()
         var slowestChunkMs = 0
         let sql = """
@@ -423,8 +357,6 @@ actor ShareCatalogStore {
             ELSE NULL
           END;
         """
-        // Preload the series-merge alias map once so a reconciled typo key stays
-        // folded across re-scans without a per-row lookup in the hot write loop.
         let seriesAliases = reconciler.seriesMergeMap()
 
         var index = 0
@@ -432,7 +364,7 @@ actor ShareCatalogStore {
             guard admits(
                 scanGeneration,
                 lifecycleRevision: operationRevision
-            ) else { return }
+            ) else { return false }
             let end = min(index + Self.writeChunkSize, assets.count)
             let chunkStarted = Date()
             let committed = connection.withImmediateTransaction {
@@ -480,7 +412,7 @@ actor ShareCatalogStore {
             }
             guard committed else {
                 PlozzLog.boot("share.catalog asset upsert rolled back count=\(end - index)")
-                return
+                return false
             }
             slowestChunkMs = max(slowestChunkMs, Int(Date().timeIntervalSince(chunkStarted) * 1_000))
             index = end
@@ -499,21 +431,21 @@ actor ShareCatalogStore {
                 "share.catalog slow upsert files=\(assets.count) total=\(Int(Date().timeIntervalSince(started) * 1_000))ms maxChunk=\(slowestChunkMs)ms"
             )
         }
+        return true
     }
 
-    /// Persist bonus-video inventory independently from catalog assets. Unresolved
-    /// owner candidates remain invisible and are retained only until a clean scan
-    /// has enough topology to prove their owner.
+    @discardableResult
     func upsertExtras(
         _ extras: [CatalogExtraCandidate],
         scanID: Int64,
         scanGeneration: UUID? = nil,
         recordPlayableInventory: Bool = true
-    ) {
+    ) -> Bool {
         ensureOpen()
-        guard admits(scanGeneration), db != nil, !extras.isEmpty else { return }
-        if !extraRepo.upsert(extras, scanID: scanID) {
+        guard admits(scanGeneration), db != nil, !extras.isEmpty else { return false }
+        guard extraRepo.upsert(extras, scanID: scanID) else {
             PlozzLog.boot("share.catalog extras upsert failed count=\(extras.count)")
+            return false
         }
         if recordPlayableInventory {
             _ = upsertPlayablePaths(
@@ -522,10 +454,9 @@ actor ShareCatalogStore {
                 scanGeneration: scanGeneration
             )
         }
+        return true
     }
 
-    /// A partial pass never prunes, but may safely expose newly found extras whose
-    /// owner is already proven by persisted asset topology.
     func resolveExtraOwners(scanGeneration: UUID? = nil) {
         ensureOpen()
         guard admits(scanGeneration), db != nil else { return }
@@ -536,11 +467,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Rebuild persisted logical movie groups after a CLEAN full scan. Files with
-    /// the same normalized title and a release-year spread of at most one are
-    /// versions of one movie (metadata commonly differs by festival/theatrical
-    /// year); distant remakes remain separate. Existing group ids win so adding a
-    /// version later does not churn watch-state or deep-link ids.
     func rebuildMovieGroups(scanGeneration: UUID? = nil) async {
         ensureOpen()
         let operationRevision = lifecycleRevision
@@ -567,9 +493,6 @@ actor ShareCatalogStore {
             ))
         }
 
-        // Sorting/grouping is pure CPU work. Run it off-actor so a grid/search/
-        // detail query can use the SQLite connection while a large catalog is
-        // computing assignments.
         let computeStarted = Date()
         let plan: ScanCatalogWriter.MovieGroupingPlan = await Task.detached(priority: .utility) {
             ScanCatalogWriter.movieGroupingPlan(rows: rows)
@@ -641,29 +564,6 @@ actor ShareCatalogStore {
         )
     }
 
-    /// Capture aliases from the pre-prune catalog so a removed movie version's
-    /// legacy file id still resolves to the surviving logical group.
-    func preserveMovieAliasesBeforePrune(scanGeneration: UUID? = nil) {
-        ensureOpen()
-        guard admits(scanGeneration), db != nil else { return }
-        _ = connection.withImmediateTransaction {
-            exec("""
-            INSERT INTO movie_alias(alias_id, group_key)
-            SELECT movie_key, COALESCE(movie_group_key, movie_key)
-            FROM assets
-            WHERE library='movies' AND kind='movie' AND movie_key IS NOT NULL
-            ON CONFLICT(alias_id) DO UPDATE SET group_key=excluded.group_key;
-            """)
-                && exec("""
-                INSERT INTO movie_alias(alias_id, group_key)
-                SELECT 'f:' || rel_path, COALESCE(movie_group_key, movie_key)
-                FROM assets
-                WHERE library='movies' AND kind='movie' AND movie_key IS NOT NULL
-                ON CONFLICT(alias_id) DO UPDATE SET group_key=excluded.group_key;
-                """)
-        }
-    }
-
     private func persistMovieAliases(
         _ aliases: [ScanCatalogWriter.MovieAlias],
         scanGeneration: UUID?,
@@ -706,9 +606,8 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Delete rows not seen by `scanID` — assets removed from the share since the
-    /// last full walk. Only call after a scan that fully completed (no cancel), so
-    /// a partial walk can't wipe still-present content.
+    /// Only a complete, successful scan proves absence. Pruning after a partial walk deletes
+    /// unvisited content.
     func pruneNotSeen(inScan scanID: Int64, scanGeneration: UUID? = nil) {
         ensureOpen()
         guard admits(scanGeneration), db != nil else { return }
@@ -753,12 +652,6 @@ actor ShareCatalogStore {
         return value
     }
 
-    /// Persisted classification context for this configured share root.
-    ///
-    /// One catalog belongs to one account/root configuration, so this is the
-    /// store-side equivalent of a per-asset bit without duplicating the same value
-    /// on every row. Movie/TV classification remains in `assets.library`; anime is
-    /// an independent resolver hint and therefore works for `.movies` rows too.
     func setLibraryAnimeContext(
         _ isAnime: Bool,
         scanGeneration: UUID? = nil
@@ -778,14 +671,6 @@ actor ShareCatalogStore {
         meta(Self.libraryAnimeContextMetaKey) == "1"
     }
 
-    /// Invalidates every externally resolved catalog projection after a library
-    /// configuration change, while preserving independently versioned local NFO,
-    /// filename, and artwork metadata.
-    ///
-    /// Deleting the flat `enrichment` rows makes all logical items immediately
-    /// pending at the current resolver version. Non-local normalized candidates
-    /// are removed with them so stale provider values cannot survive the next
-    /// replacement write. Local scheduling state remains intact.
     @discardableResult
     func resetExternalEnrichment(scanGeneration: UUID? = nil) -> Bool {
         ensureOpen()
@@ -825,8 +710,6 @@ actor ShareCatalogStore {
         return activeScanGeneration == scanGeneration
     }
 
-    /// Internal coordinator handoff. The public catalog reader contract stays frozen;
-    /// this is available exactly where the account credential revision already exists.
     func configureArtworkReferenceContext(accountID: String, credentialRevision: CredentialRevision) {
         artworkReferenceContext = (accountID, credentialRevision)
         ensureOpen()
@@ -836,9 +719,6 @@ actor ShareCatalogStore {
             path: Self.artworkReferenceContextMetaKey,
             fingerprint: credentialRevision.rawValue.uuidString
         )
-        // Version 3 also rebuilds landscape-card associations from existing inventory.
-        // This marker commits with the legacy ID backfill and reference rebuild.
-        // New artwork receives IDs on upsert; unchanged readers need neither pass.
         guard meta(Self.artworkReferenceContextMetaKey) != marker else { return }
 
         artworkReferenceContextPreparationCount += 1
@@ -850,21 +730,19 @@ actor ShareCatalogStore {
     }
 
     func artworkLocator(for reference: NetworkArtworkReference) async -> NetworkFileLocator? {
-        await withCatalogRead(unavailable: nil) {
+        if let context = artworkReferenceContext, context.accountID == reference.accountID,
+           context.credentialRevision == reference.credentialRevision,
+           let locator = personalArtwork.locator(for: reference) { return locator }
+        return await withCatalogRead(unavailable: nil) {
             guard let context = artworkReferenceContext,
                 context.accountID == reference.accountID,
                 context.credentialRevision == reference.credentialRevision,
                 let resolved = artworkRepo.resolve(
                   catalogArtworkID: reference.catalogArtworkID
                 ),
-                reference.sourceRevision == opaqueArtworkRevision(
-                  accountID: context.accountID,
-                  path: resolved.relPath,
-                  fingerprint: artworkSourceFingerprint(
-                      fingerprint: resolved.fingerprint,
-                      scanGenerationBound: resolved.scanGenerationBound,
-                      lastScan: resolved.lastScan
-                  )
+                let representation = artworkRepresentation(
+                    size: resolved.size, stableID: resolved.stableFileID,
+                    etag: resolved.strongETag, modifiedAt: resolved.modifiedAt
                 )
             else { return nil }
             return try? NetworkFileLocator(
@@ -872,7 +750,7 @@ actor ShareCatalogStore {
                 sourceID: reference.accountID,
                 credentialRevision: reference.credentialRevision,
                 relativePath: resolved.relPath,
-                representation: reference.representation,
+                representation: representation,
                 formatHint: MediaFormatHint(
                   container: (resolved.relPath as NSString).pathExtension,
                   mimeType: reference.contentType
@@ -883,8 +761,6 @@ actor ShareCatalogStore {
 
     // MARK: - Local artwork inventory (Step 4)
 
-    /// Artwork transport failures get the same bounded retry posture as NFOs.
-    /// Terminal header outcomes are settled against their exact fingerprint.
     static let maxArtworkProbeAttempts = 3
 
     func pendingArtworkProbes(limit: Int) -> [PendingLocalArtworkFile] {
@@ -957,8 +833,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Persist an inspected header only when the exact scanned fingerprint remains
-    /// current, then rematerialize just its associated catalog items.
     func setArtworkProbeResult(
         _ file: PendingLocalArtworkFile,
         result: ShareArtworkHeaderInspection
@@ -1003,16 +877,17 @@ actor ShareCatalogStore {
         }
     }
 
+    @discardableResult
     func upsertArtwork(
         _ artwork: [LocalArtworkCandidate],
         scanID: Int64,
         now: Date = Date(),
         scanGeneration: UUID? = nil
-    ) async {
+    ) async -> Bool {
         ensureOpen()
-        guard admits(scanGeneration), db != nil, !artwork.isEmpty else { return }
+        guard admits(scanGeneration), db != nil, !artwork.isEmpty else { return false }
         let priorItems = artworkAssociatedItemIDs(paths: artwork.map(\.relPath))
-        _ = connection.withImmediateTransaction {
+        return connection.withImmediateTransaction {
             guard artworkRepo.upsert(
                 artwork,
                 scanID: scanID,
@@ -1030,9 +905,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Clean scans rebuild only the local-artwork lane after pruning stale inventory.
-    /// Partial scans never call this path, so they cannot delete or globally
-    /// re-associate unseen artwork.
     private func finalizeArtworkInTransaction(scanID: Int64) -> Bool {
         let previous = allArtworkAssociatedItemIDs()
         guard artworkRepo.deleteStale(inScan: scanID) else { return false }
@@ -1102,9 +974,10 @@ actor ShareCatalogStore {
         return candidatesByDirectory.keys.sorted().reduce(into: []) { result, directory in
             guard let scopedCandidates = candidatesByDirectory[directory] else { return }
             let assets = artworkCatalogAssets(relevantTo: scopedCandidates)
+            let index = ShareArtworkAssetIndex(assets: assets)
             let scopedAssociations = autoreleasepool {
                 scopedCandidates.flatMap {
-                    ShareArtworkAssociationPolicy.associations(candidate: $0, assets: assets)
+                    ShareArtworkAssociationPolicy.associations(candidate: $0, index: index)
                 }
             }
             result.append(contentsOf: scopedAssociations)
@@ -1338,11 +1211,169 @@ actor ShareCatalogStore {
         }
     }
 
-    @discardableResult
-    private func materializeArtworkSelections(itemID: String) -> Bool {
-        connection.withImmediateTransaction {
-            materializeArtworkSelectionsInTransaction(itemID: itemID)
+    private struct ArtworkRow {
+        var placement: ArtworkPlacement
+        var path: String
+        var catalogArtworkID: String
+        var size: Int64
+        var modifiedAt: Date
+        var stableID: String?
+        var etag: String?
+        var fingerprint: String
+        var contentType: String?
+        var width: Int?
+        var height: Int?
+        var rank: Int
+        var scanGenerationBound: Bool
+        var lastScan: Int64
+    }
+
+    private func artworkRow(_ stmt: OpaquePointer?) -> ArtworkRow? {
+        guard let placement = columnText(stmt, 0).map(ArtworkPlacement.init(rawValue:)),
+              let path = columnText(stmt, 1),
+              let catalogArtworkID = columnText(stmt, 2),
+              let fingerprint = columnText(stmt, 7) else { return nil }
+        return .init(
+            placement: placement, path: path, catalogArtworkID: catalogArtworkID,
+            size: sqlite3_column_int64(stmt, 3),
+            modifiedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
+            stableID: columnText(stmt, 5), etag: columnText(stmt, 6),
+            fingerprint: fingerprint, contentType: columnText(stmt, 8),
+            width: columnOptInt(stmt, 9), height: columnOptInt(stmt, 10),
+            rank: Int(sqlite3_column_int64(stmt, 11)),
+            scanGenerationBound: sqlite3_column_int64(stmt, 12) != 0,
+            lastScan: sqlite3_column_int64(stmt, 13)
+        )
+    }
+
+    private func networkArtworkReference(
+        _ row: ArtworkRow,
+        context: (accountID: String, credentialRevision: CredentialRevision)
+    ) -> NetworkArtworkReference? {
+        guard let representation = artworkRepresentation(
+            size: row.size, stableID: row.stableID, etag: row.etag, modifiedAt: row.modifiedAt
+        ) else { return nil }
+        return try? NetworkArtworkReference(
+            accountID: context.accountID, credentialRevision: context.credentialRevision,
+            catalogArtworkID: row.catalogArtworkID, representation: representation,
+            sourceRevision: opaqueArtworkRevision(
+                accountID: context.accountID,
+                path: row.path,
+                fingerprint: artworkSourceFingerprint(
+                    fingerprint: row.fingerprint,
+                    scanGenerationBound: row.scanGenerationBound,
+                    lastScan: row.lastScan
+                )
+            ),
+            contentType: row.contentType,
+            dimensions: dimensions(width: row.width, height: row.height)
+        )
+    }
+
+    func personalVideoPreviews(_ items: [MediaItem], entries: [RemoteFileEntry]) async -> [MediaItem] {
+        guard let context = artworkReferenceContext else { return items }
+        return personalArtwork.attach(to: items, entries: entries,
+                                      accountID: context.accountID, revision: context.credentialRevision)
+    }
+
+    // MARK: - Folder covers
+
+    func foldersWithCovers(_ items: [MediaItem], usingInventory: Bool) async -> [MediaItem] {
+        await foldersWithCovers(items, usingInventory: usingInventory, now: Date())
+    }
+
+    func foldersWithCovers(_ items: [MediaItem], usingInventory: Bool, now: Date) async -> [MediaItem] {
+        await withCatalogRead(unavailable: items) {
+            guard let context = artworkReferenceContext else { return items }
+            let paths = items.map { item in
+                item.artworkLookupSubject == nil && item.artworkSelections.isEmpty && item.posterURL == nil
+                    ? ShareCatalogBrowseProjection.folderPath(item) : nil
+            }
+            let inventoried = usingInventory
+                ? inventoriedFolderCovers(paths.compactMap { $0 }, context: context) : [:]
+            if now.timeIntervalSince(unlistedCoverCheck.startedAt) >= Self.unlistedCoverLifetime {
+                unlistedCoverCheck = (UUID(), now)
+            }
+            return zip(items, paths).map { item, path in
+                guard let path,
+                      let covers = inventoried[path]
+                          ?? unlistedFolderCover(path, context: context).map({ [$0] }),
+                      !covers.isEmpty else { return item }
+                var item = item
+                item.artworkSelections = [.init(placement: .poster, references: covers.map { .networkFile($0) })]
+                return item
+            }
         }
+    }
+
+    private func inventoriedFolderCovers(
+        _ paths: [String],
+        context: (accountID: String, credentialRevision: CredentialRevision)
+    ) -> [String: [NetworkArtworkReference]] {
+        var covers: [String: [NetworkArtworkReference]] = [:]
+        let paths = paths.filter { ShareExtraDiscoveryPolicy.folderKind(($0 as NSString).lastPathComponent) == nil }
+        for start in stride(from: 0, to: paths.count, by: 150) {
+            let chunk = Array(paths[start..<min(start + 150, paths.count)])
+            query("SELECT rel_path FROM dir_state WHERE rel_path IN (\(placeholders(chunk.count)));", bind: { stmt in
+                for (offset, path) in chunk.enumerated() { self.bindText(stmt, Int32(offset + 1), path) }
+            }) { stmt in
+                if let path = self.columnText(stmt, 0) { covers[path] = [] }
+            }
+            let ranked = Dictionary(grouping: storedArtworkCandidates(inDirectories: Set(chunk)), by: \.parentDir)
+                .filter { covers[$0.key] != nil }
+                .mapValues { ShareFolderCoverPolicy.covers(in: $0).map(\.relPath) }
+            let files = ranked.values.flatMap { $0 }
+            guard !files.isEmpty else { continue }
+            var references: [String: NetworkArtworkReference] = [:]
+            query("""
+            SELECT 'poster',f.rel_path,f.catalog_artwork_id,f.size,f.modified_at,f.stable_file_id,f.strong_etag,
+                   f.fingerprint,f.content_type,f.width,f.height,0,
+                   f.scan_generation_bound,f.last_scan
+            FROM local_artwork_files f
+            WHERE f.probe_status IN ('pending','unvalidated','validated')
+              AND f.rel_path IN (\(placeholders(files.count)));
+            """, bind: { stmt in
+                for (offset, path) in files.enumerated() { self.bindText(stmt, Int32(offset + 1), path) }
+            }) { stmt in
+                guard let row = self.artworkRow(stmt) else { return }
+                references[row.path] = self.networkArtworkReference(row, context: context)
+            }
+            for (folder, files) in ranked { covers[folder] = files.compactMap { references[$0] } }
+        }
+        return covers
+    }
+
+    /// A cover reference can persist with its item, but the folder path must remain local.
+    private func unlistedFolderCover(
+        _ path: String,
+        context: (accountID: String, credentialRevision: CredentialRevision)
+    ) -> NetworkArtworkReference? {
+        let id = NetworkArtworkReference.folderCoverPrefix + opaqueArtworkRevision(accountID: context.accountID, path: path, fingerprint: "cover")
+        let revision = opaqueArtworkRevision(
+            accountID: context.accountID, path: path, fingerprint: unlistedCoverCheck.revision.uuidString
+        )
+        guard let identity = try? RemoteFileIdentity(kind: .snapshot, value: revision),
+              let representation = try? RemoteFileRepresentation(
+                size: 0, identity: identity, consistency: .changeDetecting
+              ),
+              let reference = try? NetworkArtworkReference(
+                accountID: context.accountID, credentialRevision: context.credentialRevision,
+                catalogArtworkID: id, representation: representation,
+                sourceRevision: revision
+              ) else { return nil }
+        unlistedCoverFolders.setObject(path as NSString, forKey: id as NSString)
+        return reference
+    }
+
+    func unlistedCoverFolder(for reference: NetworkArtworkReference) -> String? {
+        guard let context = artworkReferenceContext,
+              context.accountID == reference.accountID,
+              context.credentialRevision == reference.credentialRevision else { return nil }
+        return unlistedCoverFolders.object(forKey: reference.catalogArtworkID as NSString) as String?
+    }
+
+    private func placeholders(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ",")
     }
 
     @discardableResult
@@ -1350,23 +1381,7 @@ actor ShareCatalogStore {
         guard let context = artworkReferenceContext else {
             return artworkRepo.replaceSelections(itemID: itemID, fields: [], now: Date())
         }
-        struct Row {
-            var placement: ArtworkPlacement
-            var path: String
-            var catalogArtworkID: String
-            var size: Int64
-            var modifiedAt: Date
-            var stableID: String?
-            var etag: String?
-            var fingerprint: String
-            var contentType: String?
-            var width: Int?
-            var height: Int?
-            var rank: Int
-            var scanGenerationBound: Bool
-            var lastScan: Int64
-        }
-        var rows: [Row] = []
+        var rows: [ArtworkRow] = []
         query("""
         SELECT a.placement,f.rel_path,f.catalog_artwork_id,f.size,f.modified_at,f.stable_file_id,f.strong_etag,
                f.fingerprint,f.content_type,f.width,f.height,a.rank,
@@ -1384,21 +1399,7 @@ actor ShareCatalogStore {
           )
         ORDER BY a.placement,a.rank,f.rel_path;
         """, bind: { self.bindText($0, 1, itemID) }) { stmt in
-            guard let placement = self.columnText(stmt, 0).map(ArtworkPlacement.init(rawValue:)),
-                  let path = self.columnText(stmt, 1),
-                  let catalogArtworkID = self.columnText(stmt, 2),
-                  let fingerprint = self.columnText(stmt, 7) else { return }
-            rows.append(.init(
-                placement: placement, path: path, catalogArtworkID: catalogArtworkID,
-                size: sqlite3_column_int64(stmt, 3),
-                modifiedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
-                stableID: self.columnText(stmt, 5), etag: self.columnText(stmt, 6),
-                fingerprint: fingerprint, contentType: self.columnText(stmt, 8),
-                width: self.columnOptInt(stmt, 9), height: self.columnOptInt(stmt, 10),
-                rank: Int(sqlite3_column_int64(stmt, 11)),
-                scanGenerationBound: sqlite3_column_int64(stmt, 12) != 0,
-                lastScan: sqlite3_column_int64(stmt, 13)
-            ))
+            if let row = self.artworkRow(stmt) { rows.append(row) }
         }
         let byPlacement = Dictionary(grouping: rows, by: \.placement)
         var detailOrder: [ShareArtworkRankedCandidate]?
@@ -1424,27 +1425,7 @@ actor ShareCatalogStore {
             let ordered = placement == .detailBackdrop ? (detailOrder ?? ranked) : ranked
             let references = ordered.compactMap { ranked -> ArtworkReference? in
                 guard let row = (byPlacement[placement] ?? []).first(where: { $0.path == ranked.relPath }),
-                      let identity = artworkIdentity(
-                        stableID: row.stableID, etag: row.etag, modifiedAt: row.modifiedAt
-                      ),
-                      let representation = try? RemoteFileRepresentation(
-                        size: row.size, identity: identity, consistency: .changeDetecting
-                      ),
-                      let reference = try? NetworkArtworkReference(
-                        accountID: context.accountID, credentialRevision: context.credentialRevision,
-                        catalogArtworkID: row.catalogArtworkID, representation: representation,
-                        sourceRevision: opaqueArtworkRevision(
-                            accountID: context.accountID,
-                            path: row.path,
-                            fingerprint: artworkSourceFingerprint(
-                                fingerprint: row.fingerprint,
-                                scanGenerationBound: row.scanGenerationBound,
-                                lastScan: row.lastScan
-                            )
-                        ),
-                        contentType: row.contentType,
-                        dimensions: dimensions(width: row.width, height: row.height)
-                      ) else { return nil }
+                      let reference = networkArtworkReference(row, context: context) else { return nil }
                 return .networkFile(reference)
             }
             guard !references.isEmpty,
@@ -1468,6 +1449,14 @@ actor ShareCatalogStore {
         scanGenerationBound ? "\(fingerprint)|scan:\(lastScan)" : fingerprint
     }
 
+    private func artworkRepresentation(
+        size: Int64, stableID: String?, etag: String?, modifiedAt: Date
+    ) -> RemoteFileRepresentation? {
+        artworkIdentity(stableID: stableID, etag: etag, modifiedAt: modifiedAt).flatMap {
+            try? RemoteFileRepresentation(size: size, identity: $0, consistency: .changeDetecting)
+        }
+    }
+
     private func artworkIdentity(stableID: String?, etag: String?, modifiedAt: Date) -> RemoteFileIdentity? {
         if let etag, let identity = try? RemoteFileIdentity(kind: .strongETag, value: etag) { return identity }
         if let stableID, let identity = try? RemoteFileIdentity(kind: .fileIdentifier, value: stableID) { return identity }
@@ -1479,7 +1468,7 @@ actor ShareCatalogStore {
         return try? ArtworkDimensions(width: width, height: height)
     }
 
-    private func opaqueArtworkRevision(accountID: String, path: String, fingerprint: String) -> String {
+    nonisolated func opaqueArtworkRevision(accountID: String, path: String, fingerprint: String) -> String {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in "\(accountID)|\(path)|\(fingerprint)|artwork-v1".utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
@@ -1489,27 +1478,20 @@ actor ShareCatalogStore {
 
     // MARK: - Local NFO / explicit-id sidecar inventory (Step 3)
 
-    /// Bounded retry cap for a sidecar stuck on a TRANSIENT transport failure —
-    /// mirrors `maxEnrichAttempts`'s "bounded, never retried forever" posture.
     static let maxLocalAttempts = 3
 
-    /// One sidecar row read back for the local metadata worker (either the
-    /// scheduled slice's next batch, or the urgent opened-item lookup).
-    /// Insert/update the sidecar inventory discovered by THIS scan's BFS listing.
-    /// A row whose fingerprint is UNCHANGED keeps its `status`/`processed_fingerprint`/
-    /// `local_attempts`/`associated_item_id` (no rereading an unchanged file); a
-    /// changed fingerprint (or a weak-transport row, which has none) resets to
-    /// `pending` so the local worker revisits it.
+    @discardableResult
     func upsertSidecars(
         _ sidecars: [LocalSidecarCandidate],
         scanID: Int64,
+        rereadingWeak: Bool = true,
         now: Date = Date(),
         scanGeneration: UUID? = nil
-    ) async {
+    ) async -> Bool {
         ensureOpen()
         let operationRevision = lifecycleRevision
         guard admits(scanGeneration, lifecycleRevision: operationRevision),
-              db != nil, !sidecars.isEmpty else { return }
+              db != nil, !sidecars.isEmpty else { return false }
         let sql = """
         INSERT INTO local_metadata_files(
           rel_path, parent_dir, basename, kind, size, modified_at,
@@ -1526,17 +1508,17 @@ actor ShareCatalogStore {
           last_scan=excluded.last_scan, fingerprint=excluded.fingerprint,
           scan_generation_bound=excluded.scan_generation_bound,
           status=CASE
-            WHEN excluded.scan_generation_bound=1 THEN 'pending'
+            WHEN excluded.scan_generation_bound=1 AND ?15 THEN 'pending'
             WHEN local_metadata_files.fingerprint IS NOT excluded.fingerprint THEN 'pending'
             ELSE local_metadata_files.status
           END,
           processed_fingerprint=CASE
-            WHEN excluded.scan_generation_bound=1 THEN NULL
+            WHEN excluded.scan_generation_bound=1 AND ?15 THEN NULL
             WHEN local_metadata_files.fingerprint IS NOT excluded.fingerprint THEN NULL
             ELSE local_metadata_files.processed_fingerprint
           END,
           local_attempts=CASE
-            WHEN excluded.scan_generation_bound=1 THEN 0
+            WHEN excluded.scan_generation_bound=1 AND ?15 THEN 0
             WHEN local_metadata_files.fingerprint IS NOT excluded.fingerprint THEN 0
             ELSE local_metadata_files.local_attempts
           END,
@@ -1547,7 +1529,7 @@ actor ShareCatalogStore {
             guard admits(
                 scanGeneration,
                 lifecycleRevision: operationRevision
-            ) else { return }
+            ) else { return false }
             let end = min(index + Self.writeChunkSize, sidecars.count)
             var affectedItemIDs = Set<String>()
             let committed = connection.withImmediateTransaction {
@@ -1579,7 +1561,7 @@ actor ShareCatalogStore {
                         priorFingerprint = self.columnText(existing, 0)
                         priorItemID = self.columnText(existing, 1)
                     }
-                    if hadPriorRow, weakTransport || priorFingerprint != fingerprint {
+                    if hadPriorRow, (weakTransport && rereadingWeak) || priorFingerprint != fingerprint {
                         if let priorItemID { affectedItemIDs.insert(priorItemID) }
                     }
                     sqlite3_reset(stmt)
@@ -1597,13 +1579,14 @@ actor ShareCatalogStore {
                     bindOptText(stmt, 12, fingerprint)
                     sqlite3_bind_int64(stmt, 13, weakTransport ? 1 : 0)
                     sqlite3_bind_double(stmt, 14, now.timeIntervalSince1970)
+                    sqlite3_bind_int64(stmt, 15, rereadingWeak ? 1 : 0)
                     guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
                 }
                 return true
             }
             guard committed else {
                 PlozzLog.boot("share.catalog sidecar upsert rolled back count=\(end - index)")
-                return
+                return false
             }
             for itemID in affectedItemIDs {
                 _ = materializeCachedLocalMetadata(itemID: itemID)
@@ -1611,115 +1594,13 @@ actor ShareCatalogStore {
             index = end
             if index < sidecars.count { await yieldAtWriteChunkBoundary() }
         }
-    }
-
-    /// Drop sidecar inventory/cache rows not seen by `scanID` (a clean full scan
-    /// only — mirrors `pruneNotSeen`), and remove any `localNFO` metadata
-    /// candidate whose winning sidecar disappeared, so external/filename/legacy
-    /// fallback resurfaces immediately at the next read (the read-time overlay
-    /// means no separate "recompute" step is needed).
-    func pruneSidecarsNotSeen(inScan scanID: Int64, scanGeneration: UUID? = nil) async {
-        ensureOpen()
-        guard admits(scanGeneration), db != nil else { return }
-        var stalePaths: [String] = []
-        var affectedItemIDs = Set<String>()
-        query("SELECT rel_path, associated_item_id FROM local_metadata_files WHERE last_scan <> ?;",
-              bind: { sqlite3_bind_int64($0, 1, scanID) }) { stmt in
-            if let p = self.columnText(stmt, 0) { stalePaths.append(p) }
-            if let itemID = self.columnText(stmt, 1) { affectedItemIDs.insert(itemID) }
-        }
-        guard !stalePaths.isEmpty else { return }
-        let committed = connection.withImmediateTransaction {
-            var del: OpaquePointer?
-            guard sqlite3_prepare_v2(
-                db,
-                "DELETE FROM local_metadata_files WHERE last_scan <> ?;",
-                -1,
-                &del,
-                nil
-            ) == SQLITE_OK else { return false }
-            sqlite3_bind_int64(del, 1, scanID)
-            let inventoryDeleted = sqlite3_step(del) == SQLITE_DONE
-            sqlite3_finalize(del)
-            guard inventoryDeleted else { return false }
-
-            let placeholders = Array(
-                repeating: "?",
-                count: stalePaths.count
-            ).joined(separator: ",")
-            var delValues: OpaquePointer?
-            guard sqlite3_prepare_v2(
-                db,
-                """
-                DELETE FROM local_metadata_file_values
-                WHERE rel_path IN (\(placeholders));
-                """,
-                -1,
-                &delValues,
-                nil
-            ) == SQLITE_OK else { return false }
-            for (offset, path) in stalePaths.enumerated() {
-                bindText(delValues, Int32(offset + 1), path)
-            }
-            let valuesDeleted = sqlite3_step(delValues) == SQLITE_DONE
-            sqlite3_finalize(delValues)
-            return valuesDeleted
-        }
-        guard committed else { return }
-        for itemID in affectedItemIDs {
-            _ = materializeCachedLocalMetadata(itemID: itemID)
-        }
+        return true
     }
 
     // MARK: - Atomic clean-scan finalization (Batch 5)
 
-    /// Finalize a CLEAN (no listing failure) full scan in ONE synchronous
-    /// `BEGIN IMMEDIATE` transaction. Replaces the former sequence of independent
-    /// single-statement/own-transaction passes (`preserveMovieAliasesBeforePrune`
-    /// → `pruneNotSeen` → `pruneSidecarsNotSeen` → `rebuildMovieGroups` →
-    /// `reconcileSidecarAssociations` → `materializeFilenameProviderIDs`). That
-    /// sequence deleted assets without ever removing the `enrichment`/
-    /// `metadata_values`/`metadata_enrichment_state` rows they left behind, so a
-    /// later reuse of the same path or series key resurrected stale ids/artwork/
-    /// completed state; it could also be interrupted between passes, leaving a
-    /// half-pruned catalog. Every phase here commits atomically: after `COMMIT`
-    /// every readable item already exposes the correct surviving local/filename/
-    /// external fallback, and no orphan row can resurface. Partial/cancelled scans
-    /// never call this. Transport-free and never yields the actor.
-    ///
-    /// `failurePoint` is test-only; forcing a failure after any phase must roll the
-    /// whole transaction back so a reopen sees the complete old or complete
-    /// corrected state, never a partial mutation.
-    /// Whether a completed pass found the catalog **materially unchanged**, so the
-    /// expensive clean-scan reconciliation can be skipped entirely.
-    ///
-    /// `finalizeCleanScan` prunes orphans, regroups movies, recomputes sidecar
-    /// associations and rematerializes every projection — in one transaction, on
-    /// every clean pass. Measured on device it was the single largest remaining
-    /// cost of scanning an unchanged share, larger than the network walk and the
-    /// writes combined. None of it can produce a different result when no row
-    /// arrived and none went away.
-    ///
-    /// Two cheap counts decide it, and they are only *jointly* sufficient:
-    ///
-    ///  * nothing is stale in **any** scan-scoped table — no row missed this
-    ///    pass's stamp, so nothing would be pruned;
-    ///  * the catalog is the same size as before the walk — so nothing was added.
-    ///
-    /// Every scan-scoped table has to be checked, not just `assets`. Deleting a
-    /// sidecar or a poster leaves the asset count untouched while orphaning a row
-    /// in `local_metadata_files` / `local_artwork_files`, and skipping the
-    /// reconciliation then strands metadata the file no longer supplies — caught
-    /// by `testDeletingExactSidecarReusesUnchangedGenericCacheAsFallback`.
-    ///
-    /// Either alone is not enough: a pass that added one file and lost another
-    /// leaves the size unchanged, and staleness alone says nothing about
-    /// additions.
-    ///
-    /// A file replaced *in place* (same path, new size or mtime) is deliberately
-    /// not treated as a change here. Its row is updated by the upsert either way,
-    /// and everything the reconciliation derives — grouping, series keys,
-    /// projections — comes from the path, which did not move.
+    /// Equal counts can hide a simultaneous addition and deletion. Check every scan table for
+    /// stale rows, since removing artwork or a sidecar leaves asset counts unchanged.
     func isMateriallyUnchanged(
         inScan scanID: Int64,
         priorAssetCount: Int,
@@ -1756,31 +1637,24 @@ actor ShareCatalogStore {
                 !Task.isCancelled
             }
 
-            // P0 — Preserve a soon-to-be-removed movie version's aliases (captured
-            // from the pre-delete catalog) so its legacy file id still resolves.
             guard stillCurrent(),
                   scanWriter.preserveMovieAliasesInTransaction() else { return false }
 
-            // P1 — Drop assets no longer present on the share.
             guard stillCurrent(),
                   scanWriter.deleteWhereStale(table: "assets", scanID: scanID),
                   failurePoint != .afterAssetDelete else { return false }
 
-            // P2 — Recompute movie group keys on the surviving assets.
             guard stillCurrent(),
                   scanWriter.regroupMoviesInTransaction(),
                   failurePoint != .afterMovieRegroup else { return false }
 
-            // Extras are scan-scoped but never assets.
             guard stillCurrent(),
                   extraRepo.finalizeCleanScan(scanID: scanID) else { return false }
 
-            // P3 — Delete orphan enrichment/metadata rows.
             guard stillCurrent(),
                   enrichmentRepo.deleteOrphanMetadataInTransaction(),
                   failurePoint != .afterOrphanMetadataCleanup else { return false }
 
-            // P4 — Delete vanished sidecar inventory and value-cache rows.
             let orphanedSidecarItemIDs =
                 scanWriter.staleSidecarAssociatedItemIDs(scanID: scanID)
             guard stillCurrent(),
@@ -1797,21 +1671,17 @@ actor ShareCatalogStore {
                       """),
                   failurePoint != .afterSidecarCleanup else { return false }
 
-            // Local artwork is a separate source lane.
             guard stillCurrent(),
                   finalizeArtworkInTransaction(scanID: scanID) else { return false }
 
-            // P5 — Clean only dead alias/reconciliation rows.
             guard stillCurrent(),
                   scanWriter.cleanDeadAliasesInTransaction(),
                   failurePoint != .afterAliasCleanup else { return false }
 
-            // P6 — Recompute surviving sidecar associations.
             let association = recomputeSidecarAssociationsInTransaction()
             guard stillCurrent(), association.ok,
                   failurePoint != .afterAssociationRecompute else { return false }
 
-            // P7 — Rematerialize local NFO winners for every affected item.
             for itemID in association.affectedItemIDs
                 .union(orphanedSidecarItemIDs)
                 .sorted() {
@@ -1822,17 +1692,12 @@ actor ShareCatalogStore {
             }
             guard failurePoint != .afterWinnerRematerialize else { return false }
 
-            // P8 — Rematerialize the filename/explicit-id projection.
             return stillCurrent()
                 && repairFilenameProviderIDsInTransaction()
                 && failurePoint != .afterFilenameProjection
         }
     }
 
-    /// P6 helper: the association recompute of `reconcileSidecarAssociations` with
-    /// no per-item materialize and no yield — it only updates `associated_item_id`/
-    /// `status` for every sidecar and returns the affected item ids so the caller
-    /// rematerializes their winners in the same transaction.
     private func recomputeSidecarAssociationsInTransaction() -> (ok: Bool, affectedItemIDs: Set<String>) {
         var files: [PendingLocalMetadataFile] = []
         query("SELECT \(LocalMetadataRepository.pendingLocalMetadataFileColumns) FROM local_metadata_files ORDER BY rel_path;") { stmt in
@@ -1874,8 +1739,6 @@ actor ShareCatalogStore {
         return (true, affected)
     }
 
-    /// Transaction-bound twin of `materializeCachedLocalMetadata` — assumes an
-    /// ambient transaction (no nested `BEGIN`), for use inside `finalizeCleanScan`.
     @discardableResult
     private func materializeCachedLocalMetadataInTransaction(itemID: String) -> Bool {
         guard db != nil, normalizedMetadataReady else { return false }
@@ -1896,18 +1759,12 @@ actor ShareCatalogStore {
         )
     }
 
-    /// The next bounded slice of pending sidecars for the scheduled background
-    /// pass, oldest-scanned first.
     func pendingLocalMetadataFiles(limit: Int) -> [PendingLocalMetadataFile] {
         ensureOpen()
         guard db != nil else { return [] }
         return localRepo.pendingLocalMetadataFiles(limit: limit, maxAttempts: Self.maxLocalAttempts)
     }
 
-    /// Whether ANY pending/retryable sidecar would associate with `itemID` — the
-    /// urgent opened-item path's signal to promote local work ahead of external
-    /// fast-track. Discovers the association even before the batch worker has
-    /// ever visited this item (see `candidateSidecars`).
     func pendingLocalMetadataFile(forItemID itemID: String) -> PendingLocalMetadataFile? {
         candidateSidecars(forItemID: itemID).first {
             $0.attempts < Self.maxLocalAttempts
@@ -1920,11 +1777,6 @@ actor ShareCatalogStore {
         return localRepo.sidecarStatus(relPath: relPath)
     }
 
-    /// Every sidecar row that WOULD associate with `itemID` under the
-    /// deterministic association rules (movie stem > movie.nfo fill-missing;
-    /// tvshow.nfo by metadata root; episode stem), regardless of current
-    /// processing status. Used both to discover urgent work and (by the worker)
-    /// to combine cached per-sidecar values before writing one winning candidate.
     func candidateSidecars(forItemID itemID: String) -> [PendingLocalMetadataFile] {
         ensureOpen()
         guard db != nil else { return [] }
@@ -1999,19 +1851,19 @@ actor ShareCatalogStore {
         return out.filter { seen.insert($0.relPath).inserted }
     }
 
-    /// Movie files directly inside `dir` form exactly ONE logical group — the
-    /// requirement for a `movie.nfo` there to apply — return that group's
-    /// representative (`MIN(rel_path)`) file, else `nil` (no movies, or more than
-    /// one distinct group: ambiguous).
     func unambiguousMovieGroupRepresentative(inDirectory dir: String) -> String? {  // l10n:content — SQL query text embedded in the function body, not user-facing prose
         ensureOpen()
         guard db != nil else { return nil }
         var repsByGroup: [String: String] = [:]
         query("""
         SELECT rel_path, movie_key, movie_group_key FROM assets
-        WHERE library='movies' AND kind='movie'
-          AND (substr(rel_path,1,length(rel_path)-length(basename)-1)=? OR metadata_root=?);
-        """, bind: { self.bindText($0, 1, dir); self.bindText($0, 2, dir) }) { stmt in
+        WHERE +library='movies' AND +kind='movie'
+          AND ((rel_path > ? AND rel_path < ?) OR metadata_root=?);
+        """, bind: {
+            self.bindText($0, 1, dir.isEmpty ? "" : "\(dir)/")
+            self.bindText($0, 2, dir.isEmpty ? "\u{10FFFF}" : "\(dir)0")
+            self.bindText($0, 3, dir)
+        }) { stmt in
             guard let relPath = self.columnText(stmt, 0),
                   ShareBluRayFolder.metadataDirectory(relPath) == dir else { return }
             let key = self.columnText(stmt, 2) ?? self.columnText(stmt, 1) ?? relPath
@@ -2022,9 +1874,6 @@ actor ShareCatalogStore {
         return repsByGroup.values.first
     }
 
-    /// The movie group's representative (`MIN(rel_path)`) file for ANY member's
-    /// relPath — the id local movie writes always target (mirrors the external
-    /// enrichment convention, which projection reads only via this same id).
     func movieGroupRepresentativeRelPath(forMemberRelPath relPath: String) -> String {  // l10n:content — SQL query text embedded in the function body, not user-facing prose
         ensureOpen()
         guard db != nil else { return relPath }
@@ -2040,8 +1889,6 @@ actor ShareCatalogStore {
         return rep ?? relPath
     }
 
-    /// The series whose persisted `metadata_root` equals `root` — how a
-    /// `tvshow.nfo` resolves to its series.
     func seriesKey(forMetadataRoot root: String) -> String? {  // l10n:content — SQL query text embedded in the function body, not user-facing prose
         ensureOpen()
         guard db != nil else { return nil }
@@ -2051,10 +1898,6 @@ actor ShareCatalogStore {
         return key
     }
 
-    /// Reconcile sidecar-to-item associations after a clean scan changes the
-    /// asset topology. Parsed caches move (or stop applying) without a reread;
-    /// a formerly ambiguous, never-parsed sidecar becomes pending when its
-    /// directory is now unambiguous.
     func reconcileSidecarAssociations(scanGeneration: UUID? = nil) async {
         ensureOpen()
         let operationRevision = lifecycleRevision
@@ -2136,9 +1979,6 @@ actor ShareCatalogStore {
         return facts
     }
 
-    /// Persist ONE sidecar's raw parsed field cache (`local_metadata_file_values`)
-    /// so a later reassociation (a sibling sidecar removed) can reuse an
-    /// unchanged file's values without rereading it.
     func writeSidecarValueCache(relPath: String, fields: [MetadataField: String]) -> Bool {
         ensureOpen()
         guard db != nil else { return false }
@@ -2157,16 +1997,12 @@ actor ShareCatalogStore {
         return localRepo.clearSidecarValueCache(relPath: relPath)
     }
 
-    /// The cached parsed field values for one sidecar (`nil` when never cached).
     func sidecarValueCache(relPath: String) -> [MetadataField: String] {
         ensureOpen()
         guard db != nil else { return [:] }
         return localRepo.sidecarValueCache(relPath: relPath)
     }
 
-    /// Rebuild the complete local-NFO lane for an item from currently associated,
-    /// successfully parsed sidecars. Replacing the whole lane lets removed fields
-    /// and deleted/invalid sidecars reveal surviving generic or external fallback.
     @discardableResult
     func materializeCachedLocalMetadata(itemID: String) -> Bool {
         ensureOpen()
@@ -2241,11 +2077,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Mark a sidecar's TERMINAL processing outcome for its current fingerprint
-    /// (parsed / malformed / oversized / ambiguous). Unchanged terminal files are
-    /// never rereleased. `associatedItemID` is recorded even for a
-    /// malformed/ambiguous outcome (nil there) so the urgent path can tell "no
-    /// association" from "not processed yet".
     @discardableResult
     func markSidecarProcessed(
         relPath: String,
@@ -2263,14 +2094,6 @@ actor ShareCatalogStore {
         )
     }
 
-    /// Reread already-indexed NFOs exactly once after a parser-rule upgrade: mark
-    /// every terminally-processed sidecar whose stored `parser_version` predates the
-    /// current `ShareNFOParser.parserVersion` (or was never stamped) back to
-    /// `pending`, so the local enricher reparses it under the corrected rules and
-    /// restamps the new version. Idempotent — a row already at the current version,
-    /// or one still `pending` (e.g. freshly inventoried this scan), is untouched, so
-    /// the reread happens once, not on every scan. Touches no external/local-version
-    /// state and forces no resolver call.
     @discardableResult
     func markSidecarsPendingForParserUpgrade(to version: Int = ShareNFOParser.parserVersion) -> Int {
         ensureOpen()
@@ -2278,8 +2101,6 @@ actor ShareCatalogStore {
         return localRepo.markSidecarsPendingForParserUpgrade(to: version)
     }
 
-    /// Record a TRANSIENT transport failure: stays `pending`, bumps the bounded
-    /// retry counter, never fabricates a successful local version.
     @discardableResult
     func markSidecarTransientFailure(relPath: String) -> Bool {
         ensureOpen()
@@ -2308,10 +2129,6 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Transaction-bound core of `replaceLocalNFOMetadata` — assumes an ambient
-    /// transaction (no nested `BEGIN`/`COMMIT`), so the clean-scan transaction can
-    /// call it directly. Replaces the whole `localNFO` lane for one item. Returns
-    /// false without committing on any SQLite failure; the caller owns rollback.
     @discardableResult
     private func replaceLocalNFOMetadataInTransaction(
         itemID: String,
@@ -2328,11 +2145,6 @@ actor ShareCatalogStore {
         return true
     }
 
-    /// Local scheduling state — read/written ONLY by the local worker, entirely
-    /// independent of `external_version`/`external_attempts` (see
-    /// `writeEnrichmentState` for the external side). A local write NEVER touches
-    /// the external columns, so it can't make an already-current external state
-    /// pending, and vice versa.
     @discardableResult
     func writeLocalEnrichmentState(itemID: String, version: Int, attempts: Int) -> Bool {
         ensureOpen()
@@ -2392,31 +2204,18 @@ actor ShareCatalogStore {
         return rematerialized
     }
 
-    /// Persisted explicit filename/folder provider ids for an asset (populated by
-    /// the scanner from pure path parsing — see `CatalogAsset.explicitProviderIDs`).
     func explicitProviderIDs(relPath: String) -> [String: String] {
         ensureOpen()
         guard db != nil else { return [:] }
         return enrichmentRepo.explicitProviderIDs(relPath: relPath)
     }
 
-    /// Already-persisted local (NFO/filename) provider ids for `itemID`, seeded
-    /// into the external resolver request so it can skip fuzzy title-based
-    /// discovery where the provider supports exact-id resolution (see
-    /// `ShareEnrichRequest.knownProviderIDs`).
     func localProviderIDs(forItemID itemID: String) -> [String: String] {
         ensureOpen()
         guard db != nil else { return [:] }
         return enrichmentRepo.localProviderIDs(forItemID: itemID)
     }
 
-    /// Materializes `filename`-sourced provider-id candidates from persisted
-    /// EXPLICIT path ids (`assets.explicit_ids_json`) into `metadata_values`, so
-    /// filename/folder ids participate in the SAME priority-based read-time
-    /// overlay as NFO ids (see `withLocalOverlay`). Pure computation over
-    /// already-persisted asset data — no transport read. Called once per clean
-    /// scan (see `ShareScanner.scan()`); idempotent, so a partial/skipped run
-    /// (e.g. cancellation) simply catches up on the next clean scan.
     func materializeFilenameProviderIDs(scanGeneration: UUID? = nil) async {
         ensureOpen()
         guard admits(scanGeneration), db != nil else { return }
@@ -2430,18 +2229,10 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Transaction-bound core of `repairFilenameProviderIDs` — computes the flat
-    /// filename/explicit-id projection from the surviving assets and rewrites the
-    /// `source='filename'` lane, assuming an ambient transaction (no nested
-    /// `BEGIN`/`COMMIT`). Whole-catalog and idempotent. Returns false without
-    /// committing on any SQLite failure; the caller owns rollback.
     @discardableResult
     private func repairFilenameProviderIDsInTransaction() -> Bool {
         guard db != nil, normalizedMetadataReady else { return false }
         var materialized: [String: [String: String]] = [:]
-        // Movies: the explicit ids of the GROUP's representative file (or, when
-        // absent there, the first member in deterministic path order) apply to
-        // the group's representative item id.
         struct MovieRow { var relPath: String; var groupKey: String; var explicitJSON: String? }
         var movieRows: [MovieRow] = []
         query("""
@@ -2454,7 +2245,6 @@ actor ShareCatalogStore {
         let movieRowsByGroup = Dictionary(grouping: movieRows, by: \.groupKey)
         var representatives: [String: String] = [:]
         if !movieRows.isEmpty {
-            // Resolve all representatives once, including members without explicit IDs.
             query("""
             SELECT COALESCE(movie_group_key, movie_key), MIN(rel_path) FROM assets
             WHERE library='movies' AND kind='movie'
@@ -2474,8 +2264,6 @@ actor ShareCatalogStore {
             materialized[ShareCatalogID.file(representatives[groupKey] ?? fallbackPath)] = ids
         }
 
-        // Series: the explicit ids of ANY episode's path (usually a shared show-
-        // folder tag) apply to the series id.
         struct SeriesRow { var seriesKey: String; var explicitJSON: String? }
         var seriesRows: [SeriesRow] = []
         query("""
@@ -2534,8 +2322,6 @@ actor ShareCatalogStore {
 
     // MARK: - Enrichment (scan-time metadata resolution, persisted)
 
-    /// Logical items (movies + series) with no enrichment row at `version` yet,
-    /// oldest-discovered first so a fresh library fills in a sensible order.
     func pendingEnrichment(
         version: Int,
         limit: Int,
@@ -2546,9 +2332,6 @@ actor ShareCatalogStore {
         return enrichmentRepo.pendingEnrichment(version: version, limit: limit, passStartedAt: passStartedAt)
     }
 
-    /// Total logical movies + series currently eligible for enrichment. Used only
-    /// when a sliced pass begins so progress can retain one stable total across
-    /// several short scheduler slices without loading the whole backlog into memory.
     func pendingEnrichmentCount(
         version: Int,
         discoveredBefore: Date? = nil
@@ -2558,23 +2341,11 @@ actor ShareCatalogStore {
         return enrichmentRepo.pendingEnrichmentCount(version: version, discoveredBefore: discoveredBefore)
     }
 
-    /// The pending-enrichment request for a SINGLE catalog id (the item a user just
-    /// opened), or `nil` when it's already enriched at `version`, isn't a logical
-    /// movie/series, or is unknown. Lets the provider jump the viewed item to the
-    /// front of the enrichment queue so its art/overview/ids persist promptly.
     func pendingEnrichment(forItemID id: String, version: Int) -> PendingEnrichment? {
         ensureOpen()
         return readQueries.pendingEnrichment(forItemID: id, version: version)
     }
 
-    /// Whether the fast-track path should leave `id` alone for now because the
-    /// providers were already asked about it recently and had nothing usable.
-    ///
-    /// Resolves through ``pendingEnrichment(forItemID:version:)`` first so the
-    /// cooldown is read against the row the enricher would actually write — a
-    /// logical movie enriches its *representative* file, not the movie id.
-    /// Answers `false` when nothing is pending, leaving the existing no-op path
-    /// (already-enriched items) exactly as it was.
     func fastTrackEnrichmentIsCoolingDown(itemID id: String, version: Int, now: Date = Date()) -> Bool {
         ensureOpen()
         guard let pending = readQueries.pendingEnrichment(forItemID: id, version: version) else {
@@ -2587,19 +2358,6 @@ actor ShareCatalogStore {
         )
     }
 
-    /// Persist one item's enrichment, **merging** onto any existing row so a later
-    /// sparse/transient result can never erase richer ids/art already stored (a
-    /// fast-track `enrichOne` racing the background drain, or a partial source
-    /// outage). An **unusable** resolve (no ids/overview/art — usually a transient
-    /// rate-limit or timeout) is NOT settled at `version`: it bumps an attempt
-    /// counter and is stored with a sentinel version so it stays pending and the
-    /// next pass retries it, up to `maxEnrichAttempts`, after which it's settled as
-    /// a genuine miss (bounded, never retried forever). A usable result settles
-    /// immediately. Returns `false` if the row could not be written.
-    ///
-    /// When strong anime ids (AniList/MAL) resolve for a series currently filed
-    /// under TV, all its assets are reclassified to Anime — the Phase-2 "anime
-    /// confirmed once ids resolve" correction.
     @discardableResult
     func saveEnrichment(
         itemID: String,
@@ -2611,8 +2369,6 @@ actor ShareCatalogStore {
     ) -> Bool {
         ensureOpen()
         guard db != nil, normalizedMetadataReady else { return false }
-        // A reclassification can land while the resolver is awaiting the network.
-        // Check the inputs that actually went to the provider on this same actor turn.
         if let expected, readQueries.enrichmentCandidate(forItemID: itemID) != expected.pending
             || enrichmentRequest(for: expected.pending) != expected.request {
             PlozzLog.boot("share.catalog discarded superseded metadata lookup")
@@ -2621,13 +2377,8 @@ actor ShareCatalogStore {
         var record = record
         record.inferLegacyProvenanceForMissingFields()
 
-        // Merge onto the existing row (if any) so a sparse write never clobbers
-        // richer data — but ONLY within the same enrichment version. A version bump
-        // means the resolver logic changed (often to CORRECT a wrong match), so its
-        // result must fully REPLACE the old row rather than union with it; otherwise
-        // stale artwork from a previous wrong match survives (e.g. a "TP" abbreviation
-        // that once resolved TAP Portugal's logo would persist under the corrected
-        // "The Punisher"). A usable fresh result at a new version is authoritative.
+        // An incompatible resolver version can correct a wrong match. Merging across
+        // versions can preserve the wrong title’s artwork or IDs.
         let prior = enrichmentRepo.enrichmentVersionAndAttempts(itemID: itemID)
         let compatibleVersions = EnrichmentRepository.compatibleVersions(for: version)
         let compatiblePrior = prior.flatMap { compatibleVersions.contains($0.version) ? $0 : nil }
@@ -2635,17 +2386,9 @@ actor ShareCatalogStore {
         let merged = isReResolveAfterBump
             ? record
             : EnrichmentRepository.merged(existing: readQueries.enrichmentRow(itemID: itemID), new: record)
-        // Attempt budget is PER VERSION: a future `ShareEnricher.version` bump (the
-        // mechanism to re-enrich everything with improved sources) resets the budget
-        // so a previously-exhausted miss gets the full retry count again, not one.
-        // Within the same version the count accrues as before.
         let priorAttempts = compatiblePrior?.attempts ?? 0
-        // The budget belongs to the BACKLOG. The fast-track path deliberately
-        // ignores the cap (an item the user opened deserves another look) and is
-        // limited instead by its own cooldown, so letting it spend the counter
-        // would let browsing exhaust an item the background never tried — and did:
-        // field catalogs reached 55-72 attempts against a cap of 3, locking those
-        // items out of the backlog entirely.
+        // Browsing can trigger fast-track lookups, so charging them to the backlog can
+        // exhaust retries before background enrichment runs.
         let attempts: Int
         if merged.isUsable {
             attempts = 0
@@ -2655,8 +2398,6 @@ actor ShareCatalogStore {
             attempts = priorAttempts
         }
 
-        // A catalog whose migration failed never gained `cast_json`; naming it would
-        // fail the whole write, so such a catalog keeps persisting everything else.
         let hasCastColumn = connection.hasColumn(table: "enrichment", column: "cast_json")
         let castColumns = hasCastColumn ? ", cast_json" : ""
         let castPlaceholder = hasCastColumn ? ",?" : ""
@@ -2778,7 +2519,6 @@ actor ShareCatalogStore {
         return sqlite3_step(stmt) == SQLITE_DONE
     }
 
-    /// JSON (de)serialization for persisted columns, used by the write/scan paths.
     private func encodeJSON<T: Encodable>(_ value: T?) -> String? {
         CatalogJSON.encode(value)
     }
@@ -2787,32 +2527,23 @@ actor ShareCatalogStore {
     }
 
     // MARK: - Read path (build MediaItems)
-    //
-    // Read/query composition and item building live in `CatalogReadQueries` — a pure,
-    // transaction-free helper over the same actor-confined `CatalogConnection`. The
-    // store's public read API forwards there after `ensureOpen()`; the detailed
-    // SQL/rationale comments live with each method in `CatalogReadQueries.swift`.
 
-    /// Whether the catalog has any indexed content yet (false on a fresh share).
     func isEmpty() async -> Bool {
         await withCatalogRead(unavailable: true) { readQueries.isEmpty() }
     }
 
-    /// Per-library counts so `libraries()` can hide an indexed library with no content.
     func libraryCounts() async -> (movies: Int, tvSeries: Int, animeSeries: Int) {
         await withCatalogRead(unavailable: (0, 0, 0)) {
             readQueries.libraryCounts()
         }
     }
 
-    /// Per-source provenance-row counts (Step 6 diagnostics). Lazy/on-demand.
     func metadataCountPerSource() async -> [MetadataSource: Int] {
         await withCatalogRead(unavailable: [:]) {
             readQueries.metadataCountPerSource()
         }
     }
 
-    /// Recently added: movies + one entry per series, newest first (Home hot path).
     func latest(limit: Int) async -> [MediaItem] {
         await withCatalogRead(unavailable: []) { readQueries.latest(limit: limit) }
     }
@@ -2824,7 +2555,6 @@ actor ShareCatalogStore {
         return readQueries.latest(limit: .max, libraries: libraries)
     }
 
-    /// Free-text search across movie and series titles.
     func search(query q: String, limit: Int) async -> [MediaItem] {
         await search(query: q, limit: limit, in: CatalogLibrary.allCases)
     }
@@ -2835,14 +2565,12 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Movie items for the Movies grid (paged, grouped, enrichment overlaid).
     func movies(offset: Int, limit: Int) async -> [MediaItem] {
         await withCatalogRead(unavailable: []) {
             readQueries.movies(offset: offset, limit: limit)
         }
     }
 
-    /// Movie items using the same sort descriptor advertised by `ShareProvider`.
     func movies(
         offset: Int,
         limit: Int,
@@ -2853,14 +2581,12 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Distinct series items for a TV/Anime library, alphabetical (paged).
     func series(in library: CatalogLibrary, offset: Int, limit: Int) async -> [MediaItem] {
         await withCatalogRead(unavailable: []) {
             readQueries.series(in: library, offset: offset, limit: limit)
         }
     }
 
-    /// Distinct series using the same sort descriptor advertised by `ShareProvider`.
     func series(
         in library: CatalogLibrary,
         offset: Int,
@@ -2872,27 +2598,22 @@ actor ShareCatalogStore {
         }
     }
 
-    /// Exact number of distinct logical movies (for the grid's `totalCount`).
     func movieCount() async -> Int {
         await withCatalogRead(unavailable: 0) { readQueries.movieCount() }
     }
 
-    /// Exact number of distinct series in a TV/Anime library (zero for movies).
     func seriesCount(in library: CatalogLibrary) async -> Int {
         await withCatalogRead(unavailable: 0) {
             readQueries.seriesCount(in: library)
         }
     }
 
-    /// Season container items for a series.
     func seasons(seriesKey: String) async -> [MediaItem] {
         await withCatalogRead(unavailable: []) {
             readQueries.seasons(seriesKey: seriesKey)
         }
     }
 
-    /// Every episode file in a series, keyed for watch-state lookup and grouped by
-    /// season and logical episode, so season containers can carry rolled-up state.
     func episodeWatchIdentities(seriesKey: String) async -> [(season: Int, logicalKey: String, fileID: String)] {
         await withCatalogRead(unavailable: []) {
             readQueries.episodeWatchIdentities(seriesKey: seriesKey)
@@ -2931,14 +2652,12 @@ actor ShareCatalogStore {
         return readQueries.libraryQueryEpisodes(in: library, offset: offset, limit: limit)
     }
 
-    /// On-disk episode-title fingerprints for content-based series disambiguation.
     func episodeTitleHints(seriesKey: String, limit: Int = 12) -> [(season: Int, episode: Int, title: String)] {
         ensureOpen()
         guard db != nil else { return [] }
         return readQueries.episodeTitleHints(seriesKey: seriesKey, limit: limit)
     }
 
-    /// Distinct richer FILENAME-derived series titles (extra TVDB search candidates).
     func seriesSearchTitleAlternates(seriesKey: String, storedTitle: String, sampleLimit: Int = 24) -> [String] {
         ensureOpen()
         guard db != nil else { return [] }
@@ -2949,21 +2668,18 @@ actor ShareCatalogStore {
         )
     }
 
-    /// The explicit TheTVDB id a series' folder/filenames declared via `[tvdb-####]`.
     func seriesEmbeddedTVDBID(seriesKey: String) -> String? {
         ensureOpen()
         guard db != nil else { return nil }
         return readQueries.seriesEmbeddedTVDBID(seriesKey: seriesKey)
     }
 
-    /// Episode items for one season of a series.
     func episodes(seriesKey: String, season: Int) async -> [MediaItem] {
         await withCatalogRead(unavailable: []) {
             readQueries.episodes(seriesKey: seriesKey, season: season)
         }
     }
 
-    /// Resolve any catalog id to a rich `MediaItem`, or `nil` if unknown here.
     func item(id: String) async -> MediaItem? {
         await withCatalogRead(unavailable: nil) { readQueries.item(id: id) }
     }
@@ -2980,35 +2696,28 @@ actor ShareCatalogStore {
         }
     }
 
-    /// The best default file to play for a logical movie when no version is named.
     func defaultMovieRelPath(forKey key: String) async -> String? {
         await withCatalogRead(unavailable: nil) {
             readQueries.defaultMovieRelPath(forKey: key)
         }
     }
 
-    /// Canonical watch-state id for a leaf id (folds movie files into `movie:<key>`).
     func canonicalItemID(_ id: String) async -> String {
         await withCatalogRead(unavailable: id) { readQueries.canonicalItemID(id) }
     }
 
-    /// Stored watch-state ids for the requested items, mapped to their canonical ids.
     func watchStateAliases(for itemIDs: [String]) async -> [String: String] {
         await withCatalogRead(unavailable: [:]) {
             readQueries.watchStateAliases(for: itemIDs)
         }
     }
 
-    /// Whether a legacy/raw `f:` id still has a live catalog row.
     func containsFileAsset(id: String) async -> Bool {
         await withCatalogRead(unavailable: false) {
             readQueries.containsFileAsset(id: id)
         }
     }
 
-    /// Catalog-backed projection of a live raw-directory listing. The helper
-    /// batches path evidence reads and remains conservative about replacing
-    /// physical folders with logical catalog containers.
     func browseItems(_ items: [MediaItem]) async -> [MediaItem] {
         await withCatalogRead(unavailable: items) {
             ShareCatalogBrowseProjection(connection: connection).project(
@@ -3039,17 +2748,9 @@ actor ShareCatalogStore {
     }
 
     // MARK: - Small SQLite helpers
-    //
-    // Thin forwarders onto the actor-confined `CatalogConnection`, kept so the store's
-    // remaining write/scan call sites stay unchanged while the raw SQLite mechanics
-    // live on the connection.
 
     @discardableResult
     private func exec(_ sql: String) -> Bool { connection.exec(sql) }
-
-    private func hasColumn(table: String, column: String) -> Bool {
-        connection.hasColumn(table: table, column: column)
-    }
 
     private func query(_ sql: String, bind: (OpaquePointer?) -> Void = { _ in }, row: (OpaquePointer?) -> Void) {
         connection.query(sql, bind: bind, row: row)
@@ -3090,95 +2791,17 @@ actor ShareCatalogStore {
 
 
 // MARK: - Incremental scan support (directory state)
-//
-// A full share walk lists every directory over the network. On a large library
-// that is minutes of work and, measured on an iPad, ~1.7 CPU cores — repeated on
-// every scan even when nothing on the share changed. A profile of an idle app
-// showed the walk was essentially all of the app's power draw (the app is
-// otherwise ~0.01 cores at rest).
-//
-// Directory mtime is the standard way out, and is what Plex/Jellyfin call a
-// "fast scan": a directory's modification time changes when its DIRECT children
-// are added, removed or renamed, so a folder whose mtime is unchanged does not
-// need to be listed again.
-//
-// Two properties this deliberately preserves:
-//
-//  * **Depth.** A directory's mtime says nothing about changes deeper in the
-//    tree, so an unchanged folder is NOT skipped wholesale — we skip its listing
-//    and still descend into the subdirectories we already know about. The saving
-//    is the network round trip, which is the expensive part.
-//  * **Prune safety.** `pruneNotSeen` deletes anything whose `last_scan` isn't
-//    the current scan id, so a skipped directory's rows must still be stamped or
-//    the walk would delete content that is present. `touchDirectoryContents`
-//    does exactly that, in SQL, without touching the network.
+// A directory’s mtime says nothing about deeper changes. Even when skipping its listing, visit
+// known subdirectories and stamp direct children so pruning keeps them.
 extension ShareCatalogStore {
 
-    /// Every directory's last-recorded mtime, loaded once per scan.
-    ///
-    /// Returned as a dictionary rather than queried per directory so a walk pays
-    /// one query instead of one per folder.
-    /// Directory mtimes recorded by the last scan that COMPLETED, and only those.
-    ///
-    /// A directory's mtime is recorded when it is listed, but its children are
-    /// walked afterwards — so if a scan dies in between, the parent is recorded
-    /// while part of its subtree never is. Trusting that row later would skip the
-    /// parent, ask for its recorded children, get an INCOMPLETE set, never visit
-    /// the rest of the subtree, and then prune those files as missing.
-    ///
-    /// That is not hypothetical: it deleted ~3,500 rows from a 13,818-file catalog
-    /// on the first device run. Restricting to a completed scan's rows makes the
-    /// invariant explicit — a directory is only skippable if a scan that walked
-    /// its ENTIRE subtree recorded it.
-    /// Recorded directory mtimes as **raw seconds since 1970** — the exact values
-    /// persisted, never rebuilt into `Date`.
-    ///
-    /// The type is the fix. These are compared for equality against the mtime a
-    /// listing reports, and a `Date` reconstructed from storage can't be compared
-    /// to one built by a transport: `Date` counts from 2001 internally, so the
-    /// round trip through `timeIntervalSince1970` adds and subtracts 978307200,
-    /// which costs about nine significant digits of a double. Whole-second values
-    /// survive that exactly; sub-second ones fail roughly half the time —
-    /// measured at 46% over random offsets. Every such directory then looked
-    /// changed on every pass and was re-listed forever.
-    ///
-    /// Comparing in the stored domain makes both sides take the identical
-    /// conversion, so equality is exact and no tolerance has to be invented.
-    /// `0` means "no mtime reported" (see `recordDirectory`) and is omitted, so
-    /// it can never match a real one.
-    /// Every directory a completed scan recorded, mtime or not.
-    ///
-    /// Separate from `directoryModifiedSeconds` on purpose. That dictionary omits
-    /// directories the server reported no mtime for, because they must never be
-    /// skippable — but the walk also uses it to work out which directories have
-    /// children, and an omitted child made its parent look like a leaf. The parent
-    /// could then be skipped, and the child never walked and never stamped, so the
-    /// prune deleted its media. Tree shape has to come from the full row set.
-    /// Directories we have actually recorded CONTENT for — at least one indexed
-    /// file sitting directly inside them.
-    ///
-    /// The incremental skip treats an unchanged directory with no recorded
-    /// subdirectories as a finished leaf and doesn't list it. That is only sound
-    /// when its contents were genuinely indexed. A directory recorded by a scan
-    /// that was then interrupted before its children were walked has neither
-    /// files nor subdirectories on record, so it reads as an empty leaf — and
-    /// because a folder's own mtime doesn't move when a grandchild changes, every
-    /// later scan skips it again. It is never indexed and never will be.
-    ///
-    /// Measured on the maintainer's share: 165 of 273 show folders were stuck
-    /// this way — every series that keeps its episodes in `Season N` subfolders,
-    /// while series with episodes flat in the show folder (whose files WERE
-    /// recorded) scanned fine.
-    ///
-    /// Paths come back without the trailing separator, matching `dir_state`.
+    /// An interrupted walk can record a directory before indexing its children. Without
+    /// recorded files or subdirectories, it can look like an empty leaf and be skipped
+    /// indefinitely.
     func directoriesWithRecordedFiles() -> Set<String> {
         ensureOpen()
         guard db != nil else { return [] }
         var out: Set<String> = []
-        // `rtrim(path, replace(path, '/', ''))` strips every trailing character
-        // that is NOT a slash, leaving the path up to and including the last one —
-        // SQLite has no `dirname`, and doing it here keeps the whole set to one
-        // scan instead of shipping every row's path back to be parsed.
         query("""
         SELECT DISTINCT parent_dir FROM (
           SELECT rtrim(rel_path, replace(rel_path, '/', '')) AS parent_dir FROM assets
@@ -3187,9 +2810,6 @@ extension ShareCatalogStore {
         );
         """) { stmt in
             guard let path = self.columnText(stmt, 0) else { return }
-            // A file directly at the share root has no separator, so the trim
-            // leaves nothing — that empty string IS the root's own path, which is
-            // how `dir_state` spells it too.
             if path.hasSuffix("/") {
                 out.insert(String(path.dropLast()))
             } else {
@@ -3234,6 +2854,31 @@ extension ShareCatalogStore {
         return out
     }
 
+    struct RecordedListing: Equatable {
+        let signature: String
+        let modifiedAt: TimeInterval
+    }
+
+    func recordedListings() -> [String: RecordedListing] {
+        ensureOpen()
+        guard db != nil,
+              let completed = meta(Self.completedDirectoryStateScanKey),
+              let completedScanID = Int64(completed)
+        else { return [:] }
+        var out: [String: RecordedListing] = [:]
+        query(
+            "SELECT rel_path, listing, modified_at FROM dir_state WHERE last_scan = ? AND listing IS NOT NULL;",
+            bind: { sqlite3_bind_int64($0, 1, completedScanID) }
+        ) { stmt in
+            guard let path = self.columnText(stmt, 0),
+                  let signature = self.columnText(stmt, 1) else { return }
+            out[path] = RecordedListing(
+                signature: signature, modifiedAt: sqlite3_column_double(stmt, 2)
+            )
+        }
+        return out
+    }
+
     static let completedDirectoryStateScanKey = "dir_state_complete_scan"
     static let completedPlayableInventoryScanKey = "playable_inventory_complete_scan"
 
@@ -3246,19 +2891,12 @@ extension ShareCatalogStore {
         setMeta(Self.completedPlayableInventoryScanKey, "")
     }
 
-    /// Mark this scan's directory state as trustworthy. Called only after a clean,
-    /// complete pass — the point at which every recorded directory is known to
-    /// have had its whole subtree walked.
     func markDirectoryStateComplete(scanID: Int64, scanGeneration: UUID? = nil) {
         setMeta(Self.completedDirectoryStateScanKey, String(scanID), scanGeneration: scanGeneration)
     }
 
-    /// Records every playable file observed by the scanner, including files that
-    /// configuration or conservative parsing intentionally excludes from `assets`.
-    ///
-    /// `assets` and `extras` call this automatically for their own paths. Scanner
-    /// callers must additionally pass unmatched/sample paths from each successful
-    /// directory listing so folder projection can detect hidden content.
+    /// Include unmatched and sample files in the inventory or promoting a folder to a single
+    /// title can hide other playable content.
     @discardableResult
     func upsertPlayablePaths(
         _ relPaths: [String],
@@ -3309,10 +2947,6 @@ extension ShareCatalogStore {
         return true
     }
 
-    /// Commits one clean playable-inventory snapshot. Scanner must call this only
-    /// after every successful directory result has emitted all playable paths.
-    /// A failed/partial scan leaves the previous marker untouched, while changed
-    /// directory stamps stop those folders from projecting against stale proof.
     @discardableResult
     func finalizePlayableInventory(
         inScan scanID: Int64,
@@ -3360,15 +2994,10 @@ extension ShareCatalogStore {
         return true
     }
 
-    /// The subdirectories of `relPath` recorded by an earlier scan.
-    ///
-    /// Used when a directory's listing is skipped: its children are already known,
-    /// so the walk can continue downward without a network round trip.
     func recordedSubdirectories(of relPath: String) -> [String] {
         ensureOpen()
         guard db != nil else { return [] }
         var out: [String] = []
-        // Direct children only: a path under `relPath` with no further separator.
         let sql: String
         if relPath.isEmpty {
             sql = "SELECT rel_path FROM dir_state WHERE rel_path <> '' AND instr(rel_path, '/') = 0;"
@@ -3381,7 +3010,6 @@ extension ShareCatalogStore {
         query(sql, bind: { stmt in
             guard !relPath.isEmpty else { return }
             self.bindText(stmt, 1, "\(relPath)/%")
-            // 1-based offset of the character after "relPath/".
             sqlite3_bind_int(stmt, 2, Int32(relPath.utf8.count + 2))
         }) { stmt in
             if let path = self.columnText(stmt, 0) { out.append(path) }
@@ -3389,10 +3017,10 @@ extension ShareCatalogStore {
         return out
     }
 
-    /// Record a directory's mtime after a successful listing.
     func recordDirectory(
         relPath: String,
         modifiedAt: Date?,
+        listing: String? = nil,
         scanID: Int64,
         scanGeneration: UUID? = nil
     ) {
@@ -3400,48 +3028,21 @@ extension ShareCatalogStore {
         guard admits(scanGeneration), db != nil else { return }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
-        INSERT INTO dir_state(rel_path, modified_at, last_scan) VALUES(?,?,?)
+        INSERT INTO dir_state(rel_path, modified_at, last_scan, listing) VALUES(?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
-            modified_at=excluded.modified_at, last_scan=excluded.last_scan;
+            modified_at=excluded.modified_at, last_scan=excluded.last_scan,
+            listing=excluded.listing;
         """, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, relPath)
-        // `nil` (a server that doesn't report directory mtimes) is stored as 0, a
-        // value no real mtime matches — so such a share simply never takes the
-        // skip path and keeps scanning exactly as it does today.
+        // Zero means the server supplied no mtime and must never qualify a directory for
+        // skipping.
         sqlite3_bind_double(stmt, 2, modifiedAt?.timeIntervalSince1970 ?? 0)
         sqlite3_bind_int64(stmt, 3, scanID)
+        bindOptText(stmt, 4, listing)
         _ = sqlite3_step(stmt)
     }
 
-    /// Stamp `scanID` onto everything recorded directly inside `relPath`, for a
-    /// directory whose listing was skipped.
-    ///
-    /// Without this the subsequent `pruneNotSeen` — `DELETE ... WHERE last_scan
-    /// <> ?` — would delete every file in the skipped folder, i.e. the
-    /// optimization would silently erase the library.
-    /// Stamp `scanID` onto everything recorded inside **many** skipped
-    /// directories, in a fixed number of statements.
-    ///
-    /// The per-directory form below costs five statements each, three of them
-    /// `LIKE` + `instr` scans over `assets`. Measured on device, that made the
-    /// *skip* path 85% of a whole scan — 149 of 175 seconds, against 1.9 seconds
-    /// actually spent waiting on the network. Skipping a directory cost ~15ms
-    /// while listing one was effectively free, so the optimization cost far more
-    /// than the work it avoided.
-    ///
-    /// Batched, the same work uses a fixed statement count no matter how many
-    /// directories were skipped. The paths go into a temporary table so each update is a
-    /// single indexed pass instead of one scan per directory:
-    ///
-    ///  * `assets` has no parent column, but it does carry `basename`, so the
-    ///    parent is `substr(rel_path, 1, length(rel_path) - length(basename) - 1)`
-    ///    — exact, and no pattern matching.
-    ///  * sidecar, artwork, extra, and playable-inventory rows already store an
-    ///    indexed `parent_dir`.
-    ///
-    /// Semantics are unchanged: the same rows end up with the same `last_scan`,
-    /// so the prune behaves exactly as before.
     @discardableResult
     func touchDirectoryContents(
         relPaths: [String],
@@ -3476,8 +3077,6 @@ extension ShareCatalogStore {
                 guard sqlite3_step(insert) == SQLITE_DONE else { return false }
             }
 
-            // Files directly inside a skipped directory. `basename` makes the
-            // parent exactly computable.
             guard stampScan(
                 """
                 UPDATE assets SET last_scan=?
@@ -3515,13 +3114,6 @@ extension ShareCatalogStore {
         return succeeded
     }
 
-    /// Total assets in the catalog, and how many were first seen within the last
-    /// `seconds`.
-    ///
-    /// The honest "did this pass find anything new" signal. A scan's `files=`
-    /// count only covers directories it actually listed, so it moves when the
-    /// incremental state settles as well as when content arrives — it cannot
-    /// distinguish the two. The catalog's own size can.
     func assetDiscoveryStats(newerThan seconds: TimeInterval) -> (total: Int, recent: Int) {
         ensureOpen()
         guard db != nil else { return (0, 0) }
@@ -3538,6 +3130,25 @@ extension ShareCatalogStore {
             recent = Int(sqlite3_column_int64(stmt, 0))
         }
         return (total, recent)
+    }
+
+    func keepUnreadableDirectory(_ relPath: String, scanID: Int64, scanGeneration: UUID? = nil) -> Bool {
+        recordDirectory(relPath: relPath, modifiedAt: nil, scanID: scanID, scanGeneration: scanGeneration)
+        guard admits(scanGeneration), db != nil else { return false }
+        return connection.withImmediateTransaction {
+            [
+                "assets", "extras", "local_metadata_files", "local_artwork_files",
+                "playable_inventory", "dir_state",
+            ].allSatisfy { table in
+                connection.runUpdate(
+                    "UPDATE \(table) SET last_scan=? WHERE rel_path > ? AND rel_path < ?;"
+                ) {
+                    sqlite3_bind_int64($0, 1, scanID)
+                    bindText($0, 2, "\(relPath)/")
+                    bindText($0, 3, "\(relPath)0")
+                }
+            }
+        }
     }
 
     private func stampScan(_ sql: String, scanID: Int64) -> Bool {
@@ -3557,8 +3168,6 @@ extension ShareCatalogStore {
     ) {
         ensureOpen()
         guard admits(scanGeneration), db != nil else { return }
-        // Every table pruned by `last_scan`, kept together so a future scan-scoped
-        // table can't be forgotten here (which would delete its rows).
         for table in ["assets", "extras", "local_metadata_files", "local_artwork_files", "playable_inventory"] {
             touchDirectChildren(table: table, relPath: relPath, scanID: scanID)
         }
@@ -3593,36 +3202,6 @@ extension ShareCatalogStore {
         _ = sqlite3_step(stmt)
     }
 
-    /// Directories holding a sidecar (NFO) or local artwork — never skipped by the
-    /// incremental scan, even when their mtime is unchanged.
-    ///
-    /// Two independent reasons, both learned from tests that caught this:
-    ///
-    ///  * A WEAK sidecar (`scan_generation_bound`: the transport offers no ETag /
-    ///    change-token / stable-file-id, which is every SMB and NFS share) is
-    ///    re-read once per successful scan by design — that fingerprint is only
-    ///    mtime+size and can miss an edit made in place. Skipping the directory
-    ///    suppresses the re-read.
-    ///  * DELETING a sidecar or poster is only observable by listing the folder.
-    ///    A real server bumps the parent's mtime on unlink, but that is exactly
-    ///    the behaviour that varies between SMB/NFS implementations, and metadata
-    ///    silently going stale is a bad failure to trade for a marginal speedup.
-    ///
-    /// The saving therefore comes from directories that hold no metadata at all —
-    /// season folders, disc folders, and the interior of a deep tree.
-    func directoriesRequiringRelist() -> Set<String> {
-        ensureOpen()
-        guard db != nil else { return [] }
-        var out: Set<String> = []
-        for table in ["local_metadata_files", "local_artwork_files"] {
-            query("SELECT DISTINCT parent_dir FROM \(table);") { stmt in
-                if let dir = self.columnText(stmt, 0) { out.insert(dir) }
-            }
-        }
-        return out
-    }
-
-    /// Drop directory rows not seen by a clean pass, mirroring `pruneNotSeen`.
     func pruneDirectoryStateNotSeen(inScan scanID: Int64, scanGeneration: UUID? = nil) {
         ensureOpen()
         guard admits(scanGeneration), db != nil else { return }

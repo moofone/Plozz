@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import AetherEngine
+import EngineTransport
 @testable import EnginePlozzigen
 
 private final class FakeTransportByteSource: TransportByteSource, @unchecked Sendable {
@@ -249,7 +250,6 @@ private final class CappedTransportByteSource: TransportByteSource, @unchecked S
     var readCount: Int { state.withLock { reads.count } }
 
     func read(at offset: Int64, length: Int) async throws -> Data {
-        // Simulate a backend that never serves more than `perReadCap` per read.
         let capped = min(length, perReadCap)
         state.withLock { reads.append((offset, capped)) }
         guard offset >= 0, offset < data.count, capped > 0 else { return Data() }
@@ -323,8 +323,6 @@ private final class PipelineTransportByteSource: TransportByteSource, @unchecked
             lock.withLock { active -= 1 }
             onFinish(offset)
         }
-        // Intentionally ignores cancellation until the gate opens. Reader
-        // cancellation must wake consumers without releasing network capacity.
         if let gate = gates[offset] { await gate.reachAndWait() }
         switch response(offset) {
         case .rejected(let error): throw error
@@ -1171,8 +1169,6 @@ final class TransportIOReaderReadAheadTests: XCTestCase {
         }
     }
 
-    /// Many small sequential reads within one window collapse to a single
-    /// underlying transport round-trip (the cold-start latency win).
     func testSequentialSmallReadsCoalesceIntoOneFetch() {
         let payload = Data((0..<4096).map { UInt8($0 & 0xFF) })
         let source = CountingTransportByteSource(payload)
@@ -1187,26 +1183,20 @@ final class TransportIOReaderReadAheadTests: XCTestCase {
         XCTAssertEqual(source.readLog.first?.length, 4096, "the fetch requested a full window, not 256B")
     }
 
-    /// A backend that caps each read below the window still fills a full window by
-    /// concatenating partial reads — the data is intact and ffmpeg sees one window.
     func testWindowFillConcatenatesCappedBackendReads() {
         let payload = Data((0..<4096).map { UInt8($0 & 0xFF) })
         let source = CappedTransportByteSource(payload, perReadCap: 1000)
         let reader = TransportIOReader(source: source, readAheadWindow: 4096)
 
-        // One 256B demux read triggers a window fill of 4096B via 1000B pieces.
         XCTAssertEqual(read(reader, count: 256).data, Data(payload[0..<256]))
         XCTAssertEqual(source.readCount, 5, "4096B window filled by 1000+1000+1000+1000+96")
 
-        // The rest of the window serves from cache (no more transport reads).
         var assembled = Data(payload[0..<256])
         for _ in 0..<15 { assembled.append(read(reader, count: 256).data) }
         XCTAssertEqual(assembled, payload, "concatenated window bytes are intact")
         XCTAssertEqual(source.readCount, 5, "remaining demux reads all served from cache")
     }
 
-    /// Crossing the window boundary triggers exactly one more fetch, and the
-    /// reassembled bytes are correct across the seam.
     func testCrossingWindowBoundaryFetchesNextWindow() {
         let payload = Data((0..<3000).map { UInt8($0 & 0xFF) })
         let source = CountingTransportByteSource(payload)
@@ -1219,12 +1209,9 @@ final class TransportIOReaderReadAheadTests: XCTestCase {
             assembled.append(chunk)
         }
         XCTAssertEqual(assembled, payload, "bytes are intact across window seams")
-        // 3000 bytes / 1024 window = 3 windows (1024 + 1024 + 952).
         XCTAssertEqual(source.readCount, 3, "one fetch per window, no per-256B round-trips")
     }
 
-    /// A seek inside the cached window serves from memory (no new fetch); a seek
-    /// outside it triggers a fresh fetch.
     func testSeekWithinWindowServesFromCacheSeekOutsideRefetches() {
         let payload = Data((0..<8192).map { UInt8($0 & 0xFF) })
         let source = CountingTransportByteSource(payload)
@@ -1233,45 +1220,33 @@ final class TransportIOReaderReadAheadTests: XCTestCase {
         XCTAssertEqual(read(reader, count: 16).data, Data(payload[0..<16]))
         XCTAssertEqual(source.readCount, 1)
 
-        // Seek within the [0,4096) window — still served from cache.
         XCTAssertEqual(reader.seek(offset: 1000, whence: SEEK_SET), 1000)
         XCTAssertEqual(read(reader, count: 16).data, Data(payload[1000..<1016]))
         XCTAssertEqual(source.readCount, 1, "in-window seek does not hit the transport")
 
-        // Seek beyond the window — one fresh fetch.
         XCTAssertEqual(reader.seek(offset: 6000, whence: SEEK_SET), 6000)
         XCTAssertEqual(read(reader, count: 16).data, Data(payload[6000..<6016]))
         XCTAssertEqual(source.readCount, 2, "out-of-window seek refetches")
     }
 
-    /// A read whose span exceeds what remains in the already-cached window returns
-    /// only the buffered prefix (a valid short read); the next read fetches the
-    /// following window. (On a miss the window is fetched starting at the read
-    /// offset, so only reads served from an existing window can be short.)
     func testReadPastCachedWindowTailReturnsPrefixThenRefetches() {
         let payload = Data((0..<2048).map { UInt8($0 & 0xFF) })
         let source = CountingTransportByteSource(payload)
         let reader = TransportIOReader(source: source, readAheadWindow: 1024)
 
-        // Establish a window at [0,1024) with a small read.
         XCTAssertEqual(read(reader, count: 16).data, Data(payload[0..<16]))
         XCTAssertEqual(source.readCount, 1)
 
-        // Seek to 900 (still inside the cached window) and ask for 800: only 124
-        // bytes remain in the window, so expect a 124-byte short read from cache.
         XCTAssertEqual(reader.seek(offset: 900, whence: SEEK_SET), 900)
         let first = read(reader, count: 800)
         XCTAssertEqual(first.data, Data(payload[900..<1024]))
         XCTAssertEqual(source.readCount, 1, "the short read was served from cache, no fetch")
 
-        // Next read at 1024 refetches the following window.
         let second = read(reader, count: 800)
         XCTAssertEqual(second.data, Data(payload[1024..<1824]))
         XCTAssertEqual(source.readCount, 2)
     }
 
-    /// On a miss the fetched window starts at the read offset, so a large read is
-    /// fully served in one shot (no artificial short read at a fixed grid).
     func testMissFetchesWindowStartingAtReadOffset() {
         let payload = Data((0..<4096).map { UInt8($0 & 0xFF) })
         let source = CountingTransportByteSource(payload)
@@ -1286,6 +1261,39 @@ final class TransportIOReaderReadAheadTests: XCTestCase {
 }
 
 final class TransportIOReaderTests: XCTestCase {
+    func testMatroskaCropUsesThePlaybackReadAndIgnoresNonVideoData() throws {
+        func element(_ id: [UInt8], _ payload: [UInt8]) -> [UInt8] {
+            id + [0x80 | UInt8(payload.count)] + payload
+        }
+        let header: [UInt8] = [0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff]
+        let geometry: [UInt8] = [0xb0, 0x82, 0x07, 0x80, 0xba, 0x82, 0x04, 0x38]
+        let crop: [UInt8] = [0x54, 0xbb, 0x81, 133, 0x54, 0xaa, 0x81, 133]
+        func movie(_ fields: [UInt8]) -> Data {
+            let audio = element([0xae], [0x83, 0x81, 2] + element([0x63, 0xa2], crop))
+            let video = element([0xae], [0x83, 0x81, 1] + element([0xe0], geometry + fields))
+            return Data(header + element([0x16, 0x54, 0xae, 0x6b], audio + video))
+        }
+        let bytes = movie(crop)
+        let source = CountingTransportByteSource(bytes)
+        let reader = TransportIOReader(source: source)
+        defer { reader.close() }
+        XCTAssertEqual(read(reader, count: bytes.count).data, bytes)
+        let picture = try XCTUnwrap(reader.matroskaPicture)
+        XCTAssertEqual(picture.size, CGSize(width: 1920, height: 1080))
+        XCTAssertEqual(picture.area, CGRect(x: 0, y: 133 / 1080.0, width: 1, height: 814 / 1080.0))
+        XCTAssertEqual(source.readCount, 1)
+        let stale = try XCTUnwrap(MatroskaPicture(prefix: movie(crop + [
+            0x54, 0xb0, 0x82, 0x07, 0x80, 0x54, 0xba, 0x82, 0x04, 0x38
+        ])))
+        XCTAssertEqual(stale.aspectRatio(pixelAspect: 407 / 540), 1920 / 814, accuracy: 0.0001)
+        XCTAssertEqual(picture.aspectRatio(pixelAspect: 407 / 540), 16 / 9, accuracy: 0.0001)
+        XCTAssertNil(MatroskaPicture(prefix: movie([])))
+        XCTAssertNil(MatroskaPicture(prefix: movie([0x54, 0xbb, 0x82, 0xff, 0xff])))
+        for count in 0..<bytes.count {
+            XCTAssertNil(MatroskaPicture(prefix: bytes.prefix(count)))
+        }
+    }
+
     private let payload = Data((0..<256).map { UInt8($0) })
 
     func testSequentialReadAdvancesCursor() {

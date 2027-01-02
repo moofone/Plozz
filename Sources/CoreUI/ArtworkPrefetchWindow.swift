@@ -2,8 +2,6 @@
 import CoreModels
 import Foundation
 
-/// Owns only the current lookahead window, including completed work. Updating it
-/// never awaits artwork and cancellation cannot cancel another visible consumer.
 @MainActor
 public final class ArtworkPrefetchWindow {
     public struct Request: Sendable {
@@ -17,10 +15,23 @@ public final class ArtworkPrefetchWindow {
     }
 
     private var tasks: [String: Task<Void, Never>] = [:]
-    private let limiter: ConcurrencyLimiter
+    private let schedule: @Sendable (Request) async -> Void
 
     public init(limiter: ConcurrencyLimiter = ArtworkSession.warmLimiter) {
-        self.limiter = limiter
+        schedule = { request in
+            _ = await limiter.runUnlessCancelled {
+                guard !Task.isCancelled else { return }
+                await request.prepare()
+            }
+        }
+    }
+
+    private init(schedule: @escaping @Sendable (Request) async -> Void) {
+        self.schedule = schedule
+    }
+
+    package static func homeTitles() -> ArtworkPrefetchWindow {
+        ArtworkPrefetchWindow { request in await ArtworkSession.warmTitle(request.prepare) }
     }
 
     public func update(_ requests: [Request]) {
@@ -29,12 +40,8 @@ public final class ArtworkPrefetchWindow {
             tasks.removeValue(forKey: id)?.cancel()
         }
         for request in requests where tasks[request.id] == nil {
-            let limiter = limiter
-            tasks[request.id] = Task(priority: .background) {
-                let _: Bool = await limiter.runUnlessCancelled {
-                    guard !Task.isCancelled else { return }
-                    await request.prepare()
-                }
+            tasks[request.id] = Task(priority: .background) { [schedule] in
+                await schedule(request)
             }
         }
     }

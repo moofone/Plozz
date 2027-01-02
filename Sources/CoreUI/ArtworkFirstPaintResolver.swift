@@ -2,9 +2,9 @@
 import CoreModels
 import Foundation
 import MetadataKit
+import SharedRendering
 import UIKit
 
-/// One decoded artwork identity selected before first paint.
 public struct FirstPaintArtwork: @unchecked Sendable {
     public let image: UIImage
     public let reference: ArtworkReference
@@ -23,14 +23,7 @@ public struct FirstPaintArtwork: @unchecked Sendable {
     }
 }
 
-/// Resolves the preferred source before falling back, without publishing a
-/// provisional image. Queueing or downloading slowly is not a missing image;
-/// the underlying network and image-cache deadlines bound failed requests.
-/// Landscape heroes defer portrait/square results until both sources have been
-/// checked, while retaining the configured source order within each shape.
 public enum ArtworkFirstPaintResolver {
-    /// Prepares the exact policy-qualified result FallbackAsyncImage can adopt
-    /// synchronously, including an online winner absent from its library URLs.
     @MainActor
     public static func prepare(
         references: [ArtworkReference],
@@ -122,33 +115,17 @@ public enum ArtworkFirstPaintResolver {
             return local ?? online
         }
 
-        let race = FirstPaintRace()
-        let onlineTask = Task {
-            let artwork = await loadOnline(
+        let online = await FirstPaintWait.value {
+            await loadOnline(
                 asyncOnlineURL,
                 variant: variant,
                 maxAspectRatio: maxAspectRatio,
                 background: background,
                 imageLoader: imageLoader
             )
-            await race.submit(.resolved(artwork))
-        }
-
-        let outcome = await withTaskCancellationHandler {
-            await race.value()
-        } onCancel: {
-            onlineTask.cancel()
-            Task { await race.submit(.cancelled) }
         }
         guard !Task.isCancelled else { return nil }
-        let online: FirstPaintArtwork?
-        switch outcome {
-        case .resolved(let artwork):
-            if let artwork, !prefersLandscape || artwork.isLandscape { return artwork }
-            online = artwork
-        case .cancelled:
-            return nil
-        }
+        if let online, !prefersLandscape || online.isLandscape { return online }
 
         let local = await loadFirst(
             references,
@@ -229,28 +206,6 @@ public enum ArtworkFirstPaintResolver {
         guard image.size.height > 0 else { return false }
         guard let maxAspectRatio else { return true }
         return image.size.width / image.size.height <= maxAspectRatio
-    }
-}
-
-private enum FirstPaintRaceResult: @unchecked Sendable {
-    case resolved(FirstPaintArtwork?)
-    case cancelled
-}
-
-private actor FirstPaintRace {
-    private var result: FirstPaintRaceResult?
-    private var continuation: CheckedContinuation<FirstPaintRaceResult, Never>?
-
-    func submit(_ candidate: FirstPaintRaceResult) {
-        guard result == nil else { return }
-        result = candidate
-        continuation?.resume(returning: candidate)
-        continuation = nil
-    }
-
-    func value() async -> FirstPaintRaceResult {
-        if let result { return result }
-        return await withCheckedContinuation { continuation = $0 }
     }
 }
 

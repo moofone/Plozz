@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Canadian identification and guide statistics over a real provider snapshot. Skipped unless `PLOZZ_COVERAGE_CHANNELS` (the
+/// Canadian identification and guide statistics over a saved guide snapshot. Skipped unless `PLOZZ_COVERAGE_CHANNELS` (the
 /// snapshot's `channels.jsonl`) and `PLOZZ_GUIDE_JSONL` (its saved guide) are set; `PLOZZ_CA_STATS_REPORT` receives a summary
 /// and `PLOZZ_CA_STATS_ROWS` one line per Canadian row (names, groups and station ids only; nothing reads a URL).
 @MainActor
@@ -15,14 +15,14 @@ final class LiveTVCanadaStatsTests: XCTestCase {
 
     func testCanadianIdentificationAndGuideStatistics() throws {
         guard let channelsPath = value("PLOZZ_COVERAGE_CHANNELS"), let guidePath = value("PLOZZ_GUIDE_JSONL") else {
-            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_GUIDE_JSONL to measure a real list.")
+            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_GUIDE_JSONL to measure a saved list.")
         }
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for line in try String(contentsOfFile: channelsPath, encoding: .utf8).split(separator: "\n") {
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = object["stableID"] as? String, let name = object["name"] as? String else { continue }
             let groups = object["groups"] as? [String] ?? []
-            rows.append(LiveTVPrototypeChannel(
+            rows.append(LiveTVChannel(
                 id: id, number: 0, name: name, category: groups.first ?? "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 guideID: object["epgID"] as? String, groups: groups))
         }
@@ -37,7 +37,7 @@ final class LiveTVCanadaStatsTests: XCTestCase {
         // Every row the classifier places in Canada, before and after the standard lineup filter.
         var classifier = LiveTVLineupClassifier()
         let canadian = rows.filter { LiveTVGuideStationIndex.country(of: $0, classifier: &classifier) == "CA" }
-        let kept = LiveTVLineupFilter.apply(.standard, to: rows).kept
+        let kept = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept
         let keptIDs = Set(kept.map(\.id))
         let coverage = LiveTVGuideCoverage.measure(channels: kept, stations: stations, stationsWithListings: listed)
         let linearIDs = Set(coverage.linearRows.map(\.id))
@@ -45,7 +45,7 @@ final class LiveTVCanadaStatsTests: XCTestCase {
         let canadianLinear = canadian.filter { linearIDs.contains($0.id) }
 
         // Identification, read as the app reads a row.
-        let model = LiveTVPrototypeModel(channels: canadianKept)
+        let model = LiveTVModel(channels: canadianKept)
         let index = LiveTVGuideStationIndex(guideChannels: stations)
         let networkIDs = Set(LiveTVFilterTagCatalog.tags(in: .network).map(\.id))
         var withLanguage = 0, withRegion = 0, withNetwork = 0, withTags = 0
@@ -104,11 +104,11 @@ final class LiveTVCanadaStatsTests: XCTestCase {
             report.append("  only-trusted\t\(row.name)\t\(group)\t\(station)")
         }
 
-        // The rows the guide shows around CBC Toronto in `CA| GENERAL EN`, matched as one batch as the app's window read does.
+        // The rows the guide shows around CBC Toronto in `CA| ENTERTAINMENT EN`, matched as one batch as the app's window read does.
         let screen = ["CBC MONTREAL", "CBC NEWS NETWORK", "CBC OTTAWA", "CBC REGINA", "CBC ST. JOHN'S", "CBC TORONTO",
                       "CBC VANCOUVER", "CBC WINDSOR", "CBC WINNIPEG", "CBC YELLOWKNIFE", "CITYTV MONTREAL", "CITYTV TORONTO"]
         let batch = screen.compactMap { name in
-            canadianKept.first { $0.groups?.first == "CA| GENERAL EN" && $0.name.uppercased().contains(name) }
+            canadianKept.first { $0.groups?.first == "CA| ENTERTAINMENT EN" && $0.name.uppercased().contains(name) }
         }
         let batchMatches = LiveTVGuideMatcher().matching(channels: batch, guideChannels: stations, trustsGuideIDs: true).assignments
         report.append("")

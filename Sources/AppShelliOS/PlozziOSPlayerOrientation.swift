@@ -8,7 +8,6 @@ import Observation
 import SwiftUI
 import UIKit
 
-/// The in-place live player restricts only its own window, never another scene.
 @MainActor
 public enum PlozziOSWindowOrientation {
     private static let owners = NSMapTable<UIWindow, PlozziOSOrientationHostingController>.weakToWeakObjects()
@@ -67,22 +66,26 @@ public enum PlozziOSWindowOrientation {
 @MainActor
 @Observable
 final class PlozziOSPlayerOrientation {
-    private(set) var preference: PlaybackOrientation
+    private var savedPreference: PlaybackOrientation
+    private var playerOverride: PlaybackOrientation?
+    private var lockedMask: UIInterfaceOrientationMask?
+    var isLocked: Bool { lockedMask != nil }
+    var preference: PlaybackOrientation { playerOverride ?? savedPreference }
     private(set) var isPlaybackActive: Bool
     private(set) var hasGeometryRequestFailed = false
     private(set) var isAvailable = false
-    private(set) var isRotatingIntoPlayback = false
+    fileprivate(set) var isRotating = false
     @ObservationIgnored weak var host: PlozziOSOrientationHostingController?
     @ObservationIgnored var close: () -> Void = {}
     fileprivate let slideTransition = PlozziOSPlayerSlideTransition()
 
     init(preference: PlaybackOrientation, isPlaybackActive: Bool = true) {
-        self.preference = preference
+        self.savedPreference = preference
         self.isPlaybackActive = isPlaybackActive
     }
 
     var requestedMask: UIInterfaceOrientationMask {
-        isPlaybackActive ? Self.mask(for: preference) : .portrait
+        isPlaybackActive ? (lockedMask ?? Self.mask(for: preference)) : .portrait
     }
 
     var supportedMask: UIInterfaceOrientationMask { isAvailable ? requestedMask : .all }
@@ -109,62 +112,92 @@ final class PlozziOSPlayerOrientation {
 
     static func supportsPreference(
         idiom: UIUserInterfaceIdiom,
-        windowSize: CGSize, screenSize: CGSize
+        windowSize: CGSize, screenSize: CGSize,
+        choosingVersion: Bool = false
     ) -> Bool {
-        guard PlozziOSWindowOrientation.usesCompactPhonePolicy(idiom: idiom, windowSize: windowSize) else { return false }
+        guard idiom == .phone,
+              choosingVersion || PlozziOSWindowOrientation.usesCompactPhonePolicy(idiom: idiom, windowSize: windowSize)
+        else { return false }
         guard windowSize.width > 0, windowSize.height > 0 else { return false }
-        // Compare independently of rotation while UIKit transitions between coordinate spaces.
         return abs(min(windowSize.width, windowSize.height) - min(screenSize.width, screenSize.height)) < 1
             && abs(max(windowSize.width, windowSize.height) - max(screenSize.width, screenSize.height)) < 1
     }
 
-    /// An upright phone shows the pre-play version list in portrait, then rotates
-    /// once the viewer chooses. A title known to have one version plays landscape
-    /// at once; an unknown inventory waits in portrait and rotates as soon as no
-    /// choice is needed. Handoffs inside the player never use this.
     static func opensForVersionChoice(
         _ request: PlozziOSPlaybackRequest,
-        preference: PlaybackOrientation,
-        versionSelectionMode: PlaybackVersionSelectionMode?,
-        deviceOrientation: UIDeviceOrientation
+        versionSelectionMode: PlaybackVersionSelectionMode?
     ) -> Bool {
         let item = request.item
         return !request.hasResolvedLinkSource
             && (versionSelectionMode == nil || versionSelectionMode == .askEveryTime)
-            && !mask(for: preference).contains(.portrait)
-            && !deviceOrientation.isLandscape
             && [.movie, .episode].contains(item.kind) && item.youTubeTrailerVideoID == nil
             && PlayerVersionSelection.versions(for: item).count != 1
     }
 
     func updatePreference(_ value: PlaybackOrientation) {
-        guard preference != value else { return }
-        preference = value
+        guard savedPreference != value else { return }
+        savedPreference = value
+        playerOverride = nil
         host?.applyOrientation()
+    }
+
+    func beginVersionChoice() {
+        setPlaybackActive(false)
+    }
+
+    func toggleOrientationLock() {
+        if isLocked {
+            lockedMask = nil
+            host?.applyOrientation()
+            return
+        }
+        guard isPlaybackActive, isAvailable, let host,
+              let current = host.viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation,
+              let mask = Self.mask(for: current) else { return }
+        lockedMask = mask
+        host.applyOrientation()
+    }
+
+    func rotateOrUnlock() {
+        if isLocked {
+            toggleOrientationLock()
+            return
+        }
+        guard isPlaybackActive, isAvailable, let host,
+              let current = host.viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation,
+              current.isPortrait || current.isLandscape else { return }
+        if savedPreference == .auto {
+            host.turnOnce(to: current.isLandscape ? .portrait : .landscape)
+            return
+        }
+        if current.isLandscape {
+            playerOverride = .portrait
+        } else {
+            playerOverride = savedPreference == .portrait ? .landscape : savedPreference
+        }
+        host.applyOrientation()
     }
 
     func beginPlayback() {
-        guard !isPlaybackActive else { return }
-        isPlaybackActive = true
-        if isAvailable, !requestedMask.contains(.portrait),
-           host?.viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait == true {
-            prepareLandscapeEntrance()
+        setPlaybackActive(true)
+    }
+
+    private func setPlaybackActive(_ active: Bool) {
+        guard isPlaybackActive != active else { return }
+        isPlaybackActive = active
+        if let available = host?.orientationAvailable { isAvailable = available }
+        isRotating = false
+        if isAvailable, let scene = host?.viewIfLoaded?.window?.windowScene,
+           let current = Self.mask(for: scene.effectiveGeometry.interfaceOrientation) {
+            isRotating = requestedMask.intersection(current).isEmpty
         }
         host?.applyOrientation()
-    }
-
-    fileprivate func prepareLandscapeEntrance() {
-        isRotatingIntoPlayback = true
-    }
-
-    fileprivate func finishLandscapeEntrance() {
-        isRotatingIntoPlayback = false
     }
 
     func updateAvailability(_ value: Bool) {
         guard isAvailable != value else { return }
         isAvailable = value
-        if !value { finishLandscapeEntrance() }
+        if !value { isRotating = false }
         host?.applyOrientation()
     }
 
@@ -178,7 +211,6 @@ final class PlozziOSPlayerOrientation {
     }
 }
 
-/// Owns a full-screen cover or an in-place player's window-scoped orientation policy.
 final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
     typealias GeometryRequest = @MainActor (
         UIWindowScene, UIInterfaceOrientationMask, @escaping @MainActor (Error) -> Void
@@ -201,7 +233,7 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
     var tracksLandscapeMotion: Bool {
         guard let window = viewIfLoaded?.window else { return false }
         return hasAppeared && !motionSuspended && orientation.host === self
-            && orientation.isAvailable && orientation.isPlaybackActive && orientation.preference == .landscape
+            && orientation.isAvailable && orientation.requestedMask == .landscape
             && window.isKeyWindow && PlozziOSWindowOrientation.owner(for: window) === self
             && window.windowScene?.activationState == .foregroundActive
     }
@@ -240,21 +272,18 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
     #if canImport(SwiftUI, _version: 8.0.85)
     @available(iOS 27.1, *)
     override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
-        // Fullscreen playback owns its controls; embedded Live TV keeps the page's native bars.
         ownsWindowOrientation ? super.preferredVerticalBarBehavior : .disabled
     }
     #endif
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        if isBeingPresented, orientation.isPlaybackActive { return orientation.supportedMask }
+        if isBeingPresented { return orientation.supportedMask }
         let requested = orientation.supportedMask
         guard !ownsWindowOrientation, !isBeingDismissed, hasPendingPresentation,
               let scene = (viewIfLoaded?.window ?? presentingViewController?.viewIfLoaded?.window)?.windowScene,
               let current = PlozziOSPlayerOrientation.mask(for: currentInterfaceOrientation(scene)) else {
             return requested
         }
-        // Let an existing pre-play sheet finish in its current orientation,
-        // without unlocking unrelated orientations when a playback menu opens.
         return requested.union(current)
     }
 
@@ -318,7 +347,6 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         PlozziOSLandscapeMotion.shared.stop(for: self)
-        // An embedded live owner can be covered by its own controls without ending playback.
         if isBeingDismissed || (!ownsWindowOrientation && presentingViewController == nil) { tearDown() }
     }
 
@@ -362,12 +390,17 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
         PlozziOSWindowOrientation.restoreOrientation(for: window)
     }
 
-    private func refreshAvailability() {
-        guard let window = view.window, window.windowScene != nil else { return }
-        orientation.updateAvailability(PlozziOSPlayerOrientation.supportsPreference(
+    fileprivate var orientationAvailable: Bool? {
+        guard let window = viewIfLoaded?.window, window.windowScene != nil else { return nil }
+        return PlozziOSPlayerOrientation.supportsPreference(
             idiom: traitCollection.userInterfaceIdiom,
-            windowSize: window.bounds.size, screenSize: window.screen.bounds.size
-        ))
+            windowSize: window.bounds.size, screenSize: window.screen.bounds.size,
+            choosingVersion: !orientation.isPlaybackActive
+        )
+    }
+
+    private func refreshAvailability() {
+        if let orientationAvailable { orientation.updateAvailability(orientationAvailable) }
     }
 
     func invalidateOrientationPreferences() {
@@ -375,6 +408,15 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
         presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         if ownsWindowOrientation {
             viewIfLoaded?.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+    }
+
+    fileprivate func turnOnce(to mask: UIInterfaceOrientationMask) {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return }
+        orientation.clearGeometryFailure()
+        requestGeometry(scene, mask) { [weak self] error in
+            guard let self, self.orientation.host === self else { return }
+            self.orientation.geometryRequestFailed(error)
         }
     }
 
@@ -406,7 +448,6 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
                 if self?.requestGeneration == generation { self?.geometryTask = nil }
             }
             while ContinuousClock.now < deadline {
-                // A yield alone can run again before UIKit commits a pending sheet dismissal.
                 try await Task.sleep(for: .milliseconds(50))
                 guard let self, self.requestGeneration == generation, self.orientation.host === self,
                       self.hasAppeared, self.orientation.isAvailable,
@@ -415,12 +456,11 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
                 let mask = self.geometryMask
                 if let current = PlozziOSPlayerOrientation.mask(for: self.currentInterfaceOrientation(scene)),
                    !mask.intersection(current).isEmpty {
-                    if self.orientation.isRotatingIntoPlayback {
-                        // The host already has landscape bounds while UIKit is
-                        // still rotating its window. Wait for both to agree.
+                    if self.orientation.isRotating {
+                        // The host can finish rotating before its window does.
                         guard self.transitionCoordinator == nil,
                               self.view.window?.bounds.size == self.view.bounds.size else { continue }
-                        self.orientation.finishLandscapeEntrance()
+                        self.orientation.isRotating = false
                     }
                     self.orientation.clearGeometryFailure()
                     return
@@ -435,7 +475,7 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
                 guard self.canRequestGeometry else { continue }
                 guard requests == 0 || self.orientation.hasGeometryRequestFailed else { continue }
                 guard requests < 3 else {
-                    self.orientation.finishLandscapeEntrance()
+                    self.orientation.isRotating = false
                     return
                 }
                 guard ContinuousClock.now >= nextRequest else { continue }
@@ -449,7 +489,7 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
                 }
             }
             PlozzLog.playback.error("Player orientation did not settle before the presentation deadline.")
-            self?.orientation.finishLandscapeEntrance()
+            self?.orientation.isRotating = false
         }
     }
 
@@ -458,7 +498,7 @@ final class PlozziOSOrientationHostingController: UIHostingController<AnyView> {
     }
 
     private var geometryMask: UIInterfaceOrientationMask {
-        if orientation.isPlaybackActive, orientation.preference == .landscape,
+        if orientation.supportedMask == .landscape,
            let landscapeTarget, let mask = PlozziOSPlayerOrientation.mask(for: landscapeTarget) {
             return mask
         }
@@ -759,7 +799,6 @@ struct PlozziOSPlayerPresentation<Content: View>: UIViewControllerRepresentable 
         var presentedID: UUID?
         var preference: PlaybackOrientation = .auto
         var versionSelectionMode: PlaybackVersionSelectionMode? = .automatic
-        var deviceOrientation: () -> UIDeviceOrientation = { UIDevice.current.orientation }
         var makeContent: ((PlozziOSPlaybackRequest, PlozziOSPlayerOrientation) -> AnyView)?
         var clearRequest: ((UUID) -> Void)?
         var browsingIdentity: () -> String? = { nil }
@@ -770,7 +809,6 @@ struct PlozziOSPlayerPresentation<Content: View>: UIViewControllerRepresentable 
             guard presentedID == id else { return }
             if request?.id == id { request = nil }
             clearRequest?(id)
-            // The full-screen presenter may not receive another SwiftUI update while hidden.
             reconcile()
         }
 
@@ -810,26 +848,23 @@ struct PlozziOSPlayerPresentation<Content: View>: UIViewControllerRepresentable 
             while let parent = presenter.parent { presenter = parent }
             guard presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
             returnFrame?.removeFromSuperview()
+            let choosesVersionFirst = presenter.traitCollection.userInterfaceIdiom == .phone
+                && PlozziOSPlayerOrientation.opensForVersionChoice(request, versionSelectionMode: versionSelectionMode)
             let supportsPreference = presenter.view.window.map { window in
                 PlozziOSPlayerOrientation.supportsPreference(
                     idiom: presenter.traitCollection.userInterfaceIdiom,
-                    windowSize: window.bounds.size, screenSize: window.screen.bounds.size
+                    windowSize: window.bounds.size, screenSize: window.screen.bounds.size,
+                    choosingVersion: choosesVersionFirst
                 )
             } ?? false
-            let choosesVersionFirst = supportsPreference && PlozziOSPlayerOrientation.opensForVersionChoice(
-                request, preference: preference, versionSelectionMode: versionSelectionMode,
-                deviceOrientation: deviceOrientation()
-            )
             let orientation = PlozziOSPlayerOrientation(
-                preference: preference, isPlaybackActive: !choosesVersionFirst
+                preference: preference, isPlaybackActive: !(supportsPreference && choosesVersionFirst)
             )
             orientation.updateAvailability(supportsPreference)
             let rotating = supportsPreference && !orientation.supportedMask.contains(.portrait)
                 && presenter.view.bounds.height > presenter.view.bounds.width
-            if rotating { orientation.prepareLandscapeEntrance() }
+            orientation.isRotating = rotating
             orientation.close = { [weak self] in self?.close(request.id) }
-            // UIKit lays out the presenting page for landscape before the player
-            // covers it. Keep the last portrait frame above that live reflow.
             let underlay = rotating ? presenter.view.snapshotView(afterScreenUpdates: false) : nil
             if supportsPreference, preference != .portrait, !UIAccessibility.isReduceMotionEnabled {
                 returnFrame = orientation.slideTransition.preserveBrowsingFrame(

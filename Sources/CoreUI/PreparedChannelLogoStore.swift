@@ -4,27 +4,15 @@ import CoreModels
 import Foundation
 import UIKit
 
-/// Permanent on-disk store of prepared channel logos (``ChannelLogoExtraction/Prepared``).
-///
-/// A prepared logo is final for its logo URL, the provider's dark-background flag and the theme, because the logo bytes are kept
-/// permanently (``LiveTVLogoImageStore``). It is therefore computed once and read back on every later launch, so a relaunch does no
-/// decode, ink analysis, trim or recolour. One file per key: a length-prefixed JSON header with the scalar results, then the PNG of
-/// the trimmed image. Files live under ``PlozzLocalStorage`` (Application Support; Caches on tvOS), excluded from backup; the oldest are removed past ``capacityBytes``.
 enum PreparedChannelLogoStore {
-    /// Bump when the treatment in ``ChannelLogoExtraction/prepare(analysis:providerRequestsDarkBackground:whitensMixedInk:theme:)``
-    /// changes, so stale results are not read.
-    /// 2: quality icons that missed the contrast rule are rescued (``ChannelLogoExtraction/contrastRescued(_:filled:theme:)``).
     static let formatVersion = 2
     static let capacityBytes = 256 * 1_024 * 1_024
 
-    /// Tests point this at a temporary directory.
     nonisolated(unsafe) static var directory: URL = defaultDirectory() {
         didSet { lock.withLock { runningBytes = nil; trimAt = capacityBytes; protectedKeys = [] } }
     }
-    /// Counters for the relaunch test.
     nonisolated(unsafe) static var loadCount = 0
     nonisolated(unsafe) static var saveCount = 0
-    /// How many times the whole directory was listed and statted; the O(N) bound is tested through this.
     nonisolated(unsafe) static var directoryScanCount = 0
 
     private struct Header: Codable {
@@ -37,15 +25,10 @@ enum PreparedChannelLogoStore {
     }
 
     private static let lock = NSLock()
-    /// Bytes on disk: read from the directory once (on the first write), then kept current.
     nonisolated(unsafe) private static var runningBytes: Int?
-    /// The size past which the next trim lists the directory. Trims go down to 90% of capacity, and when the protected files alone
-    /// exceed capacity the threshold rises with them, so a full directory is not listed on every write.
     nonisolated(unsafe) private static var trimAt = capacityBytes
-    /// Keys of logos a current station mark needs; a trim never removes them (prepared logos are final data).
     nonisolated(unsafe) private static var protectedKeys = Set<String>()
 
-    /// Adds keys a trim must keep.
     static func protect(keys: Set<String>) { lock.withLock { protectedKeys.formUnion(keys) } }
 
     static func defaultDirectory() -> URL {
@@ -54,10 +37,12 @@ enum PreparedChannelLogoStore {
             .appendingPathComponent("PreparedChannelLogos", isDirectory: true)
     }
 
-    /// `variants` is the network logo's listed variants (the result depends on them); `nil` for a plain logo.
-    static func key(url: URL, variants: [URL]?, providerRequestsDarkBackground: Bool, theme: ChannelLogoExtraction.Theme) -> String {
+    static func key(
+        url: URL, variants: [URL]?, providerRequestsDarkBackground: Bool, theme: ChannelLogoExtraction.Theme, guideSized: Bool = false
+    ) -> String {
         let variantPart = variants.map { $0.prefix(5).map(\.absoluteString).joined(separator: ",") } ?? ""
         let text = "\(formatVersion)|\(providerRequestsDarkBackground ? 1 : 0)|\(theme.rawValue)|\(url.absoluteString)|\(variantPart)"
+            + (guideSized ? "|guide" : "")
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -74,7 +59,6 @@ enum PreparedChannelLogoStore {
             readableShare: header.readableShare, needsTextFallback: header.needsTextFallback, inkFill: header.inkFill)
     }
 
-    /// Saves in the background; a failure only means the logo is prepared again next launch.
     static func save(_ prepared: ChannelLogoExtraction.Prepared, key: String) {
         Task.detached(priority: .background) { write(prepared, key: key) }
     }
@@ -120,7 +104,6 @@ enum PreparedChannelLogoStore {
         }
     }
 
-    /// Removes the oldest unprotected files down to 90% of ``capacityBytes`` once the directory passes it.
     static func trim(toBytes capacityBytes: Int = PreparedChannelLogoStore.capacityBytes) {
         var entries = scan()
         var total = entries.reduce(0) { $0 + $1.size }

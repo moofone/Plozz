@@ -32,20 +32,22 @@ public enum FeaturedCardLayout {
         #endif
         #if os(tvOS)
         let television = true
+        let peek = metrics.homePosterPeek(in: viewportWidth, leadingInset: leadingInset)
         #else
         let television = false
+        let peek = metrics.homeRailPeekWidth
         #endif
         return rail(
             viewportWidth: viewportWidth, television: television,
             textWidthScale: max(metrics.scale, metrics.cardTitleFontSize / (television ? 30 : 15)),
             maximumArtworkWidth: metrics.maximumRailArtworkWidth(aspect: 4 / 3, cardStyle: .borderless, showsCaption: false),
-            releaseCards: true, desktop: metrics.usesDesktopSizing, leadingInset: leadingInset
+            releaseCards: true, desktop: metrics.usesDesktopSizing, leadingInset: leadingInset, peekWidth: peek
         )
     }
 
     public static func rail(
         viewportWidth: CGFloat, television: Bool, textWidthScale: CGFloat = 1, maximumArtworkWidth: CGFloat? = nil,
-        releaseCards: Bool = false, desktop: Bool = false, leadingInset: CGFloat? = nil
+        releaseCards: Bool = false, desktop: Bool = false, leadingInset: CGFloat? = nil, peekWidth: CGFloat? = nil
     ) -> (size: CGSize, spacing: CGFloat) {
         let inset = leadingInset ?? (desktop ? DesktopMediaRailLayout.pageInset : (television ? PlozzTheme.Metrics.screenPadding : 20))
         let available = max(1, viewportWidth - inset)
@@ -54,16 +56,16 @@ public enum FeaturedCardLayout {
         let preferred = MediaRailLayout.wholeCards(
             available: available, preferredSlot: target * textWidthScale, spacing: spacing
         )
-        let count = MediaRailLayout.fittingCount(
-            preferred, available: available, spacing: spacing, maximumArtworkWidth: maximumArtworkWidth
+        let fit = MediaRailLayout.fit(
+            available: available, preferredCount: preferred, spacing: spacing, maximumArtworkWidth: maximumArtworkWidth,
+            peekWidth: peekWidth, featured: !releaseCards
         )
-        let width = MediaRailLayout.slotWidth(available: available, count: count, spacing: spacing)
+        let width = fit.width
         let heightRatio: CGFloat = releaseCards ? FeaturedArtwork.releaseHeightRatio : (television ? 1.25 : 1.125)
-        guard television else { return (CGSize(width: width, height: width * heightRatio), spacing) }
-        // Native clips need integral bounds. Absorb their rounding in the
-        // gutters instead of rounding away some of the quarter-card reveal.
+        guard television else { return (CGSize(width: width, height: width * heightRatio), fit.spacing) }
         let aligned = max(4, (width / 4).rounded(.down) * 4)
-        let gap = (available - aligned * (CGFloat(count) + MediaRailLayout.peekFraction)) / CGFloat(count)
+        let peek = peekWidth ?? aligned * MediaRailLayout.peekFraction
+        let gap = (available - peek) / CGFloat(fit.count) - aligned
         return (CGSize(width: aligned, height: aligned * heightRatio), max(0, gap))
     }
 
@@ -72,7 +74,6 @@ public enum FeaturedCardLayout {
     }
 }
 
-/// The editor and the live rail share the same artwork, title and metadata.
 public struct FeaturedCardArtwork<Video: View>: View {
     private let item: MediaItem
     private let size: CGSize
@@ -82,6 +83,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
     private let release: UpcomingRelease?
     private let video: Video
     private var isLayoutSample = false
+    private var isPictureOnly = false
     @State private var resolvedArtwork: ArtworkReference?
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.plozzNativeFocusSurface) private var nativeFocusSurface
@@ -139,6 +141,14 @@ public struct FeaturedCardArtwork<Video: View>: View {
     }
 
     public var body: some View {
+        if isPictureOnly {
+            Color.clear.overlay { artwork }.clipped()
+        } else {
+            card
+        }
+    }
+
+    @ViewBuilder private var card: some View {
         #if os(tvOS)
         if let nativeControl {
             nativeButton(control: nativeControl)
@@ -171,13 +181,16 @@ public struct FeaturedCardArtwork<Video: View>: View {
 
     private var artwork: FallbackAsyncImage<FeaturedCardPicture, MediaArtworkPlaceholder> {
         let isRelease = release != nil
+        let square = isPictureOnly && !spoilerSettings.shouldHideThumbnail(for: item)
+            ? artworkPolicy.references(for: item, placement: .squareHero) : []
+        let wide = item.featuredArtworkReferences(
+            spoilers: spoilerSettings, includePoster: (isRelease || isLayoutSample) && !isPictureOnly
+        )
         return FallbackAsyncImage(
-            references: spoilerSettings.shouldHideThumbnail(for: item)
-                ? item.protectedSeriesArtworkReferences() : item.artworkReferences(for: .homeHero)
-                    + (isRelease || isLayoutSample ? item.artworkReferences(for: .poster) : []),
+            references: square + wide,
             variant: isLayoutSample ? .posterPreview : .posterCard,
             previewVariant: isLayoutSample ? nil : .posterPreview,
-            artworkPolicy: artworkPolicy.forPlacement(.homeHero),
+            artworkPolicy: artworkPolicy.forPlacement(square.isEmpty ? .homeHero : .squareHero),
             asyncFallbackURL: { [item, spoilerSettings, isLayoutSample, language = artworkPolicy.artworkLanguage] in
                 guard !isLayoutSample, !spoilerSettings.shouldHideThumbnail(for: item) else { return nil }
                 return await ArtworkSession.resolveArtwork(background: false) {
@@ -189,7 +202,8 @@ public struct FeaturedCardArtwork<Video: View>: View {
                 }
             },
             onResolveReference: { if !isLayoutSample { resolvedArtwork = $0 } },
-            pinIdentity: isLayoutSample ? nil : "\(item.stablePresentationID)|\(isRelease ? "release" : "featured")",
+            pinIdentity: isLayoutSample ? nil
+                : "\(item.stablePresentationID)|\(isPictureOnly ? "picture" : isRelease ? "release" : "featured")",
             content: { picture($0) }
         ) {
             placeholder
@@ -217,6 +231,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
                         placeholder
                     }
                 },
+                reportsOwnFocus: true,
                 rasterizesOverlay: false,
                 clipsOverlayToArtwork: false,
                 focus: control.focus, action: control.action
@@ -255,7 +270,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
             Group {
                 if let release {
                     ReleaseCardCaption(width: size.width, cue: release.cardCue,
-                                       fontSize: metrics.resumeChipFontSize, inset: metrics.resumeChipInset) {
+                                       fontSize: metrics.resumeChipFontSize, inset: metrics.releaseCaptionInset) {
                         FeaturedCardLogo(item: item, title: title, size: size, artwork: resolvedArtwork,
                                          releasePictureHeight: releasePictureHeight)
                     } stamp: {
@@ -280,7 +295,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
     }
 
     private func picture(_ image: Image) -> FeaturedCardPicture {
-        FeaturedCardPicture(image: image, releaseAspect: release == nil ? nil : FeaturedArtwork.releaseAspect(in: size))
+        FeaturedCardPicture(image: image, releaseAspect: release == nil || isPictureOnly ? nil : FeaturedArtwork.releaseAspect(in: size))
     }
 
     private struct FeaturedCardPicture: View {
@@ -349,11 +364,7 @@ private struct FeaturedCardLogo: View {
     var body: some View {
         HeroLogoArtwork(
             references: item.artworkReferences(for: .logo),
-            asyncFallbackURL: isLayoutSample ? nil : HeroLogoFallback(for: item, localizedResolve: { [item] language in
-                await ArtworkSession.resolveArtwork(background: false) {
-                    await ArtworkRouter.shared.artworkURL(.logo, for: item, language: language)
-                }
-            }),
+            asyncFallbackURL: isLayoutSample ? nil : .card(for: item),
             maxWidth: size.width * (compact ? 0.55 : 0.72), maxHeight: size.height * (compact ? 0.26 : 0.19),
             constrainsToBounds: true, presentationPolicy: compact ? .whenResolved : .whenReady,
             haloStyle: .gentle, logoNeedsHelp: needsHelp,
@@ -378,7 +389,6 @@ private struct FeaturedCardLogo: View {
             let scale = max(size.width / image.size.width, pictureHeight / image.size.height)
             let width = image.size.width * scale
             let height = image.size.height * scale
-            // Map both ends of the logo back to the original, folding at the mirror line.
             let top = pictureHeight - abs(pictureHeight - frame.minY)
             let bottom = pictureHeight - abs(pictureHeight - frame.maxY)
             let upper = min(top, bottom)

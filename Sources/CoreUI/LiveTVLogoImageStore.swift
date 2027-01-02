@@ -3,21 +3,12 @@ import CoreModels
 import Foundation
 import ImageIO
 
-/// Permanent on-disk storage for Live TV channel logo bytes.
-///
-/// A logo is downloaded once and then read from here, whether it came from TMDB, a URL
-/// the user entered or the provider. Files live in Application Support, which the
-/// system does not purge, named by a SHA-256 of the URL. Nothing is removed until the
-/// total passes ``capacityBytes``; then the least recently used files go first. Requests
-/// for one URL that overlap share a single download.
 public actor LiveTVLogoImageStore {
     public typealias Download = @Sendable (URL) async throws -> (Data, URLResponse)
 
     public static let defaultCapacityBytes = 200 * 1_024 * 1_024
-    /// A single logo larger than this is not stored.
     public static let maximumFileBytes = 12 * 1_024 * 1_024
 
-    /// The shared store, downloading through the artwork session.
     public static let shared = LiveTVLogoImageStore(
         directory: LiveTVLogoImageStore.defaultDirectory(), capacityBytes: defaultCapacityBytes
     )
@@ -27,10 +18,7 @@ public actor LiveTVLogoImageStore {
     private let download: Download
     private let now: @Sendable () -> Date
     private var inFlight: [String: Task<Data?, Never>] = [:]
-    /// Bytes of stored logos, read from the directory once (on the first store) and then kept current, so storing a file never
-    /// lists the directory unless the total passes capacity.
     private var totalBytes: Int?
-    /// How many times the whole directory was listed and statted; the O(N) bound is tested through this.
     public private(set) var directoryScanCount = 0
 
     public init(
@@ -45,15 +33,12 @@ public actor LiveTVLogoImageStore {
         self.now = now
     }
 
-    /// `Plozz/LiveTVLogoImages` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultDirectory() -> URL {
         let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
             .appendingPathComponent("LiveTVLogoImages", isDirectory: true)
     }
 
-    /// The logo's bytes from disk, or from one download that is then kept.
-    /// `nil` when the download fails or is not an image; nothing is stored then.
     public func data(for url: URL) async -> Data? {
         let name = Self.fileName(for: url)
         let file = directory.appendingPathComponent(name)
@@ -77,7 +62,6 @@ public actor LiveTVLogoImageStore {
         return result
     }
 
-    /// Total bytes of stored logos.
     public func storedBytes() -> Int {
         entries().reduce(0) { $0 + $1.size }
     }
@@ -86,7 +70,6 @@ public actor LiveTVLogoImageStore {
         SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined() + ".logo"
     }
 
-    /// Only plain web URLs are kept; app-internal authenticated references never reach the disk.
     private static func isStorable(_ url: URL) -> Bool {
         url.scheme == "https" || url.scheme == "http"
     }
@@ -95,8 +78,6 @@ public actor LiveTVLogoImageStore {
         guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
         return CGImageSourceGetCount(source) > 0
     }
-
-    // MARK: Disk
 
     private struct Entry {
         let url: URL
@@ -130,13 +111,10 @@ public actor LiveTVLogoImageStore {
         evictIfOverCapacity(keeping: file)
     }
 
-    /// The modification date records when a file was last used.
     private func touch(_ file: URL) {
         try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: file.path)
     }
 
-    /// Lists the directory only when the running total passes capacity, then removes least recently used files down to 90% of
-    /// capacity, so the next evictions are a tenth of capacity apart rather than one per stored file.
     private func evictIfOverCapacity(keeping file: URL) {
         guard let running = totalBytes, running > capacityBytes else { return }
         var all = entries()

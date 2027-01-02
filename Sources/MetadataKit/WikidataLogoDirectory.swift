@@ -1,15 +1,14 @@
 import CoreModels
+import CoreNetworking
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
 
-/// One Wikidata item that has a logo on Wikimedia Commons.
 public struct WikidataLogoEntry: Codable, Equatable, Hashable, Sendable {
     public let qid: String
     public let label: String
     public let altLabels: [String]
-    /// The Commons file name, such as `CTV logo 2018.svg`.
     public let file: String
 
     public init(qid: String, label: String, altLabels: [String], file: String) {
@@ -20,12 +19,6 @@ public struct WikidataLogoEntry: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Keyless TV channel and league logos from Wikidata (CC0 data) and Wikimedia Commons.
-///
-/// One SPARQL query runs per country present in the user's channels. Each answer is stored permanently in Application Support, refreshed at most
-/// every 30 days, and the last good copy is kept when a refresh fails. Requests share a pace of
-/// one per five seconds; on HTTP 429 or 503 the call waits 60 s and retries once.
-/// Wikimedia policy requires the descriptive User-Agent.
 public actor WikidataLogoDirectory {
     public typealias Fetch = @Sendable (URLRequest) async throws -> (Data, Int)
 
@@ -36,22 +29,17 @@ public actor WikidataLogoDirectory {
     static let maximumResponseBytes = 16 * 1_024 * 1_024
     static let endpoint = "https://query.wikidata.org/sparql"
 
-    /// Wikidata items for the countries channels are matched in.
     public static let countryItems: [String: String] = [
         "CA": "Q16", "US": "Q30", "GB": "Q145", "FR": "Q142", "DE": "Q183", "AT": "Q40", "ES": "Q29",
         "IT": "Q38", "NL": "Q55", "MX": "Q96", "BR": "Q155", "PL": "Q36", "AU": "Q408", "BE": "Q31",
         "CH": "Q39", "SE": "Q34", "NO": "Q20", "DK": "Q35", "FI": "Q33", "PT": "Q45", "TR": "Q43",
         "IE": "Q27", "NZ": "Q664", "IN": "Q668", "GR": "Q41", "CZ": "Q213", "AL": "Q222", "UA": "Q212"
     ]
-    /// Instance-of values that count as a TV channel, network, station, broadcaster, or specialty/cable/subscription/regional TV class.
-    /// Every country uses direct `wdt:P31` over these classes so queries stay fast (<20s) without public-endpoint 502/504 timeouts
-    /// or pulling in unrelated FM/AM radio stations.
     static let channelTypes = [
         "Q2001305", "Q141683", "Q1616075", "Q15265344", "Q1254874",
         "Q561068", "Q5009242", "Q92483361", "Q7309239", "Q5001853",
         "Q1787375", "Q2961812", "Q2961813"
     ]
-    /// Width Commons renders a logo at: the largest logo drawn (the 351 pt channel panel at 4K, 702 px) rounded up, below Commons' 1,024 px cap.
     public static let renditionWidth = 704
 
     public static var userAgent: String {
@@ -67,13 +55,9 @@ public actor WikidataLogoDirectory {
     private struct Document: Codable {
         var version = WikidataLogoDirectory.version
         var groups: [String: Group] = [:]
-        /// Commons licence text by file name, kept with each logo that was matched.
         var licences: [String: String] = [:]
-        /// Commons artist credit (plain text) by file name, for the files whose licence asks for one.
         var artists: [String: String]? = [:]
-        /// Per-QID item cache (populated by `items(_:)` so different chunks never re-query the same curated QIDs).
         var itemsCache: [String: WikidataLogoEntry]? = [:]
-        /// QIDs queried via `items(_:)` that returned no P154 logo, keyed by last-checked date.
         var missingItems: [String: Date]? = [:]
     }
 
@@ -83,14 +67,14 @@ public actor WikidataLogoDirectory {
     private let sleep: @Sendable (TimeInterval) async -> Void
     private var document = Document()
     private var loaded = false
-    private var lastRequest: Date?
+    private var nextRequestAt: Date?
     private var refreshes: [String: Task<Void, Never>] = [:]
 
     public init(
         fileURL: URL,
         fetch: @escaping Fetch = WikidataLogoDirectory.fetchRequest,
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await LiveTVTimer.sleep(for: .seconds($0)) }
     ) {
         self.fileURL = fileURL
         self.fetch = fetch
@@ -98,7 +82,6 @@ public actor WikidataLogoDirectory {
         self.sleep = sleep
     }
 
-    /// `Plozz/WikidataLogos/directory.json` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultFileURL() -> URL {
         let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
@@ -106,24 +89,22 @@ public actor WikidataLogoDirectory {
             .appendingPathComponent("directory.json")
     }
 
-    // MARK: Reading
-
-    /// Logo-bearing channels of a country (`CA`, `US`), refreshed first when the stored list is
-    /// older than 30 days. The stored copy is returned when the refresh fails.
     public func channels(country: String) async -> [WikidataLogoEntry] {
         guard let item = Self.countryItems[country] else { return [] }
         return await entries(group: "country:\(item)", query: Self.channelQuery(countryItem: item))
     }
 
-    /// Logos for the given Wikidata items (curated brands & league badges), cached per-QID across all stored groups
-    /// so overlapping chunks only query genuinely missing QIDs once per 30 days.
+    private static func isValidQID(_ qid: String) -> Bool {
+        guard qid.first == "Q", qid.count > 1 else { return false }
+        return qid.dropFirst().utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+    }
+
     public func items(_ qids: [String]) async -> [WikidataLogoEntry] {
-        let unique = Array(Set(qids)).sorted()
+        let unique = Array(Set(qids.filter(Self.isValidQID))).sorted()
         guard !unique.isEmpty else { return [] }
         loadIfNeeded()
         let current = now()
         var cached: [String: WikidataLogoEntry] = [:]
-        // 1. Reuse fresh entries already present in any country/items/teams group or in itemsCache.
         for group in document.groups.values where current.timeIntervalSince(group.refreshedAt) < Self.refreshInterval {
             for entry in group.entries where cached[entry.qid] == nil { cached[entry.qid] = entry }
         }
@@ -177,21 +158,18 @@ public actor WikidataLogoDirectory {
         _ = write()
     }
 
-    /// Instance-of values that count as a sports team or club (searched with their subclasses).
     static let teamTypes = ["Q12973014", "Q847017"]
 
-    /// Logo-bearing teams whose league (P118) is the given item, stored and refreshed like a country list.
     public func teams(league qid: String) async -> [WikidataLogoEntry] {
-        await entries(group: "teams:\(qid)", query: Self.teamQuery(league: qid))
+        guard Self.isValidQID(qid) else { return [] }
+        return await entries(group: "teams:\(qid)", query: Self.teamQuery(league: qid))
     }
 
-    /// When the stored list for a country was downloaded.
     public func refreshedAt(country: String) -> Date? {
         loadIfNeeded()
         return Self.countryItems[country].flatMap { document.groups["country:\($0)"]?.refreshedAt }
     }
 
-    /// The Commons licence text stored for a file, fetching it once when it is not stored yet.
     public func licence(forFile file: String) async -> String? {
         loadIfNeeded()
         if let stored = document.licences[file] { return stored.isEmpty ? nil : stored }
@@ -204,8 +182,6 @@ public actor WikidataLogoDirectory {
         return text.isEmpty ? nil : text
     }
 
-    /// Fetches and stores Commons licences for many files in batches (up to 40 files per MediaWiki API request),
-    /// skipping files that are already cached.
     public func prefetchLicences(forFiles files: [String]) async {
         loadIfNeeded()
         let missing = Array(Set(files)).sorted().filter { document.licences[$0] == nil }
@@ -231,8 +207,6 @@ public actor WikidataLogoDirectory {
         if changed { _ = write() }
     }
 
-    /// The credit line for a CC BY or CC BY-SA file: `Logo: <file> by <artist>, <licence>, <file page>`; `nil` when the licence asks for no credit
-    /// or is not allowed. The licence is fetched first when it is not stored yet.
     public func credit(forFile file: String) async -> String? {
         guard let licence = await licence(forFile: file), Self.requiresCredit(licence: licence),
               let page = Self.filePageURL(file: file) else { return nil }
@@ -240,16 +214,11 @@ public actor WikidataLogoDirectory {
         return "Logo: \(file) by \(artist), \(licence), \(page.absoluteString)"
     }
 
-    /// The licence when it is on the allow-list, else `nil` (the file is not used). Fetched once per file and stored.
     public func allowedLicence(forFile file: String) async -> String? {
         guard let text = await licence(forFile: file), Self.isAllowed(licence: text) else { return nil }
         return text
     }
 
-    // MARK: Licences
-
-    /// Public domain variants (`PD-textlogo`, `Public domain`, `PD-ineligible`…), CC0, CC BY and CC BY-SA. Anything else, or a missing licence,
-    /// is not allowed. Matching is on the normalised short name: `CC BY-NC`, `CC BY-ND` and `GFDL` are rejected.
     public static func isAllowed(licence: String) -> Bool {
         let text = licence.trimmingCharacters(in: .whitespaces).lowercased()
         if text.hasPrefix("public domain") || text.hasPrefix("pd-") || text == "pd" || text.hasPrefix("cc0") || text.hasPrefix("cc-zero") { return true }
@@ -261,7 +230,6 @@ public actor WikidataLogoDirectory {
         return terms.isEmpty || terms.elementsEqual(["sa"])
     }
 
-    /// CC BY and CC BY-SA files must be credited; public domain and CC0 need no credit.
     public static func requiresCredit(licence: String) -> Bool {
         isAllowed(licence: licence) && licence.lowercased().replacingOccurrences(of: "-", with: " ").hasPrefix("cc by")
     }
@@ -272,7 +240,6 @@ public actor WikidataLogoDirectory {
         return URL(string: "https://commons.wikimedia.org/wiki/File:\(encoded)")
     }
 
-    /// The artist from Commons' `extmetadata`, as plain text with the HTML removed.
     static func parseArtist(_ data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pages = (root["query"] as? [String: Any])?["pages"] as? [String: Any] else { return nil }
@@ -286,8 +253,6 @@ public actor WikidataLogoDirectory {
         }
         return nil
     }
-
-    // MARK: Refresh
 
     private func entries(group key: String, query: String) async -> [WikidataLogoEntry] {
         loadIfNeeded()
@@ -310,8 +275,6 @@ public actor WikidataLogoDirectory {
         guard let url = components.url,
               let data = await request(URLRequest(url: url), accept: "application/sparql-results+json"),
               let entries = Self.parseEntries(data) else { return }
-        // The refresh is also the licence recheck: the files of the replaced list are read again when next used, so a relicensed or
-        // deleted file stops being drawn.
         if let old = document.groups[key] {
             for entry in old.entries {
                 document.licences[entry.file] = nil
@@ -322,22 +285,38 @@ public actor WikidataLogoDirectory {
         _ = write()
     }
 
-    /// One paced request; `nil` when it failed. A 429 or 503 waits a minute and tries once more.
     private func request(_ original: URLRequest, accept: String) async -> Data? {
         var request = original
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.timeoutInterval = 60
         for attempt in 0..<2 {
-            if Task.isCancelled { return nil }
-            if let lastRequest {
-                let wait = Self.requestSpacing - now().timeIntervalSince(lastRequest)
-                if wait > 0 { await sleep(wait) }
+            guard !Task.isCancelled else { return nil }
+            if attempt == 0 {
+                let current = now()
+                let slot = max(current, nextRequestAt ?? current)
+                let wait = slot.timeIntervalSince(current)
+                if wait > 0 {
+                    await sleep(wait)
+                    guard !Task.isCancelled else { return nil }
+                }
+                let afterSleep = max(now(), slot)
+                nextRequestAt = max(nextRequestAt ?? afterSleep, afterSleep.addingTimeInterval(Self.requestSpacing))
             }
-            lastRequest = now()
             guard let (data, status) = try? await fetch(request) else { return nil }
             if status == 429 || status == 502 || status == 503 {
-                if attempt == 0 { await sleep(Self.retryDelay); continue }
+                if attempt == 0 {
+                    let current = now()
+                    let retrySlot = max(current.addingTimeInterval(Self.retryDelay), nextRequestAt ?? current)
+                    let wait = retrySlot.timeIntervalSince(current)
+                    if wait > 0 {
+                        await sleep(wait)
+                        guard !Task.isCancelled else { return nil }
+                    }
+                    let afterSleep = max(now(), retrySlot)
+                    nextRequestAt = max(nextRequestAt ?? afterSleep, afterSleep.addingTimeInterval(Self.requestSpacing))
+                    continue
+                }
                 return nil
             }
             guard (200...299).contains(status), data.count <= Self.maximumResponseBytes else { return nil }
@@ -345,8 +324,6 @@ public actor WikidataLogoDirectory {
         }
         return nil
     }
-
-    // MARK: Queries
 
     static func channelQuery(countryItem: String) -> String {
         let types = channelTypes.map { "wd:\($0)" }.joined(separator: " ")
@@ -388,8 +365,6 @@ public actor WikidataLogoDirectory {
         """
     }
 
-    /// Entries from a SPARQL JSON answer. Items without an English label, or whose logo is not a
-    /// Commons file, are skipped.
     static func parseEntries(_ data: Data) -> [WikidataLogoEntry]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [String: Any],
@@ -410,7 +385,6 @@ public actor WikidataLogoDirectory {
         return entries.sorted { $0.qid < $1.qid }
     }
 
-    /// `Special:FilePath/<name>` URLs come back from P154; the file name is the last path component.
     static func commonsFile(fromURL text: String) -> String? {
         guard let url = URL(string: text), url.host?.hasSuffix("wikimedia.org") == true,
               url.path.contains("Special:FilePath/") else { return nil }
@@ -418,7 +392,6 @@ public actor WikidataLogoDirectory {
         return name.isEmpty || name.contains("/") ? nil : name
     }
 
-    /// The URL the logo image is loaded from. Commons rasterises an SVG at the requested width.
     public static func imageURL(file: String, width: Int = renditionWidth) -> URL? {
         let width = min(max(width, 1), 1_024)
         guard !file.isEmpty, !file.contains("/"), !file.contains("?"), !file.contains("#"),
@@ -433,7 +406,6 @@ public actor WikidataLogoDirectory {
             URLQueryItem(name: "prop", value: "imageinfo"), URLQueryItem(name: "iiprop", value: "extmetadata"),
             URLQueryItem(name: "format", value: "json")
         ]
-        // URLQueryItem leaves `+` unencoded in query strings, which MediaWiki decodes as space (breaking `Canal+`, `Disney+`, `MGM+`, etc.).
         if let encoded = components.percentEncodedQuery {
             components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
         }
@@ -498,7 +470,6 @@ public actor WikidataLogoDirectory {
         return results
     }
 
-    /// The short licence name from Commons' `extmetadata`, such as "Public domain".
     static func parseLicence(_ data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pages = (root["query"] as? [String: Any])?["pages"] as? [String: Any] else { return nil }
@@ -512,8 +483,6 @@ public actor WikidataLogoDirectory {
         return nil
     }
 
-    // MARK: Storage
-
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
@@ -522,10 +491,8 @@ public actor WikidataLogoDirectory {
         if stored.version == Self.version {
             document = stored
         } else if stored.version == 2 {
-            // Preserve cached Commons licences & artist credits across directory schema upgrades while refreshing country groups.
             document = Document(version: Self.version, groups: [:], licences: stored.licences, artists: stored.artists)
         }
-        // Drop previously cached empty licences for `+`-containing filenames (caused by unencoded `+` in MediaWiki `titles=`).
         for (file, licence) in document.licences where licence.isEmpty && file.contains("+") {
             document.licences[file] = nil
         }
@@ -543,17 +510,17 @@ public actor WikidataLogoDirectory {
         }
     }
 
-    /// SPARQL answers can take over 20 s (the NBA team list measured 22 s on 2026-11-16), longer than the shared metadata session
-    /// allows a resource, so this directory has its own limits: 70 s per request, 90 s overall.
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 70
         config.timeoutIntervalForResource = 90
         config.waitsForConnectivity = false
-        return URLSession(configuration: config)
+        return OfflineNetworkSession.make(configuration: config)
     }()
 
-    /// The production transport.
     public static let fetchRequest: Fetch = { request in
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw MetadataDiscoveryHTTPError.invalidResponse }

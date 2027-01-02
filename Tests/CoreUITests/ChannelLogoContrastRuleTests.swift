@@ -3,28 +3,24 @@ import UIKit
 import XCTest
 @testable import CoreUI
 
-/// The deterministic contrast rule over every real logo file kept as a fixture (provider files, cached files the app fetched, plus
-/// synthetics): after recolouring, and the flat plate if needed, each logo passes on both themes.
+/// The deterministic contrast rule over drawn logos of every kind a playlist or logo source sends (`SyntheticLogo`): after recolouring,
+/// each quality icon passes on both themes and everything else is shown as text.
 final class ChannelLogoContrastRuleTests: XCTestCase {
-    private func fixtures() throws -> [(name: String, data: Data)] {
-        let dir = try XCTUnwrap(Bundle.module.url(forResource: "LogoRule", withExtension: nil, subdirectory: "Fixtures"))
-        return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-            .filter { ["png", "jpg"].contains($0.pathExtension) }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .map { ($0.lastPathComponent, try Data(contentsOf: $0)) }
-    }
-
     /// Quality icons (transparent, wide enough, sane shape) are recoloured and must pass the rule on both themes; everything else
     /// (provider tiles, low resolution, boxed logos) is shown as text. No plate exists.
     func testQualityIconsPassAfterRecolourAndTheRestFallToText() throws {
-        let quality: Set<String> = ["CBC_16644.png", "GLOBAL_16702.png", "GLOBAL_NEWS_16704.png", "CTV_NEWS_CHANNEL_navy.png", "SPORTSNET.png", "BBC_RED_BUTTON.png"]
-        let tiles: [String] = ["PROV_CA_EN__CTV_ATLENTIC__ATV_MONCTON_.jpg", "PROV_CA_EN__CTV_CALARY_NEWS.jpg", "PROV_CA_EN__GLOBAL_CALAGRY_SD.jpg", "PROV_CA_EN__GLOBAL_MONTREAL.jpg", "PROV_CA_EN__CBC_CALGARY_HD.jpg", "FOX_NEWS_colour.png", "ADULT_SWIM.jpg"]
+        let quality: [SyntheticLogo] = [
+            .darkWordmark, .darkWordmarkSmallMark, .darkWordmarkThinLine, .marksOverNavyWordmark(scale: 3), .wideMidBlue, .nearlyAllDark]
+        let tiles = SyntheticLogo.tiles.map { ($0.name, $0.jpeg) } + [("opaque PNG tile", SyntheticLogo.tiles[1].png), ("large boxed", SyntheticLogo.largeBoxed.png)]
         var failures: [String] = []
-        for (name, data) in try fixtures() {
-            for theme in [ChannelLogoExtraction.Theme.dark, .light] {
+        for theme in [ChannelLogoExtraction.Theme.dark, .light] {
+            for logo in quality {
+                let prepared = try XCTUnwrap(ChannelLogoExtraction.prepare(data: logo.png, providerRequestsDarkBackground: false, theme: theme), logo.name)
+                if prepared.needsTextFallback { failures.append("\(logo.name)/\(theme.rawValue) fell to text at \(Int(prepared.readableShare * 100))%") }
+            }
+            for (name, data) in tiles {
                 let prepared = try XCTUnwrap(ChannelLogoExtraction.prepare(data: data, providerRequestsDarkBackground: false, theme: theme), name)
-                if quality.contains(name), prepared.needsTextFallback { failures.append("\(name)/\(theme.rawValue) fell to text at \(Int(prepared.readableShare * 100))%") }
-                if tiles.contains(name), !prepared.needsTextFallback { failures.append("\(name)/\(theme.rawValue) tile kept as a logo") }
+                if !prepared.needsTextFallback { failures.append("\(name)/\(theme.rawValue) tile kept as a logo") }
             }
         }
         XCTAssertEqual(failures, [])
@@ -98,19 +94,20 @@ final class ChannelLogoContrastRuleTests: XCTestCase {
         XCTAssertFalse(try prepared(300, 260, theme: .light, pixel: pixel).prepared.needsTextFallback)
     }
 
-    /// A tile with a baked box (the 1024 x 967 boxed logo) is not an icon even though its box strips cleanly.
+    /// A tile with a baked box is not an icon even though its box strips cleanly.
     func testBoxedTileIsRejectedByTheOriginalImagesOpaqueShare() throws {
-        let fox = try XCTUnwrap(try fixtures().first { $0.name == "FOX_NEWS_colour.png" })
-        let stripped = try XCTUnwrap(ChannelLogoExtraction.strippingBackground(fox.data))
+        let boxed = SyntheticLogo.largeBoxed.png
+        let stripped = try XCTUnwrap(ChannelLogoExtraction.strippingBackground(boxed))
         XCTAssertLessThan(stripped.originalSeeThrough, ChannelLogoExtraction.minimumOriginalSeeThroughShare)
         XCTAssertTrue(ChannelLogoExtraction.isQualityIcon(stripped.pixels), "the stripped box alone would have passed")
-        XCTAssertTrue(try XCTUnwrap(ChannelLogoExtraction.prepare(data: fox.data, providerRequestsDarkBackground: false)).needsTextFallback)
+        XCTAssertTrue(try XCTUnwrap(ChannelLogoExtraction.prepare(data: boxed, providerRequestsDarkBackground: false)).needsTextFallback)
     }
 
-    /// The real 314 x 204 TMDB CTV News Channel logo: the CTV mark (red C disc, blue T tile, green V) keeps its exact colours on both themes
-    /// and only the navy NEWS CHANNEL wordmark is recoloured. Writes before/after PNGs to /tmp/ctv-fix for viewing.
-    func testCTVNewsChannelMarkIsUntouchedAndOnlyTheWordmarkIsRecoloured() throws {
-        let data = try XCTUnwrap(try fixtures().first { $0.name == "CTV_NEWS_CHANNEL_tmdb_314x204.png" }).data
+    /// A 314 x 204 logo of three colour marks (a red disc and a blue tile, each with a white letter, and a green tile) over a navy
+    /// wordmark: the marks keep their exact colours on both themes and only the wordmark is recoloured. Writes before/after PNGs to
+    /// /tmp/logo-marks for viewing.
+    func testColourMarksAreUntouchedAndOnlyTheNavyWordmarkIsRecoloured() throws {
+        let data = SyntheticLogo.marksOverNavyWordmark().png
         let original = try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(try XCTUnwrap(ChannelLogoExtraction.decode(data))))
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {
             let prepared = try XCTUnwrap(ChannelLogoExtraction.prepare(data: data, providerRequestsDarkBackground: false, theme: theme))
@@ -131,7 +128,7 @@ final class ChannelLogoContrastRuleTests: XCTestCase {
             XCTAssertEqual(markChanged, 0, "mark pixels must be untouched (\(theme))")
             XCTAssertGreaterThan(markTotal, 1000)
             if theme == .dark { XCTAssertGreaterThan(wordChanged, 2000, "the navy wordmark is whitened on dark") }
-            try? FileManager.default.createDirectory(atPath: "/tmp/ctv-fix", withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(atPath: "/tmp/logo-marks", withIntermediateDirectories: true)
             let back: UIColor = theme == .dark ? UIColor(white: 0.1, alpha: 1) : UIColor(white: 0.94, alpha: 1)
             let size = CGSize(width: 314 * 2 + 20, height: 204 + 20)
             let sheet = UIGraphicsImageRenderer(size: size).image { _ in
@@ -139,7 +136,7 @@ final class ChannelLogoContrastRuleTests: XCTestCase {
                 UIImage(data: data)?.draw(at: CGPoint(x: 10, y: 10))
                 prepared.image.draw(at: CGPoint(x: 324, y: 10))
             }
-            try? sheet.pngData()?.write(to: URL(fileURLWithPath: "/tmp/ctv-fix/\(theme)-before-after.png"))
+            try? sheet.pngData()?.write(to: URL(fileURLWithPath: "/tmp/logo-marks/\(theme)-before-after.png"))
         }
     }
 
@@ -174,13 +171,14 @@ final class ChannelLogoContrastRuleTests: XCTestCase {
         }
     }
 
-    /// The real 96 x 96 provider tiles (a wide logo squashed into a square with a baked box) are never logos.
+    /// 96 x 96 provider tiles (a logo in a square with a baked box) are never logos.
     func testSquareProviderTilesFallToText() throws {
-        for (name, data) in try fixtures() where name.hasPrefix("PROV_") {
+        for tile in SyntheticLogo.tiles {
+            let data = tile.jpeg
             let decoded = try XCTUnwrap(ChannelLogoExtraction.decode(data))
-            XCTAssertLessThanOrEqual(max(decoded.width, decoded.height), 128, name)
+            XCTAssertEqual([decoded.width, decoded.height], [96, 96], tile.name)
             for theme in [ChannelLogoExtraction.Theme.dark, .light] {
-                XCTAssertTrue(try XCTUnwrap(ChannelLogoExtraction.prepare(data: data, providerRequestsDarkBackground: false, theme: theme)).needsTextFallback, "\(name) \(theme)")
+                XCTAssertTrue(try XCTUnwrap(ChannelLogoExtraction.prepare(data: data, providerRequestsDarkBackground: false, theme: theme)).needsTextFallback, "\(tile.name) \(theme)")
             }
         }
     }

@@ -1,22 +1,49 @@
 import CoreModels
 import Foundation
 import Observation
+import os
 
-/// The profile's Smart Guides, the one selected, and the tag index they are matched against.
-///
-/// Owned by `LiveTVPrototypeModel`, which applies the selection to the guide's channel set. Every mutation validates first and
-/// persists before it changes what views see; a failed save leaves the list as it was and reports `.saveFailed`.
+final class LiveTVInFlightTagIndexBuild: @unchecked Sendable {
+    let channelCount: Int
+    let firstID: String?
+    let lastID: String?
+    let result = OSAllocatedUnfairLock<LiveTVChannelTagIndex?>(initialState: nil)
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private(set) var workItem: DispatchWorkItem!
+
+    init(channels: [LiveTVChannel]) {
+        channelCount = channels.count
+        firstID = channels.first?.id
+        lastID = channels.last?.id
+        let resultBox = result
+        let cancelBox = cancelled
+        workItem = DispatchWorkItem(qos: .utility) {
+            guard !cancelBox.withLock({ $0 }) else { return }
+            let built = LiveTVChannelTagIndex.buildInParallel(channels: channels)
+            guard !cancelBox.withLock({ $0 }) else { return }
+            resultBox.withLock { $0 = built }
+        }
+    }
+
+    var isCancelled: Bool { cancelled.withLock { $0 } }
+
+    func cancel() {
+        cancelled.withLock { $0 = true }
+        workItem.cancel()
+    }
+
+    func matches(_ channels: [LiveTVChannel]) -> Bool {
+        channels.count == channelCount && channels.first?.id == firstID && channels.last?.id == lastID
+    }
+}
+
 @MainActor
 @Observable
 public final class LiveTVFavoriteFilterState {
-    /// Why a draft cannot be saved (the mockup's `filterState`).
     public enum SaveCheck: Equatable, Sendable {
         case ok
-        /// No tag picked.
         case noTags
-        /// Another saved filter already requires exactly these tags.
         case duplicate
-        /// The tags are those the edited filter already has.
         case unchanged
     }
 
@@ -25,41 +52,45 @@ public final class LiveTVFavoriteFilterState {
     public private(set) var filters: [LiveTVFavoriteFilter] = []
     public private(set) var selectedFilterID: String?
     public private(set) var issue: LiveTVPreferencesIssue?
-    /// The tags a new Smart Guide starts with, saved by "Save as Default"; empty until the person saves some.
     public private(set) var defaultTagIDs: [String] = []
-    /// Changes whenever the tag index is replaced, for observers that cannot watch it.
     public private(set) var tagIndexRevision = 0
 
     @ObservationIgnored private let store: (any LiveTVFavoriteFilterStoring)?
     @ObservationIgnored private var isLoaded = false
     @ObservationIgnored private(set) var tagIndex: LiveTVChannelTagIndex?
-    /// The index as built from the lineup, before the guide's genre votes are added.
     @ObservationIgnored private var baseTagIndex: LiveTVChannelTagIndex?
+    @ObservationIgnored var inFlightTagIndex: LiveTVInFlightTagIndexBuild?
     @ObservationIgnored private var guideGenres: [String: [String]] = [:]
-    /// How many times the counts were made on the calling (main) actor rather than read from the background's result.
     @ObservationIgnored private(set) var mainActorCountPasses = 0
     @ObservationIgnored private var chipCounts: (key: ChipCountKey, counts: [String: Int])?
-    /// Each Smart Guide's channel count (by its tags), kept as the chip counts are: the Smart Guide list asks for every one on each
-    /// redraw, and counting the lineup each time made opening the list late.
     @ObservationIgnored private var filterCounts: (key: ChipCountKey, counts: [[String]: Int])?
 
     private struct ChipCountKey: Equatable {
-        let catalogRevision: Int
+        let lineupRevision: Int
+        let tagIndexRevision: Int
         let live: LiveTVLiveTagMembers
         let hidden: Set<String>
     }
 
-    public init(store: (any LiveTVFavoriteFilterStoring)? = nil) {
+    public convenience init(store: (any LiveTVFavoriteFilterStoring)? = nil) {
+        #if DEBUG
+        let seed = LiveTVFavoriteFilterTestSeed.isEnabled ? LiveTVFavoriteFilterTestSeed.filter : nil
+        #else
+        let seed: LiveTVFavoriteFilter? = nil
+        #endif
+        self.init(store: store, seed: seed)
+    }
+
+    init(store: (any LiveTVFavoriteFilterStoring)?, seed: LiveTVFavoriteFilter?) {
         self.store = store
         guard let store else { isLoaded = true; return }
         do {
-#if DEBUG
-            filters = try store.load(seeding: LiveTVFavoriteFilterTestSeed.filter)   // TEST-ONLY seed; see LiveTVFavoriteFilterTestSeed
-#else
-            filters = try store.load()
-#endif
+            if let seed {
+                filters = try store.load(seeding: seed)
+            } else {
+                filters = try store.load()
+            }
             isLoaded = true
-            // Live TV opens on the Smart Guide last chosen, while it still exists.
             if let saved = store.loadSelectedFilterID(), filters.contains(where: { $0.id == saved }) { selectedFilterID = saved }
             defaultTagIDs = Self.unique(try store.loadDefaultTagIDs())
         } catch {
@@ -67,18 +98,15 @@ public final class LiveTVFavoriteFilterState {
         }
     }
 
-    /// Whether "Save as Default" would change anything: there are tags and they are not already the default.
     public func canSaveDefault(_ tagIDs: [String]) -> Bool {
         let unique = Self.unique(tagIDs)
         return !unique.isEmpty && Set(unique) != Set(defaultTagIDs)
     }
 
-    /// Whether "Restore Default" would change anything: a default exists and the draft is not already exactly it.
     public func canRestoreDefault(_ tagIDs: [String]) -> Bool {
         !defaultTagIDs.isEmpty && Set(Self.unique(tagIDs)) != Set(defaultTagIDs)
     }
 
-    /// Keeps these tags as the start of every new filter; a failed save leaves the default as it was.
     @discardableResult
     public func saveDefault(tagIDs: [String]) -> Bool {
         guard canSaveDefault(tagIDs) else { return false }
@@ -90,29 +118,21 @@ public final class LiveTVFavoriteFilterState {
         return true
     }
 
-    // MARK: Reading
-
     public var selectedFilter: LiveTVFavoriteFilter? { filters.first { $0.id == selectedFilterID } }
     public var selectedTagIDs: [String] { selectedFilter?.tagIDs ?? [] }
     public var selectedName: String? { selectedFilter.map(name(of:)) }
 
-    /// The filter's name: its tags' short names joined with " · " (the mockup's "Sports · 4K").
-    /// The filter's name: the one typed for it, else its tags' short names joined with " · " (the mockup's "Sports · 4K").
     public func name(of filter: LiveTVFavoriteFilter) -> String { filter.name ?? LiveTVFilterTagCatalog.name(for: filter.tagIDs) }
 
-    /// A typed name as it is stored: trimmed, and nil when empty or the same as the tags' own name (it then keeps following the tags).
     public static func storedName(_ typed: String?, tagIDs: [String]) -> String? {
         let trimmed = typed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty || trimmed == LiveTVFilterTagCatalog.name(for: tagIDs) ? nil : trimmed
     }
 
-    /// Whether the selected filter reads the live favourites or recents, so a star or a watch changes its channel set.
     func selectionUsesFavourites() -> Bool { selectedTagIDs.contains(LiveTVFilterTagCatalog.favouriteChannelsID) }
     func selectionUsesRecents() -> Bool { selectedTagIDs.contains(LiveTVFilterTagCatalog.recentlyWatchedID) }
     var selectionIncludesEvents: Bool { selectedTagIDs.contains(LiveTVFilterTagCatalog.liveEventsID) }
 
-    /// Whether `tagIDs` could be saved as a new filter, or as `editing` (an existing filter's identifier).
-    /// `name` is the typed name (nil: named after the tags); changing only the name of the edited filter is a change.
     public func check(_ tagIDs: [String], name: String? = nil, editing: String? = nil) -> SaveCheck {
         let unique = Self.unique(tagIDs)
         guard !unique.isEmpty else { return .noTags }
@@ -122,9 +142,6 @@ public final class LiveTVFavoriteFilterState {
         return .ok
     }
 
-    // MARK: Changing
-
-    /// Saves a new filter at the end of the list.
     @discardableResult
     public func create(tagIDs: [String], name: String? = nil) -> LiveTVFavoriteFilter? {
         let unique = Self.unique(tagIDs)
@@ -133,7 +150,6 @@ public final class LiveTVFavoriteFilterState {
         return persist(filters + [filter]) ? filter : nil
     }
 
-    /// Replaces an existing filter's tags, keeping its place and selection.
     @discardableResult
     public func update(id: String, tagIDs: [String], name: String? = nil) -> Bool {
         let unique = Self.unique(tagIDs)
@@ -154,7 +170,6 @@ public final class LiveTVFavoriteFilterState {
         return persist(updated)
     }
 
-    /// Deletes a filter; when it was selected the guide returns to My Channels.
     @discardableResult
     public func delete(id: String) -> Bool {
         guard filters.contains(where: { $0.id == id }) else { return false }
@@ -162,7 +177,6 @@ public final class LiveTVFavoriteFilterState {
         return true
     }
 
-    /// Selects a saved filter, or `nil` for My Channels. An unknown identifier selects nothing.
     @discardableResult
     func select(_ id: String?) -> Bool {
         let target = id.flatMap { id in filters.contains { $0.id == id } ? id : nil }
@@ -191,47 +205,58 @@ public final class LiveTVFavoriteFilterState {
         return ids.filter { LiveTVFilterTagCatalog.tag(id: $0) != nil && seen.insert($0).inserted }
     }
 
-    // MARK: Tag index
-
     func invalidateTagIndex() {
+        inFlightTagIndex = nil
         tagIndex = nil
         baseTagIndex = nil
         chipCounts = nil
         filterCounts = nil
     }
 
-    /// Installs the index a lineup build produced.
-    func install(tagIndex base: LiveTVChannelTagIndex, channels: [LiveTVPrototypeChannel]) {
+    func install(tagIndex base: LiveTVChannelTagIndex, channels: [LiveTVChannel], positionOf: ((String) -> Int?)? = nil) {
+        inFlightTagIndex = nil
         baseTagIndex = base
-        tagIndex = base.addingGuideGenres(genresByPosition(in: channels))
+        let genres = positionOf.map { genresByPosition(positionOf: $0) } ?? genresByPosition(in: channels)
+        tagIndex = base.addingGuideGenres(genres)
         chipCounts = nil
         filterCounts = nil
         tagIndexRevision &+= 1
     }
 
-    /// The index of `channels`, built here when no background build supplied one.
-    func resolvedTagIndex(for channels: [LiveTVPrototypeChannel]) -> LiveTVChannelTagIndex {
+    func resolvedTagIndex(for channels: [LiveTVChannel], positionOf: ((String) -> Int?)? = nil) -> LiveTVChannelTagIndex {
         if let tagIndex { return tagIndex }
-        install(tagIndex: LiveTVChannelTagIndex.build(channels: channels), channels: channels)
+        if let inFlight = inFlightTagIndex, !inFlight.isCancelled, inFlight.matches(channels) {
+            if let built = inFlight.result.withLock({ $0 }) {
+                install(tagIndex: built, channels: channels, positionOf: positionOf)
+                return tagIndex ?? .empty
+            }
+            inFlight.workItem.wait()
+            if let built = inFlight.result.withLock({ $0 }) {
+                install(tagIndex: built, channels: channels, positionOf: positionOf)
+                return tagIndex ?? .empty
+            }
+        }
+        install(tagIndex: LiveTVChannelTagIndex.buildInParallel(channels: channels), channels: channels, positionOf: positionOf)
         return tagIndex ?? .empty
     }
 
-    /// The identifiers of the channels that carry every tag of the selected filter, or `nil` when none is selected.
-    func selectedMembers(channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers) -> Set<String>? {
+    func selectedMembers(
+        channels: [LiveTVChannel], live: LiveTVLiveTagMembers, positionOf: ((String) -> Int?)? = nil
+    ) -> Set<String>? {
         guard let selected = selectedFilter else { return nil }
-        return Self.memberIDs(of: selected.tagIDs, index: resolvedTagIndex(for: channels), channels: channels, live: live)
+        return Self.memberIDs(
+            of: selected.tagIDs, index: resolvedTagIndex(for: channels, positionOf: positionOf), channels: channels, live: live
+        )
     }
 
     nonisolated static func memberIDs(
-        of tagIDs: [String], index: LiveTVChannelTagIndex, channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers
+        of tagIDs: [String], index: LiveTVChannelTagIndex, channels: [LiveTVChannel], live: LiveTVLiveTagMembers
     ) -> Set<String> {
         Set(index.positions(matching: tagIDs, channels: channels, live: live).map { channels[$0].id })
     }
 
-    /// Guide programme categories vote for genres: a channel's genre tags also include those named by at least half
-    /// of its categorised listings. Replaces the previous vote.
     @discardableResult
-    func setGuideGenres(_ genres: [String: [String]], channels: [LiveTVPrototypeChannel]) -> Bool {
+    func setGuideGenres(_ genres: [String: [String]], channels: [LiveTVChannel]) -> Bool {
         guard genres != guideGenres else { return false }
         guideGenres = genres
         guard let baseTagIndex else { return true }
@@ -242,15 +267,54 @@ public final class LiveTVFavoriteFilterState {
         return true
     }
 
-    /// Adds the votes of the listings just loaded, keeping every other channel's: the guide holds listings only for the rows
-    /// around the ones on screen, so replacing the votes with each load's would take a channel's genre away whenever its row
-    /// scrolled out, and a genre Smart Guide's channels would change with each load (and its rows reshuffle).
     @discardableResult
-    func mergeGuideGenres(_ genres: [String: [String]], channels: [LiveTVPrototypeChannel]) -> Bool {
+    func mergeGuideGenres(_ genres: [String: [String]], channels: [LiveTVChannel]) -> Bool {
         setGuideGenres(guideGenres.merging(genres) { _, loaded in loaded }, channels: channels)
     }
 
-    private func genresByPosition(in channels: [LiveTVPrototypeChannel]) -> [Int: [String]] {
+    func mergeGuideGenres(_ genres: [String: [String]], positionOf: (String) -> Int?) -> Set<String> {
+        guard !genres.isEmpty else { return [] }
+        var changedTags = Set<String>()
+        var addedByPosition: [Int: [String]] = [:]
+        var needsRebuild = false
+        let currentIndex = tagIndex
+        for (channelID, nextGenres) in genres {
+            let previous = guideGenres[channelID]
+            guard previous != nextGenres else { continue }
+            guideGenres[channelID] = nextGenres
+            guard let baseTagIndex else {
+                changedTags.formUnion(nextGenres)
+                if let previous { changedTags.formUnion(previous) }
+                continue
+            }
+            guard let position = positionOf(channelID), position >= 0, position < baseTagIndex.channelCount else { continue }
+            let nextSet = Set(nextGenres)
+            if let previous {
+                for removed in previous where !nextSet.contains(removed) && !baseTagIndex.has(removed, at: position) {
+                    changedTags.insert(removed)
+                    needsRebuild = true
+                }
+            }
+            for added in nextGenres where !(currentIndex?.has(added, at: position) ?? baseTagIndex.has(added, at: position)) {
+                changedTags.insert(added)
+                addedByPosition[position, default: []].append(added)
+            }
+        }
+        guard !changedTags.isEmpty else { return [] }
+        if let baseTagIndex {
+            if needsRebuild {
+                tagIndex = baseTagIndex.addingGuideGenres(genresByPosition(positionOf: positionOf))
+            } else if !addedByPosition.isEmpty {
+                tagIndex = (currentIndex ?? baseTagIndex).addingGuideGenres(addedByPosition)
+            }
+            chipCounts = nil
+            filterCounts = nil
+            tagIndexRevision &+= 1
+        }
+        return changedTags
+    }
+
+    private func genresByPosition(in channels: [LiveTVChannel]) -> [Int: [String]] {
         guard !guideGenres.isEmpty else { return [:] }
         var result: [Int: [String]] = [:]
         for (position, channel) in channels.enumerated() {
@@ -259,17 +323,23 @@ public final class LiveTVFavoriteFilterState {
         return result
     }
 
-    // MARK: Counts
+    private func genresByPosition(positionOf: (String) -> Int?) -> [Int: [String]] {
+        guard !guideGenres.isEmpty else { return [:] }
+        var result: [Int: [String]] = [:]
+        result.reserveCapacity(guideGenres.count)
+        for (channelID, genres) in guideGenres {
+            if let position = positionOf(channelID) { result[position] = genres }
+        }
+        return result
+    }
 
-    /// What a background count needs from the state, or `nil` when the lineup's tag index has not been installed yet.
     func chipCountSnapshot() -> (index: LiveTVChannelTagIndex, indexRevision: Int)? {
         tagIndex.map { ($0, tagIndexRevision) }
     }
 
-    /// Per tag, counted off the main actor; the same arithmetic as ``chipCounts(channels:live:hidden:catalogRevision:isEligible:)``.
     nonisolated static func countTags(
-        index: LiveTVChannelTagIndex, channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers,
-        isEligible: (LiveTVPrototypeChannel, _ tag: String) -> Bool
+        index: LiveTVChannelTagIndex, channels: [LiveTVChannel], live: LiveTVLiveTagMembers,
+        isEligible: (LiveTVChannel, _ tag: String) -> Bool
     ) -> [String: Int] {
         var counts: [String: Int] = [:]
         for tag in LiveTVFilterTagCatalog.all where counts[tag.id] == nil {
@@ -279,12 +349,10 @@ public final class LiveTVFavoriteFilterState {
         return counts
     }
 
-    /// The channels carrying every one of `tagIDs`, counted by `count` the first time and cached until the tag index, the
-    /// catalogue, the live members or the hidden set change.
     func filterCount(
-        tagIDs: [String], live: LiveTVLiveTagMembers, hidden: Set<String>, catalogRevision: Int, count: () -> Int
+        tagIDs: [String], live: LiveTVLiveTagMembers, hidden: Set<String>, lineupRevision: Int, count: () -> Int
     ) -> Int {
-        let key = ChipCountKey(catalogRevision: catalogRevision, live: live, hidden: hidden)
+        let key = ChipCountKey(lineupRevision: lineupRevision, tagIndexRevision: tagIndexRevision, live: live, hidden: hidden)
         if let cached = filterCounts, cached.key == key, let value = cached.counts[tagIDs] { return value }
         let value = count()
         var counts = filterCounts?.key == key ? filterCounts?.counts ?? [:] : [:]
@@ -293,29 +361,34 @@ public final class LiveTVFavoriteFilterState {
         return value
     }
 
-    /// Keeps counts computed in the background, unless the tag index changed meanwhile.
     func storeChipCounts(
-        _ counts: [String: Int], indexRevision: Int, live: LiveTVLiveTagMembers, hidden: Set<String>, catalogRevision: Int
+        _ counts: [String: Int], indexRevision: Int, live: LiveTVLiveTagMembers, hidden: Set<String>, lineupRevision: Int
     ) {
         guard indexRevision == tagIndexRevision else { return }
-        chipCounts = (ChipCountKey(catalogRevision: catalogRevision, live: live, hidden: hidden), counts)
+        chipCounts = (
+            ChipCountKey(lineupRevision: lineupRevision, tagIndexRevision: indexRevision, live: live, hidden: hidden),
+            counts
+        )
     }
 
-    /// Per tag, how many channels in `eligible` carry it. Cached until the catalogue, the live members or the hidden set change.
     func chipCounts(
-        channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers, hidden: Set<String>, catalogRevision: Int,
-        isEligible: (LiveTVPrototypeChannel, _ tag: String) -> Bool
+        channels: [LiveTVChannel], live: LiveTVLiveTagMembers, hidden: Set<String>, lineupRevision: Int,
+        positionOf: ((String) -> Int?)? = nil,
+        isEligible: (LiveTVChannel, _ tag: String) -> Bool
     ) -> [String: Int] {
-        let key = ChipCountKey(catalogRevision: catalogRevision, live: live, hidden: hidden)
+        let key = ChipCountKey(lineupRevision: lineupRevision, tagIndexRevision: tagIndexRevision, live: live, hidden: hidden)
         if let cached = chipCounts, cached.key == key { return cached.counts }
         mainActorCountPasses += 1
-        let index = resolvedTagIndex(for: channels)
+        let index = resolvedTagIndex(for: channels, positionOf: positionOf)
+        let resolvedKey = ChipCountKey(
+            lineupRevision: lineupRevision, tagIndexRevision: tagIndexRevision, live: live, hidden: hidden
+        )
         var counts: [String: Int] = [:]
         for tag in LiveTVFilterTagCatalog.all where counts[tag.id] == nil {
             counts[tag.id] = index.positions(matching: [tag.id], channels: channels, live: live)
                 .reduce(0) { $0 + (isEligible(channels[$1], tag.id) ? 1 : 0) }
         }
-        chipCounts = (key, counts)
+        chipCounts = (resolvedKey, counts)
         return counts
     }
 }

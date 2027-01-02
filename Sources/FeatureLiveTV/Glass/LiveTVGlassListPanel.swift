@@ -1,14 +1,11 @@
 #if os(tvOS)
+import CoreModels
 import CoreUI
 import SwiftUI
 
-/// Generic glass list: rows, spacers, labels, dividers and a "‹ title" row, scrolling to keep
-/// the focused row visible. Used for the quick menu's sub-pages (Provider Groups, Providers).
 struct LiveTVGlassListPanel: View {
     enum Look {
-        /// Focused row: white 20 % fill, scale 1.03.
         case standard
-        /// Quick-menu sub-pages: focused row is solid near-white with dark ink, no scale.
         case menu
     }
 
@@ -17,12 +14,9 @@ struct LiveTVGlassListPanel: View {
     var look: Look = .standard
     var initialFocusID: String?
     let onSelect: (String) -> Void
-    /// Hold Select on a row. The Select that ends the hold is not delivered to `onSelect`.
     var onHold: ((String) -> Void)?
-    /// ← or Menu pops a sub-page; the host decides what "back" means.
     let onBack: () -> Void
 
-    /// Held Select, in seconds (the guide's hold).
     private static let holdDuration = 0.45
     private static let holdConsumedLifetime: Duration = .seconds(1)
 
@@ -63,16 +57,12 @@ struct LiveTVGlassListPanel: View {
             lastFocusedID = id
             lastFocusedIndex = items.filter(\.isFocusable).firstIndex { $0.id == id } ?? lastFocusedIndex
         }
-        // A menu opened over the list disables it; when it closes, focus returns to the row it was on.
         .onChange(of: isEnabled) { _, enabled in
             guard enabled, let lastFocusedID else { return }
-            // The row may be gone (a filter deleted from its hold menu): focus goes to the row now in its place, as the mockup does.
             focusedID = Self.focusID(returningTo: lastFocusedID, index: lastFocusedIndex, items: items)
         }
     }
 
-    /// Where focus returns after something opened over the list: the row it was on, else the focusable row now at its position
-    /// (the last one when it was last), else the first.
     static func focusID(returningTo id: String, index: Int, items: [LiveTVGlassListItem]) -> String? {
         let focusable = items.filter(\.isFocusable)
         if focusable.contains(where: { $0.id == id }) { return id }
@@ -89,12 +79,11 @@ struct LiveTVGlassListPanel: View {
         holdConsumed = true
         onHold(id)
         Task { @MainActor in
-            try? await Task.sleep(for: Self.holdConsumedLifetime)
+            try? await LiveTVTimer.sleep(for: Self.holdConsumedLifetime)
             holdConsumed = false
         }
     }
 
-    /// Fades the bottom 80 pt only when content overflows.
     @ViewBuilder
     private func fadeMask(height: CGFloat) -> some View {
         if metrics.contentHeight(of: items) > height {
@@ -134,14 +123,14 @@ struct LiveTVGlassListPanel: View {
             Rectangle().fill(.white.opacity(0.14)).frame(height: 1).padding(.horizontal, 24)
         case let .label(text):
             Text(text)
-                .font(.system(size: 23, weight: .semibold))
+                .font(PlozzTypography.font(size: 23, weight: .semibold))
                 .foregroundStyle(LiveTVGlassInk.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 8)
         case let .footer(text):
             Text(text)
-                .font(.system(size: 23, weight: .medium))
+                .font(PlozzTypography.font(size: 23, weight: .medium))
                 .foregroundStyle(Color.white.opacity(look == .menu ? 0.42 : 0.55))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -166,14 +155,14 @@ private struct LiveTVGlassRowLabel: View {
         let tail = isFocused && look == .menu ? Color.black.opacity(0.55) : LiveTVGlassInk.secondary
         HStack(spacing: 14) {
             Text(row.title)
-                .font(.system(size: fontSize, weight: row.isSelected || (isFocused && look == .menu) ? .semibold : .medium))
+                .font(PlozzTypography.font(size: fontSize, weight: row.isSelected || (isFocused && look == .menu) ? .semibold : .medium))
                 .foregroundStyle(ink)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let count = row.count {
-                Text(count).font(.system(size: 24, weight: .regular)).foregroundStyle(tail)
+                Text(count).font(PlozzTypography.font(size: 24, weight: .regular)).foregroundStyle(tail)
             } else if let value = row.value {
-                Text(value).font(.system(size: 23, weight: .regular)).foregroundStyle(tail).lineLimit(1)
+                Text(value).font(PlozzTypography.font(size: 23, weight: .regular)).foregroundStyle(tail).lineLimit(1)
             }
             accessory(tail: tail)
                 .frame(width: 28)
@@ -189,12 +178,12 @@ private struct LiveTVGlassRowLabel: View {
     private func accessory(tail: Color) -> some View {
         if row.isSelected {
             Image(systemName: "checkmark")
-                .font(.system(size: 22, weight: .bold))
+                .font(PlozzTypography.font(size: 22, weight: .bold))
                 .foregroundStyle(isFocused && look == .menu ? LiveTVGlassInk.focusedCheck : LiveTVGlassInk.selectedCheck)
         } else if row.isFacet {
-            Image(systemName: "chevron.right").font(.system(size: 21, weight: .semibold)).foregroundStyle(tail)
+            Image(systemName: "chevron.right").font(PlozzTypography.font(size: 21, weight: .semibold)).foregroundStyle(tail)
         } else if let icon = row.icon {
-            Image(systemName: icon).font(.system(size: fontSize * 0.9)).foregroundStyle(tail)
+            Image(systemName: icon).font(PlozzTypography.font(size: fontSize * 0.9, weight: .regular)).foregroundStyle(tail)
         }
     }
 }
@@ -207,8 +196,8 @@ private struct LiveTVGlassTitleLabel: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "chevron.left").font(.system(size: 24, weight: .bold))
-            Text(text).font(.system(size: 31, weight: .bold)).lineLimit(1)
+            Image(systemName: "chevron.left").font(PlozzTypography.font(size: 24, weight: .bold))
+            Text(text).font(PlozzTypography.font(size: 31, weight: .bold)).lineLimit(1)
             Spacer(minLength: 0)
         }
         .foregroundStyle(isFocused && look == .menu ? LiveTVGlassInk.focusedInk : .white)

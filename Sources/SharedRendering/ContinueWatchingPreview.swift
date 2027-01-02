@@ -2,8 +2,6 @@
 import SwiftUI
 import CoreModels
 
-/// All platforms use the same sample pictures, layout and captions, with
-/// playback indicators supplied by the platform that renders the real card.
 package struct ContinueWatchingPreview<Chrome: View>: View {
     let style: ContinueWatchingArtworkStyle
     private var layout: ContinueWatchingCardLayout { style.layout }
@@ -61,7 +59,6 @@ package struct ContinueWatchingPreview<Chrome: View>: View {
     private func card(width: CGFloat, height: CGFloat, chromeScale: CGFloat) -> some View {
         let radius = min(cornerRadius, width * 0.06)
         #if os(tvOS)
-        // Keep miniature playback details legible at TV viewing distance.
         let chromeScale = chromeScale * 1.4
         #endif
         return ZStack {
@@ -82,10 +79,6 @@ package struct ContinueWatchingPreview<Chrome: View>: View {
         )
     }
 
-    /// The word itself, rather than an invented title: a plausible one is read as
-    /// *that* title's logo and leaves you wondering what it is, where "LOGO" is
-    /// instantly understood as "whatever your logo is". Still lettering, which is
-    /// the one unmistakable way to draw "a logo sits here".
     private static var logoPlaceholder: LocalizedStringResource {
         LocalizedStringResource(
             "continueWatchingArtwork.logoPlaceholder",
@@ -188,18 +181,22 @@ package struct ContinueWatchingPreview<Chrome: View>: View {
                 startRadius: 0,
                 endRadius: width * 0.62
             )
-            Canvas { context, size in
-                var ridge = Path()
-                ridge.move(to: CGPoint(x: 0, y: size.height * 0.76))
-                ridge.addLine(to: CGPoint(x: size.width * 0.22, y: size.height * 0.46))
-                ridge.addLine(to: CGPoint(x: size.width * 0.46, y: size.height * 0.82))
-                ridge.addLine(to: CGPoint(x: size.width * 0.74, y: size.height * 0.56))
-                ridge.addLine(to: CGPoint(x: size.width, y: size.height * 0.80))
-                ridge.addLine(to: CGPoint(x: size.width, y: size.height))
-                ridge.addLine(to: CGPoint(x: 0, y: size.height))
-                ridge.closeSubpath()
-                context.fill(ridge, with: .color(Color(red: 0.10, green: 0.14, blue: 0.30).opacity(0.55)))
-            }
+            Ridge().fill(Color(red: 0.10, green: 0.14, blue: 0.30).opacity(0.55))
+        }
+    }
+
+    private struct Ridge: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: rect.height * 0.76))
+                path.addLine(to: CGPoint(x: rect.width * 0.22, y: rect.height * 0.46))
+                path.addLine(to: CGPoint(x: rect.width * 0.46, y: rect.height * 0.82))
+                path.addLine(to: CGPoint(x: rect.width * 0.74, y: rect.height * 0.56))
+                path.addLine(to: CGPoint(x: rect.width, y: rect.height * 0.80))
+                path.addLine(to: CGPoint(x: rect.width, y: rect.height))
+                path.addLine(to: CGPoint(x: 0, y: rect.height))
+                path.closeSubpath()
+            }.offsetBy(dx: rect.minX, dy: rect.minY)
         }
     }
 
@@ -228,7 +225,6 @@ package struct ContinueWatchingPreview<Chrome: View>: View {
         }
     }
 
-    /// Optional title and detail lines, independent of artwork and playback chrome.
     private func caption(width: CGFloat, barHeight: CGFloat, spacing: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
             Capsule().fill(Color.primary.opacity(0.34))

@@ -3,7 +3,6 @@ import CoreModels
 import Foundation
 import Observation
 
-/// Retained Live TV players use the same local and root veils as ordinary playback.
 @MainActor
 @Observable
 final class LiveChannelDisplayTransition {
@@ -12,8 +11,6 @@ final class LiveChannelDisplayTransition {
     private var generation = UUID()
     private var acceptsDisplayEvents = false
     private var pendingRange: EffectiveDynamicRange?
-    /// Whether the TV can change mode for this content. Without Match Content no switch
-    /// happens, so the veil would only hold black until its safety timeout.
     private let displayCanSwitchMode: @MainActor () -> Bool
 
     var hidesControls: Bool { !isExiting && veil.isVeiled }
@@ -34,7 +31,6 @@ final class LiveChannelDisplayTransition {
         veil.isDynamicRangeFadeEnabled = settings.fadeOnDynamicRangeChange
         veil.isFrameRateFadeEnabled = settings.fadeOnFrameRateChange
         if isFullscreen, displayCanSwitchMode() {
-            // A replaced player's range describes the old source, not the incoming channel.
             let hint = changesSource ? nil : range
             pendingRange = .awaitingEngineProbe(hint: hint)
             veil.beginProbeTransition(
@@ -43,19 +39,28 @@ final class LiveChannelDisplayTransition {
         return generation
     }
 
-    /// Fast path when no fade veil is active: accept display events synchronously without an async Task hop.
     func preparePlaybackImmediatelyIfUnveiled(_ token: UUID) -> Bool {
         guard !veil.isVeiled, token == generation else { return false }
         acceptsDisplayEvents = true
         return true
     }
 
-    /// The output policy/load must not run until the existing fade reaches black.
     func preparePlayback(_ token: UUID) async -> Bool {
         if veil.isVeiled { await veil.awaitVeilOpaque() }
         guard token == generation, !Task.isCancelled else { return false }
         acceptsDisplayEvents = true
         return true
+    }
+
+    func beginModeSwitch(
+        from current: HDRDisplayMode, to next: HDRDisplayMode, settings: PlaybackSettings
+    ) -> UUID? {
+        reset()
+        veil.isDynamicRangeFadeEnabled = settings.fadeOnDynamicRangeChange
+        veil.isFrameRateFadeEnabled = settings.fadeOnFrameRateChange
+        guard displayCanSwitchMode() else { return nil }
+        veil.raiseVeil(kind: current == next ? .frameRate : .dynamicRange)
+        return veil.isVeiled ? generation : nil
     }
 
     func update(range: SourceDynamicRange?, hasPresentedFrame: Bool, failed: Bool) {
@@ -97,7 +102,6 @@ final class LiveChannelDisplayTransition {
         if kind != nil { await veil.awaitVeilOpaque() }
         guard token == generation, !Task.isCancelled else { return }
         acceptsDisplayEvents = true
-        // Engage after the local fade, before restoring output or exposing the guide.
         if let kind { windowVeil?.engage(kind: kind) }
         restoreOutput()
         if kind != nil, windowVeil == nil { await veil.waitForExit() }

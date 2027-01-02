@@ -155,6 +155,32 @@ final class IPTVExtraGuideTests: XCTestCase {
         XCTAssertEqual(rows.count, 2)
     }
 
+    func testReorderingExtraGuidesChangesWhichExtraGuideWinsForOverlappingChannels() async throws {
+        let second = URL(string: "https://cdn.test/second.xml")!
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8), also: [second: Data("<tv/>".utf8)])
+
+        for order in [[extra, second], [second, extra]] {
+            let expectedTitle = order[0].lastPathComponent
+            let provider = try await makeProvider(extras: order) { _, url, channels, from, to in
+                if url == self.primary { return [] }
+                return channels.map {
+                    .init(id: "\(url.lastPathComponent)-\($0.id)", channelID: $0.id, title: url.lastPathComponent, startDate: from, endDate: to)
+                }
+            }
+            let rows = try await provider.liveTVGuide(channelIDs: ["live:10"], from: window.from, to: window.to)
+            XCTAssertEqual(rows.map(\.title), [expectedTitle], "Earlier extra guide must win for overlapping channels")
+
+            let index = ExtraOrderIndex(first: extra, second: second)
+            let indexedProvider = try await makeProvider(extras: order, guideIndex: index) { _, _, _, _, _ in
+                XCTFail("Indexed provider should read cached guide rows from the index")
+                return []
+            }
+            _ = try await indexedProvider.liveTVChannels()
+            let cached = try await indexedProvider.cachedLiveTVGuide(channelIDs: ["live:10"], from: window.from, to: window.to)
+            XCTAssertEqual(cached?.map(\.title), [expectedTitle], "Cached guide must also respect extraGuideURLs priority order")
+        }
+    }
+
     // MARK: Isolation
 
     func testExtraGuideFailureNeverBreaksTheProviderGuideAndIsNotRetriedImmediately() async throws {
@@ -222,7 +248,7 @@ final class IPTVExtraGuideTests: XCTestCase {
             if url == self.primary { return [] }
             XCTAssertEqual(Array(data.prefix(2)), [0x1f, 0x8b], "The extra guide arrives compressed, as the size caps expect")
             let prototypes = channels.map {
-                LiveTVPrototypeChannel(
+                LiveTVChannel(
                     id: $0.id, number: 0, name: $0.name, category: "Live TV", symbol: "tv", accent: 0, source: .iptv,
                     tagline: "", guideID: "ext.news", guideName: $0.guideName, country: $0.country
                 )
@@ -319,6 +345,30 @@ final class IPTVExtraGuideTests: XCTestCase {
         XCTAssertFalse(verified.isEmpty)
         XCTAssertTrue(verified.allSatisfy { $0 == revision }, "Verification must reuse the search snapshot, not acquire a newer lineup.")
         XCTAssertEqual(IPTVFixture.state.requests.count, requests, "Saved-guide search does not refresh the catalogue.")
+    }
+
+    func testLineupRevisionHoldsUntilTheLineupIsCommittedAgain() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let credential = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
+            username: "fixture-user", password: "fixture-password", extraGuideURLs: [extra])
+        let provider = try await makeProvider(
+            credential: credential, guideIndex: DefaultGuideIconIndex(), cacheDirectory: root) { _, _, _, _, _ in [] }
+        let requests = IPTVFixture.state.requests.count
+        _ = try await provider.liveTVLineupRevision()
+        XCTAssertEqual(IPTVFixture.state.requests.count, requests, "asking does not read the provider")
+        _ = try await provider.liveTVChannels()
+        let first = try await provider.liveTVLineupRevision()
+        XCTAssertNotNil(first)
+        _ = try await provider.liveTVChannels()
+        let again = try await provider.liveTVLineupRevision()
+        XCTAssertEqual(again, first)
+        let catalog = try IPTVCatalog(
+            url: root.appendingPathComponent(credential.identity.uuidString + ".sqlite"), key: credential.catalogKey)
+        try catalog.setState("live-revision", UUID().uuidString)
+        let changed = try await provider.liveTVLineupRevision()
+        XCTAssertNotEqual(changed, first)
     }
 
     // MARK: Guide Icons
@@ -476,6 +526,44 @@ final class IPTVExtraGuideTests: XCTestCase {
             pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
         ) async throws -> [ServerLiveTVProgramme]? {
             rows(url: url, channels: channels, from: from, to: to, trusts: trustsGuideIDs)
+        }
+        func invalidate() {}
+        func cancel() {}
+    }
+
+    private actor ExtraOrderIndex: IPTVGuideIndexLoading {
+        let first: URL
+        let second: URL
+        init(first: URL, second: URL) { self.first = first; self.second = second }
+
+        private func rows(url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date)
+            -> [ServerLiveTVProgramme] {
+            guard url == first || url == second else { return [] }
+            return channels.map {
+                .init(id: "\(url.lastPathComponent)-\($0.id)", channelID: $0.id, title: url.lastPathComponent, startDate: from, endDate: to)
+            }
+        }
+
+        func programmes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date, trustsGuideIDs: Bool,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
+            download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
+        ) async throws -> [ServerLiveTVProgramme] {
+            rows(url: url, channels: channels, from: from, to: to)
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            rows(url: url, channels: channels, from: from, to: to)
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            rows(url: url, channels: channels, from: from, to: to)
         }
         func invalidate() {}
         func cancel() {}

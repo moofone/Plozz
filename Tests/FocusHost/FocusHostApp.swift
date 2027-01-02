@@ -88,8 +88,8 @@ struct FocusHostApp: App {
     var body: some Scene {
         WindowGroup {
             fixture
-                // Same process-constant tier RootView injects, so
-                // `-PlozzHardwareTier legacy` renders the legacy compositing path.
+                // Match RootView's process-wide hardware tier so the legacy launch
+                // argument exercises legacy compositing.
                 .environment(\.plozzHardwareTier, HardwarePerformanceTier.resolve())
         }
     }
@@ -100,8 +100,6 @@ struct FocusHostApp: App {
                 FeatureShot(name: name) { signalProbeReadiness(mounted: name) }
             } else if let firstFrame {
                 SignInFirstFrameFixture(run: firstFrame)
-            } else if IPTVSeerrFixture.isRequested {
-                IPTVSeerrFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--tracker-history-import-fixture") {
                 TrackerHistoryImportFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--publicmetadb-pairing-fixture") {
@@ -120,6 +118,8 @@ struct FocusHostApp: App {
                 DetailSelectionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--live-content-refresh-fixture") {
                 LiveContentRefreshFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--live-watch-journey") {
+                LiveWatchJourneyFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--content-refresh-return-fixture") {
                 ContentRefreshReturnFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--live-root-fixture") {
@@ -134,6 +134,10 @@ struct FocusHostApp: App {
                 DetailInformationFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--all-search-scopes") {
                 AllSearchScopesFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--search-request-fixture") {
+                SearchRequestFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--ai-endpoint-fixture") {
+                AIEndpointFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--discover-fixture") {
                 DiscoverBrowseFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--profile-pin-transition-fixture") {
@@ -208,6 +212,8 @@ struct FocusHostApp: App {
                 PlexHomeOnboardingFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--library-showcase-fixture") {
                 LibraryShowcaseFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--library-scroll-benchmark") {
+                LibraryScrollBenchmark()
             } else if ProcessInfo.processInfo.arguments.contains("--library-held-scroll-fixture") {
                 LibraryHeldScrollFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--family-guidance-fixture") {
@@ -249,6 +255,8 @@ struct FocusHostApp: App {
                         Color.clear
                     }
                 }
+            } else if ProcessInfo.processInfo.arguments.contains("--showcase-hardware") {
+                LiveShowcaseProbe()
             } else if ProcessInfo.processInfo.arguments.contains("--live-jellyfin-home") {
                 LiveJellyfinHomeFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--stale-showcase-entry") {

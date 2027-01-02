@@ -4,8 +4,6 @@ import CoreUI
 import SwiftUI
 import UIKit
 
-/// The system List drag fades a snapshot over a second, dimmed copy of the row.
-/// Keep a single card above the scroll view and move an empty slot underneath it.
 struct HomeEditReorderScroll<Header: View, Card: View>: View {
     let rows: [HomeRowChoice]
     let viewport: PlozziOSHomeEditViewport
@@ -17,13 +15,13 @@ struct HomeEditReorderScroll<Header: View, Card: View>: View {
     @ViewBuilder let card: (HomeRowChoice, Bool) -> Card
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.usesHomeRailWidth) private var usesHomeRailWidth
     @Environment(\.scenePhase) private var scenePhase
     @State private var position = ScrollPosition()
     @State private var geometry = Geometry()
     @State private var lift: HomeEditLift?
     @State private var target = 0
 
-    // Scrolling should not invalidate the entire editor to update hit testing.
     private final class Geometry {
         var frames: [HomeRowID: CGRect] = [:]
         var scroll: ScrollGeometry?
@@ -39,21 +37,23 @@ struct HomeEditReorderScroll<Header: View, Card: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
+            VStack(spacing: 0) {
                 header()
-                ForEach(displayedRows) { row in
-                    ZStack {
-                        if let lift, lift.id == row.id {
-                            Color.clear.frame(height: lift.height)
-                        } else {
-                            card(row, false)
+                LazyVStack(spacing: 0) {
+                    ForEach(displayedRows) { row in
+                        ZStack {
+                            if let lift, lift.id == row.id {
+                                Color.clear.frame(height: lift.height)
+                            } else {
+                                card(row, false)
+                            }
                         }
+                        .modifier(PlozziOSHomeRowAnchor(id: row.id, viewport: viewport))
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            geometry.frames[row.id] = $0
+                        }
+                        .onDisappear { geometry.frames[row.id] = nil }
                     }
-                    .modifier(PlozziOSHomeRowAnchor(id: row.id, viewport: viewport))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        geometry.frames[row.id] = $0
-                    }
-                    .onDisappear { geometry.frames[row.id] = nil }
                 }
             }
             .contentShape(Rectangle())
@@ -62,6 +62,7 @@ struct HomeEditReorderScroll<Header: View, Card: View>: View {
                 end: end, cancel: { lift = nil }
             ))
         }
+        .scrollClipDisabled(usesHomeRailWidth)
         .scrollPosition($position)
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { previous, scroll in
             geometry.scroll = scroll
@@ -106,7 +107,6 @@ struct HomeEditReorderScroll<Header: View, Card: View>: View {
         lift.fingerY = fingerY
         let center = fingerY + lift.grabOffset
         var next = target
-        // Count insertion slots in the original order with the lifted row removed.
         for (original, id) in lift.order.enumerated() where original != lift.source {
             guard let frame = geometry.frames[id] else { continue }
             let index = original - (original > lift.source ? 1 : 0)
@@ -189,7 +189,6 @@ private struct HomeEditHold: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
-            // A button can begin tracking the touch, but a scroll and a lift are exclusive.
             !(other.view is UIScrollView)
         }
     }

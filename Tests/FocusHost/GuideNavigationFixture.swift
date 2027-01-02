@@ -22,11 +22,11 @@ struct GuideNavigationFixture: View {
     @State private var plateRequest: PrototypeGuidePlateRequest?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.plozzPinnedSidebarInteraction) private var sidebar
-    @State private var model: LiveTVPrototypeModel
-    @State private var imports = LiveTVPrototypeImportModel()
+    @State private var model: LiveTVModel
+    @State private var imports = LiveTVImportModel()
     @State private var selection: LiveTVGuideHeroSelection
     private var selectedID: String? { selection.channelID }
-    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
+    private var focusedProgram: LiveTVProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -81,7 +81,7 @@ struct GuideNavigationFixture: View {
                 }
                 if benchmarksPagingDuration {
                     let pixels = UIScreen.main.currentMode?.size ?? UIScreen.main.nativeBounds.size
-                    let minutes = Int(PrototypeLayout.viewportSeconds(for: Self.fixtureWidth) / 60)
+                    let minutes = Int(LiveTVLayout.viewportSeconds(for: Self.fixtureWidth) / 60)
                     let motion = UIAccessibility.isReduceMotionEnabled ? "reduced" : "default"
                     Text(verbatim: "\(minutes) / \(Int(pixels.width)) / \(Int(pixels.height)) / \(motion)")
                         .monospacedDigit()
@@ -91,14 +91,14 @@ struct GuideNavigationFixture: View {
                     // The owner gets the shared timeline offset after scrolling settles.
                     // Don't add a SwiftUI dependency on each animation frame.
                     // The tvOS browser fills its container without the touch guide's insets.
-                    let viewport = Int(PrototypeLayout.timelineWidth(for: Self.fixtureWidth).rounded())
+                    let viewport = Int(LiveTVLayout.timelineWidth(for: Self.fixtureWidth).rounded())
                     Text(verbatim: "\(Int(timelineOffset.rounded())) / \(viewport)")
                         .monospacedDigit()
                         .accessibilityIdentifier("guide-offset-probe")
                 }
             }
             .focusSection()
-            PrototypeBrowser(
+            LiveTVBrowser(
                 model: model, imports: imports,
                 selection: selection, railActive: $railActive, hasFocus: $hasFocus,
                 topRequest: 0, nowRequest: nowRequest,
@@ -118,7 +118,7 @@ struct GuideNavigationFixture: View {
         .environment(\.layoutDirection, benchmarksPagingDuration ? .leftToRight : layoutDirection)
     }
 
-    private static func makeNewsModel() -> LiveTVPrototypeModel {
+    private static func makeNewsModel() -> LiveTVModel {
         let stations = [
             ("global-calgary", "Global News Calgary"),
             ("global-edmonton", "Global News Edmonton"),
@@ -126,12 +126,12 @@ struct GuideNavigationFixture: View {
             ("city-toronto", "City News Toronto ON")
         ]
         let channels = stations.enumerated().map { index, station in
-            LiveTVPrototypeChannel(id: station.0, number: index + 1, name: station.1, category: "News",
+            LiveTVChannel(id: station.0, number: index + 1, name: station.1, category: "News",
                                    symbol: "tv", accent: index, source: .plozz, tagline: "")
         }
-        let model = LiveTVPrototypeModel(now: newsNow, channels: channels)
+        let model = LiveTVModel(now: newsNow, channels: channels)
         let start = newsStart
-        func programme(_ id: String, _ channelID: String, _ title: String, _ from: Int, _ to: Int) -> LiveTVPrototypeProgram {
+        func programme(_ id: String, _ channelID: String, _ title: String, _ from: Int, _ to: Int) -> LiveTVProgram {
             .init(id: id, channelID: channelID, title: title, subtitle: "",
                   start: start.addingTimeInterval(Double(from * 60)), end: start.addingTimeInterval(Double(to * 60)))
         }
@@ -148,21 +148,21 @@ struct GuideNavigationFixture: View {
 
     static func makeModel(
         showsLongProgramme: Bool, showsLoopRun: Bool, benchmarksPagingDuration: Bool
-    ) -> LiveTVPrototypeModel {
+    ) -> LiveTVModel {
         let loopRows = 2...15 // More contiguous loops than fit in the viewport.
         let channels = (0..<(showsLoopRun ? 22 : 8)).map { index in
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "channel-\(index)", number: index, name: "Channel \(index)", category: "Plozz",
                 symbol: "tv", accent: index % 6, source: .plozz, tagline: "",
                 loopTitle: showsLoopRun && loopRows.contains(index) ? "Loop \(index)" : nil
             )
         }
-        let model = LiveTVPrototypeModel(now: now, channels: channels)
-        var programs: [LiveTVPrototypeProgram] = []
+        let model = LiveTVModel(now: now, channels: channels)
+        var programs: [LiveTVProgram] = []
         for row in 0..<(channels.count - 1) where channels[row].loopTitle == nil {
             let currentEnd: TimeInterval = !showsLongProgramme && !benchmarksPagingDuration && (row == 0 || row == 4) ? 7_200 : 600
             programs.append(
-                LiveTVPrototypeProgram(
+                LiveTVProgram(
                     id: "current-\(row)", channelID: channels[row].id, title: "Current \(row)", subtitle: "",
                     start: now.addingTimeInterval(-300), end: now.addingTimeInterval(currentEnd)
                 )
@@ -188,7 +188,7 @@ struct GuideNavigationFixture: View {
             for index in 0..<(boundaries.count - 1) {
                 let isPagingProgramme = benchmarksPagingDuration && row == longProgrammeRow
                     && boundaries[index] == 3 * 3_600
-                programs.append(LiveTVPrototypeProgram(
+                programs.append(LiveTVProgram(
                     id: isPagingProgramme ? "paging-marathon" : "future-\(row)-\(index)",
                     channelID: channels[row].id,
                     title: isPagingProgramme ? "Paging Marathon" : "Future \(row).\(index + 1)", subtitle: "",
@@ -197,9 +197,8 @@ struct GuideNavigationFixture: View {
                 ))
             }
             if benchmarksPagingDuration { continue }
-            // Hourly listings past the guide's first six hours.
             for hour in 0..<42 {
-                programs.append(LiveTVPrototypeProgram(
+                programs.append(LiveTVProgram(
                     id: "later-\(row)-\(hour)", channelID: channels[row].id,
                     title: "Later \(row).\(hour + 1)", subtitle: "",
                     start: now.addingTimeInterval(21_600 + Double(hour) * 3_600),

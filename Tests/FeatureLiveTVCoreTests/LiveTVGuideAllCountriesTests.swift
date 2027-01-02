@@ -4,14 +4,14 @@ import XCTest
 @testable import FeatureLiveTVCore
 
 /// The guide works the same for every kept country: matching by tvg-id, then by name and country, and the 24/7 loops that never
-/// have a guide. Names are as a real provider list writes them (`US| 24/7 COMEDY`, `UK: 24/7 30 ROCK 4K`, `NOW: ALIBI`); the CA loops
-/// follow the same pattern with a `CA| 24/7` group, as this list has none of its own.
+/// have a guide. Names use the formats lists write (`US| 24/7 COMEDY`, `UK: 24/7 SPIN CITY 4K`, `NOW: ALIBI`); the CA loops
+/// follow the same pattern with a `CA| 24/7` group.
 @MainActor
 final class LiveTVGuideAllCountriesTests: XCTestCase {
     private func channel(
         _ id: String, _ name: String, group: String, guideID: String? = nil, country: String? = nil
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, country: country, groups: [group])
     }
@@ -29,7 +29,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         XCTAssertEqual(index.resolve(name: "US: AMC HD", country: "US"), "AMC.us", "the plain id wins over AMC.us2")
         XCTAssertEqual(index.resolve(name: "CA EN: AMC HD", country: "CA"), "AMC.ca")
         XCTAssertEqual(index.resolve(name: "UK: BBC Two HD", country: "GB"), "BBC2.uk", "UK is the .uk suffix and the display name")
-        XCTAssertEqual(index.resolve(name: "NOW: ALIBI ᴴᴰ", country: "GB"), "Alibi.uk")
+        XCTAssertEqual(index.resolve(name: "NOW: ALIBI ᶠᴴᴰ", country: "GB"), "Alibi.uk")
         XCTAssertEqual(index.resolve(name: "US| BBC America 4K", country: "US"), "BBCAmerica.us")
         XCTAssertEqual(index.resolve(name: "CA EN: CTV TORONTO HD", country: "CA"), "CTVToronto.ca")
     }
@@ -57,7 +57,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         ])
         XCTAssertEqual(international.resolve(name: "US: ESPN 2 HD", country: "US"), "ESPN2.us@SD")
         XCTAssertEqual(international.resolve(name: "US: TCM HD", country: "US"), "TCM.us@East")
-        XCTAssertEqual(international.resolve(name: "US: SCRIPPS NEWS ᴿᴬᵂ", country: "US"), "ScrippsNews.us@SD")
+        XCTAssertEqual(international.resolve(name: "US: SCRIPPS NEWS ᶠᴴᴰ", country: "US"), "ScrippsNews.us@SD")
         XCTAssertNil(international.resolve(name: "US: SPORT", country: "US"), "Two non-exact stems stay ambiguous")
     }
 
@@ -73,7 +73,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
 
     func testTrustedMatchingGivesRowsWithoutAGuideIDTheirStationByNameAndCountry() {
         let us = channel("us", "US: AMC HD", group: "US| ENTERTAINMENT")
-        let uk = channel("uk", "NOW: ALIBI ᴴᴰ", group: "UK| NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ")
+        let uk = channel("uk", "NOW: ALIBI ᶠᴴᴰ", group: "UK| NOW TV ENTERTAINMENT ᶠᴴᴰ")
         let ca = channel("ca", "CA EN: CTV TORONTO HD", group: "CA| CANADA")
         let own = channel("own", "UK: BBC Two HD", group: "UK| ENTERTAINMENT", guideID: "BBC2.uk")
         let staleID = channel("stale", "US: ESPN", group: "US| SPORTS", guideID: "ESPN.removed")
@@ -101,21 +101,21 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
     // MARK: 24/7 loops
 
     func testLoopTitlesReadTheShowForEveryCountry() {
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: 30 ROCK", groups: ["US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "30 ROCK")
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: A TOUCH OF CLOTH", groups: ["US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "A TOUCH OF CLOTH")
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "UK: 24/7 30 ROCK 4K", groups: ["UK| 24/7 ᴴᴰ/ᴿᴬᵂ"]), "30 ROCK")
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "UK: 24/7 24/7 LAW AND ORDER 4K", groups: ["UK| 24/7 ᴴᴰ/ᴿᴬᵂ"]), "LAW AND ORDER")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: SPIN CITY", groups: ["US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), "SPIN CITY")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: A TOUCH OF FROST", groups: ["US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), "A TOUCH OF FROST")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "UK: 24/7 SPIN CITY 4K", groups: ["UK| 24/7 ᶠᴴᴰ"]), "SPIN CITY")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "UK: 24/7 24/7 DAD'S ARMY 4K", groups: ["UK| 24/7 ᶠᴴᴰ"]), "DAD'S ARMY")
         XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "CA EN: 24/7 SEINFELD HD", groups: ["CA| 24/7 COMEDY"]), "SEINFELD")
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: 24", groups: ["US| 24/7 ACTION/ADVENTURE ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "24")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: 90210", groups: ["US| 24/7 ACTION/ADVENTURE ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), "90210")
     }
 
     func testASectionHeaderIsNotALoop() {
-        let group = "US| 24/7 ACTION/ADVENTURE ᴿᴬᵂ ⁶⁰ᶠᵖˢ"
-        let header = "## 24/7 ACTION/ADVENTURE ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##"
+        let group = "US| 24/7 ACTION/ADVENTURE ᶠᴴᴰ ⁶⁰ᶠᵖˢ"
+        let header = "## 24/7 ACTION/ADVENTURE ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##"
         XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: header, groups: [group]))
         XCTAssertEqual(LiveTVChannelKind.classify(name: header, groups: [group]), .sectionMarker)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "24/7: 24", groups: [group]), .showLoop)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "## DISNEY+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", groups: ["US| DISNEY+ NETWORK ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]),
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "24/7: 90210", groups: [group]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "## DISNEY+ ORIGINAL ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", groups: ["US| DISNEY+ NETWORK ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]),
                        .sectionMarker, "a header that opens with its group's own word labels the run")
         XCTAssertEqual(LiveTVChannelKind.classify(name: "## UK|BBC One H D ##", groups: ["UK| ENTERTAINMENT"]), .linear,
                        "a decorated name that carries its own country tag is a channel (rule C)")
@@ -123,14 +123,14 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
 
     func testEveryCountryLoopShowsOneCellTitledWithItsShow() throws {
         let rows = [
-            channel("us", "24/7: 30 ROCK", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("uk", "UK: 24/7 30 ROCK 4K", group: "UK| 24/7 ᴴᴰ/ᴿᴬᵂ"),
+            channel("us", "24/7: SPIN CITY", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("uk", "UK: 24/7 SPIN CITY 4K", group: "UK| 24/7 ᶠᴴᴰ"),
             channel("ca", "CA EN: 24/7 SEINFELD HD", group: "CA| 24/7 COMEDY"),
             channel("plain", "US: ESPN", group: "US| SPORTS")
         ]
-        let model = LiveTVPrototypeModel(channels: rows)
+        let model = LiveTVModel(channels: rows)
         let now = model.now
-        for (id, title) in [("us", "30 ROCK"), ("uk", "30 ROCK"), ("ca", "SEINFELD")] {
+        for (id, title) in [("us", "SPIN CITY"), ("uk", "SPIN CITY"), ("ca", "SEINFELD")] {
             let programs = model.programs(for: id, from: now.addingTimeInterval(-3_600), hours: 6)
             XCTAssertEqual(programs.count, 1, id)
             let cell = try XCTUnwrap(programs.first)
@@ -141,11 +141,11 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
             XCTAssertEqual(model.currentProgram(for: id)?.title, title, "the hero reads the show as on now: \(id)")
         }
         XCTAssertFalse(model.programs(for: "plain", from: now, hours: 3).contains { $0.isContinuousLoop })
-        XCTAssertTrue(LiveTVPrototypeProgram.loopTag == "24/7")
+        XCTAssertTrue(LiveTVProgram.loopTag == "24/7")
     }
 
     func testALoopWatchesAndCountsAsHavingAGuide() {
-        let model = LiveTVPrototypeModel(channels: [channel("us", "24/7: 30 ROCK", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ")])
+        let model = LiveTVModel(channels: [channel("us", "24/7: SPIN CITY", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ")])
         model.tune("us")
         XCTAssertEqual(model.playingChannelID, "us")
         model.guideOnly = true
@@ -153,9 +153,9 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
     }
 
     func testASectionHeaderIsNeverACatalogChannelOrALoopCell() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("header", "## 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("show", "24/7: 30 ROCK", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+        let model = LiveTVModel(channels: [
+            channel("header", "## 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("show", "24/7: SPIN CITY", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ")
         ])
         XCTAssertEqual(model.visibleChannels.map(\.id), ["show"])
     }
@@ -164,10 +164,10 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
 
     func testSurinameIsACountryAndMonacoRadioIsNot() {
         var classifier = LiveTVLineupClassifier()
-        let suriname = ServerLiveTVChannel(id: "1", name: "SU: PREMIUM+ AAN DE POORT BIJ 4K", groups: ["SU| SURINAME 4K"])
+        let suriname = ServerLiveTVChannel(id: "1", name: "SU: PREMIUM+ DORPSFEEST FHD", groups: ["SU| SURINAME FHD"])
         XCTAssertEqual(classifier.placement(of: suriname), .country("SR"))
-        let radio = ServerLiveTVChannel(id: "2", name: "MC: 2000S R&B", groups: ["MC| RADIO LIVE"])
-        if case .country(let code) = classifier.placement(of: radio) { XCTFail("MC| RADIO LIVE is a package, not \(code)") }
+        let radio = ServerLiveTVChannel(id: "2", name: "MC: 2000S R&B", groups: ["MC| RADIO HITS"])
+        if case .country(let code) = classifier.placement(of: radio) { XCTFail("MC| RADIO HITS is a package, not \(code)") }
         let serbia = ServerLiveTVChannel(id: "3", name: "SR: AGRO TV", groups: [])
         XCTAssertEqual(classifier.placement(of: serbia), .country("RS"), "the SR name prefix stays Serbia")
     }
@@ -178,10 +178,10 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         let rows = [
             channel("us1", "US: AMC HD", group: "US| ENTERTAINMENT"),
             channel("us2", "US: Unknown Local", group: "US| LOCAL"),
-            channel("uk1", "NOW: ALIBI ᴴᴰ", group: "UK| NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ"),
+            channel("uk1", "NOW: ALIBI ᶠᴴᴰ", group: "UK| NOW TV ENTERTAINMENT ᶠᴴᴰ"),
             channel("ca1", "CA EN: CTV TORONTO HD", group: "CA| CANADA"),
-            channel("loop", "24/7: 30 ROCK", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("header", "## 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+            channel("loop", "24/7: SPIN CITY", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("header", "## 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ")
         ]
         let coverage = LiveTVGuideCoverage.measure(channels: rows, stations: stations, stationsWithListings: ["AMC.us", "Alibi.uk"])
         XCTAssertEqual(coverage.kept, 5, "the header is not a channel")
@@ -202,14 +202,14 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         func value(_ key: String) -> String? { env[key] ?? env["TEST_RUNNER_" + key] }
         guard let channelsPath = value("PLOZZ_COVERAGE_CHANNELS"), let stationsPath = value("PLOZZ_COVERAGE_STATIONS") else {
-            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_COVERAGE_STATIONS to measure a real list.")
+            throw XCTSkip("Set PLOZZ_COVERAGE_CHANNELS and PLOZZ_COVERAGE_STATIONS to measure a saved list.")
         }
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for line in try String(contentsOfFile: channelsPath, encoding: .utf8).split(separator: "\n") {
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = object["stableID"] as? String, let name = object["name"] as? String else { continue }
             let groups = object["groups"] as? [String] ?? []
-            rows.append(LiveTVPrototypeChannel(
+            rows.append(LiveTVChannel(
                 id: id, number: 0, name: name, category: groups.first ?? "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 guideID: object["epgID"] as? String, groups: groups))
         }
@@ -217,7 +217,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         for id in try String(contentsOfFile: stationsPath, encoding: .utf8).split(separator: "\n") { stations[String(id)] = [] }
         let allRows = LiveTVLineupFilter.apply(
             LiveTVLineup(placeIDs: [], includesAdult: true, keepsLiveEvents: false), to: rows)
-        let cut = LiveTVLineupFilter.apply(.standard, to: rows)
+        let cut = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
         let kept = cut.kept
         let coverage = LiveTVGuideCoverage.measure(channels: kept, stations: stations)
         var report = [coverage.logLine, "placeholdersDroppedAtCut\t\(cut.summary.placeholders)\tread\t\(rows.count)\tkept\t\(kept.count)",
@@ -240,15 +240,15 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
     func testPlaceholdersAreDroppedAtTheLineupCut() {
         let rows = [
             serverRow("real", "US: AMC HD", group: "US| ENTERTAINMENT"),
-            serverRow("disney", "## DISNEY+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| DISNEY+ NETWORK ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            serverRow("spectrum", "## SPECTRUM NETWORK ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| SPECTRUM NETWORK ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            serverRow("paramount", "## PARAMOUNT+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| PARAMOUNT+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            serverRow("header", "##### CANADA NEWS ENGLISH #####", group: "CA| NEWS EN"),
+            serverRow("disney", "## DISNEY+ ORIGINAL ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| DISNEY+ NETWORK ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            serverRow("spectrum", "## SPECTRUM NETWORK ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| SPECTRUM NETWORK ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            serverRow("paramount", "## PARAMOUNT+ ORIGINAL ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| PARAMOUNT+ ORIGINAL ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            serverRow("header", "##### CANADA NEWS ENGLISH #####", group: "CA| NEWS TV EN"),
             serverRow("idle", "- NO EVENT STREAMING - | 8K EXCLUSIVE | ARG: FANATIZ PPV 10", group: "US| FANATIZ PPV"),
             serverRow("ended", "(A 001) | Old Game (2020-01-02 19:00:00)", group: "US| VICTORY+ PPV"),
-            serverRow("loop", "24/7: 30 ROCK", group: "US| 24/7 COMEDY ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+            serverRow("loop", "24/7: SPIN CITY", group: "US| 24/7 COMEDY ᶠᴴᴰ ⁶⁰ᶠᵖˢ")
         ]
-        let result = LiveTVLineupFilter.apply(.standard, to: rows)
+        let result = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows)
         XCTAssertEqual(result.kept.map(\.id), ["real", "loop"])
         XCTAssertEqual(result.summary.placeholders, 6)
         XCTAssertEqual(result.inventory.total, 2, "placeholders are in no count")
@@ -261,14 +261,14 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         soon.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let stamp = soon.string(from: Date().addingTimeInterval(3_600))
         let rows = [serverRow("soon", "(A 001) | Soon Game (\(stamp))", group: "US| VICTORY+ PPV")]
-        XCTAssertEqual(LiveTVLineupFilter.apply(.standard, to: rows).kept.map(\.id), ["soon"])
+        XCTAssertEqual(LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept.map(\.id), ["soon"])
     }
 
     func testPlaceholdersAreNeverInTheCatalogEvenWhenFavouritedOrInEvents() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("real", "US: AMC HD", group: "US| ENTERTAINMENT"),
-            channel("disney", "## DISNEY+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", group: "US| DISNEY+ NETWORK ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("idle", "- NO EVENT STREAMING - | 8K EXCLUSIVE | ARG: FANATIZ PPV 10", group: "AR| FANATIZ PPV"),
+            channel("disney", "## DISNEY+ ORIGINAL ᶠᴴᴰ ⁶⁰ᶠᵖˢ ##", group: "US| DISNEY+ NETWORK ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("idle", "- NO EVENT STREAMING - | 8K EXCLUSIVE | ARG: FANATIZ PPV 10", group: "AR| FANATIZ EVENTS PPV"),
             channel("ended", "(A 001) | Old Game (2020-01-02 19:00:00)", group: "US| VICTORY+ PPV")
         ])
         XCTAssertEqual(model.channels.map(\.id), ["real"])
@@ -291,10 +291,10 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         ]
         let matcher = LiveTVGuideMatcher()
         let rows = [
-            channel("bravo-e", "US: NBC BRAVO (EAST) (D) ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("bravo-w", "US: NBC BRAVO (WEST) (D) ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("cnbc", "US: NBC CNBC ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
-            channel("nbcnow", "US: NBC NEWS NOW ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+            channel("bravo-e", "US: NBC BRAVO (EAST) (H) ᴿᴬᵂ", group: "US| NBC ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("bravo-w", "US: NBC BRAVO (WEST) (H) ᴿᴬᵂ", group: "US| NBC ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("cnbc", "US: NBC CNBC ᶠᴴᴰ", group: "US| NBC ᶠᴴᴰ ⁶⁰ᶠᵖˢ"),
+            channel("nbcnow", "US: NBC NEWS NOW ᶠᴴᴰ", group: "US| NBC ᶠᴴᴰ ⁶⁰ᶠᵖˢ")
         ]
         let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
         XCTAssertEqual(matched.assignments["bravo-e"]?.guideChannelID, "Bravo.us@East")
@@ -304,9 +304,9 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
     }
 
     func testCountryPrefixed247RowIsClassifiedAsShowLoopNotLinear() {
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 SCRUBS HD", groups: ["US| MOVIES ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "SCRUBS")
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 THE O.C. 4K", groups: ["US| MOVIES ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "THE O.C.")
-        XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: "US: DATELINE 24/7 ᴿᴬᵂ", groups: ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]))
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 CHEERS HD", groups: ["US| MOVIES ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), "CHEERS")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 THE F.B.I. 4K", groups: ["US| MOVIES ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]), "THE F.B.I.")
+        XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: "US: HEADLINES 24/7 ᴿᴬᵂ", groups: ["US| NEWS ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]))
     }
 
     func testUKPlusOneAndRegionalAtFeedsResolveWithoutPollutingBaseStation() {
@@ -326,14 +326,14 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         ]
         let matcher = LiveTVGuideMatcher()
         let rows = [
-            channel("e4", "UK: E4 ◉", group: "UK| GENERAL"),
-            channel("e4p1", "UK: E4 +1 ◉", group: "UK| GENERAL"),
-            channel("ch4p1", "UK: CHANNEL 4 +1 ◉", group: "UK| GENERAL"),
-            channel("discp1", "UK: DISCOVERY +1 ◉", group: "UK| DOCUMENTARY"),
-            channel("bbcsw", "UK: BBC ONE SOUTH WEST ◉", group: "UK| GENERAL"),
+            channel("e4", "UK: E4 ᶠᴴᴰ ◉", group: "UK| GENERAL"),
+            channel("e4p1", "UK: E4 +1 ᶠᴴᴰ ◉", group: "UK| GENERAL"),
+            channel("ch4p1", "UK: CHANNEL 4 +1 ᶠᴴᴰ ◉", group: "UK| GENERAL"),
+            channel("discp1", "UK: DISCOVERY +1 ᶠᴴᴰ ◉", group: "UK| DOCUMENTARY"),
+            channel("bbcsw", "UK: BBC ONE SOUTH WEST ᶠᴴᴰ ◉", group: "UK| GENERAL"),
             channel("itvtt", "UK: ITV 1 TYNE TEES ◉", group: "UK| GENERAL"),
-            channel("itvlon", "UK: ITV LONDON 4K ◉", group: "UK| GENERAL"),
-            channel("alibip1", "UK: ALIBI +1 ◉", group: "UK| GENERAL"),
+            channel("itvlon", "UK: ITV LONDON FHD ◉", group: "UK| GENERAL"),
+            channel("alibip1", "UK: ALIBI +1 ᶠᴴᴰ ◉", group: "UK| GENERAL"),
             channel("nickjrp1", "UK: NICK JUNIOR +1", group: "UK| KIDS")
         ]
         let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
@@ -363,7 +363,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
             "Kabel1.de": ["Kabel Eins"],
             "KabelEinsDoku.de": ["Kabel 1 Doku"],
             "FilmAksion.al": ["AL: FILM AKSION"],
-            "filmaksion.al": ["SAT: FILM AKSION ᴿᴬᵂ"],
+            "filmaksion.al": ["SAT: FILM AKSION ᶠᴴᴰ"],
             "euronews.al": ["Euronews"],
             "100nltv.nl": ["100% NL TV"],
             "NatGeoWild.nl": ["Nat Geo Wild"],
@@ -374,24 +374,24 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         ]
         let matcher = LiveTVGuideMatcher()
         let rows = [
-            channel("golfplus", "FR: GOLF+ 4K", group: "FR| SPORT HD/4K"),
-            channel("canalplus", "FR: CANAL+ 4K", group: "FR| CINÉMA HD/4K"),
-            channel("tv3plus", "GOLD: TV3+ ᴿᴬᵂ", group: "DK| DENMARK ᴳᴼᴸᴰ ᴿᴬᵂ"),
-            channel("tv2ost", "GOLD: TV2 (ØSTJYLLAND) ᴿᴬᵂ", group: "DK| DENMARK ᴳᴼᴸᴰ ᴿᴬᵂ"),
-            channel("dk4", "DK: DK 4 ⱽᴵᴾ", group: "DK| DENMARK ⱽᴵᴾ"),
-            channel("yildiz", "TR VIP: TRT SPOR YıLDıZ HD+", group: "TR| SPOR KANALI VIP"),
-            channel("tabii", "TR: TABII SPORT ᴿᴬᵂ", group: "TR| TABII SPORT ᴿᴬᵂ"),
-            channel("skydoc", "DE: SKY DOCUMENTARIES HD (720P)", group: "DE| DOCUMENTARY"),
-            channel("kabel", "JOYN: KABEL EINS ᴿᴬᵂ", group: "DE| JOYN ᴿᴬᵂ"),
+            channel("golfplus", "FR: GOLF+ 4K", group: "FR| SPORT FHD"),
+            channel("canalplus", "FR: CANAL+ 4K", group: "FR| CINÉMA FHD"),
+            channel("tv3plus", "GOLD: TV3+ ᶠᴴᴰ", group: "DK| DENMARK ᴳᴼᴸᴰ ᶠᴴᴰ"),
+            channel("tv2ost", "GOLD: TV2 (ØSTJYLLAND) ᶠᴴᴰ", group: "DK| DENMARK ᴳᴼᴸᴰ ᶠᴴᴰ"),
+            channel("dk4", "DK: DK 4 ᶠᴴᴰ ⱽᴵᴾ", group: "DK| DENMARK ᶠᴴᴰ ⱽᴵᴾ"),
+            channel("yildiz", "TR VIP: TRT SPOR YıLDıZ 4K+", group: "TR| SPOR KANALLARI VIP"),
+            channel("tabii", "TR: TABII SPORT ᶠᴴᴰ", group: "TR| TABII SPOR ᶠᴴᴰ"),
+            channel("skydoc", "DE: SKY DOCUMENTARIES HD (1080P)", group: "DE| DOCUMENTARY"),
+            channel("kabel", "JOYN: KABEL EINS ᶠᴴᴰ", group: "DE| JOYN ᶠᴴᴰ"),
             channel("kabeldoku", "DE: KABEL 1 DOKU HD", group: "DE| DOCUMENTARY", guideID: "KabelEinsDoku.de"),
-            channel("filmaksion", "AL-VIP: FILM AKSION ᴿᴬᵂ", group: "AL| ALBANIA ⱽᴵᴾ ᴿᴬᵂ"),
-            channel("euroal", "AL-VIP: EURO NEWS ALBANIA ᴿᴬᵂ", group: "AL| ALBANIA ⱽᴵᴾ ᴿᴬᵂ"),
-            channel("nl100", "T2: 100% NL ᴿᴬᵂ", group: "NL| TELE2 VERMAAK ᴿᴬᵂ ᴳᴼᴸᴰ"),
-            channel("ngw", "PLAY+: NATIONAL GEOGRAPHIC WILD ᴴᴰ", group: "NL| CANAL+ ONLINE VERMAAK ᴴᴰ"),
-            channel("idnl", "NL: ID ᴿᴬᵂ ◉", group: "NL| DOCUMENTAIRE HD/4K"),
-            channel("rainews", "IT: RAI NEWS 24 HD", group: "IT| GENERALE HD/4K", guideID: "RaiNews.it"),
-            channel("italia2", "IT: ITALIA 2 TV [NOT 24/7]", group: "IT| REGIONALI HD/4K"),
-            channel("tv4live2", "SE: TV4 Live 2 ᴿᴬᵂ ⁵⁰ᶠᵖˢ", group: "SE| SWEDEN ᴴᴰ/ᴿᴬᵂ", guideID: "tv4sportlive2.se")
+            channel("filmaksion", "AL-VIP: FILM AKSION ᶠᴴᴰ", group: "AL| ALBANIA ᶠᴴᴰ ⱽᴵᴾ"),
+            channel("euroal", "AL-VIP: EURO NEWS ALBANIA ᶠᴴᴰ", group: "AL| ALBANIA ᶠᴴᴰ ⱽᴵᴾ"),
+            channel("nl100", "T2: 100% NL ᶠᴴᴰ", group: "NL| TELE2 VERMAAK ᶠᴴᴰ ᴳᴼᴸᴰ"),
+            channel("ngw", "PLAY+: NATIONAL GEOGRAPHIC WILD ᶠᴴᴰ", group: "NL| CANAL+ VERMAAK ᶠᴴᴰ"),
+            channel("idnl", "NL: ID ᶠᴴᴰ ◉", group: "NL| DOCUMENTAIRE FHD"),
+            channel("rainews", "IT: RAI NEWS 24 HD", group: "IT| GENERALE FHD", guideID: "RaiNews.it"),
+            channel("italia2", "IT: ITALIA 2 [NOT 24/7]", group: "IT| REGIONALI FHD"),
+            channel("tv4live2", "SE: TV4 Live 2 ᶠᴴᴰ ⁵⁰ᶠᵖˢ", group: "SE| SWEDEN ᶠᴴᴰ", guideID: "tv4sportlive2.se")
         ]
         let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
         XCTAssertEqual(matched.assignments["golfplus"]?.guideChannelID, "GolfPlus.fr")
@@ -416,14 +416,14 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
 
         // Negative time-shifts, 24/7 + PPV precedence, group-aware radio + TV-brand exemption, ONDEMAND, (MX) PPV service
         XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted("MX: LAS ESTRELLAS -1 HORA"))
-        XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted("VIP: CANAL 6 DELAY -2HRS HD (MONTERREY)"))
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: BOX ACTION 4K", groups: ["DE| 24/7 CINEMA PPV HD/4K"]), .showLoop)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "NL: THE CROWN ᴿᴬᵂ", groups: ["NL| NETFLIX 24/7 ᴿᴬᵂ"]), .showLoop)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "TR: Slow Türk", groups: ["TR| RADIO MIX"]), .radio)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: RADIO BREMEN TV", groups: ["DE| GENERAL HD/4K"]), .linear)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "VIP: RADIO Y TV DE HIDALGO (PACHUCA)", groups: ["MX| MEXICO ⱽᴵᴾ"]), .linear)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "IT: RADIO KISS KISS TV HD", groups: ["IT| REGIONALI HD/4K"]), .linear)
-        XCTAssertTrue(LiveTVChannelKind.isReplaySlot(name: "SE: MARVEL ACTION 4K", groups: ["SE| ONDEMAND ᴿᴬᵂ"], hasGuideID: false))
+        XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted("VIP: CANAL 9 DELAY -3HRS HD (TOLUCA)"))
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: BOX ACTION 4K", groups: ["DE| 24/7 CINEMA PPV FHD"]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "NL: BAANTJER ᶠᴴᴰ", groups: ["NL| NETFLIX 24/7 ᶠᴴᴰ"]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "TR: Joy Türk Akustik", groups: ["TR| RADIO MUZIK"]), .radio)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: RADIO BREMEN TV", groups: ["DE| GENERAL FHD"]), .linear)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "VIP: RADIO Y TV DE OAXACA (OAXACA)", groups: ["MX| MEXICO ᶠᴴᴰ ⱽᴵᴾ"]), .linear)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "IT: RADIO KISS KISS TV HD", groups: ["IT| REGIONALI FHD"]), .linear)
+        XCTAssertTrue(LiveTVChannelKind.isReplaySlot(name: "SE: MARVEL ACTION 4K", groups: ["SE| ONDEMAND ᶠᴴᴰ"], hasGuideID: false))
         XCTAssertEqual(LiveTVEventSlotClassifier.service(in: "(MX) (Dazn 001) | Nicolson vs. Turner (2026-04-29 03:00:00)"), "Dazn 001")
     }
 }

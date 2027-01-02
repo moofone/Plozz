@@ -3,6 +3,9 @@ import Foundation
 import CoreModels
 import MediaPlayer
 import AVFoundation
+#if os(iOS)
+import iOSHostCompatibility
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -13,8 +16,6 @@ public enum NowPlayingCommand: Equatable, Sendable {
     case skip(TimeInterval)
 }
 
-/// A live tuner owns its controls outside MPNowPlayingSession. Give only
-/// the audible, watched pane first refusal before touching a suspended queue.
 @MainActor
 package final class LiveVoiceCommand {
     package enum Action {
@@ -42,6 +43,7 @@ package final class LiveVoiceCommand {
 
 public struct NowPlayingTransport: Equatable, Sendable {
     public var canPlay: Bool
+    public var canPause: Bool
     public var canSeek: Bool
     public var hasNext: Bool
     public var hasPrevious: Bool
@@ -50,6 +52,7 @@ public struct NowPlayingTransport: Equatable, Sendable {
 
     public init(
         canPlay: Bool = true,
+        canPause: Bool = true,
         canSeek: Bool = false,
         hasNext: Bool = false,
         hasPrevious: Bool = false,
@@ -57,6 +60,7 @@ public struct NowPlayingTransport: Equatable, Sendable {
         skipForward: TimeInterval? = nil
     ) {
         self.canPlay = canPlay
+        self.canPause = canPause
         self.canSeek = canSeek
         self.hasNext = hasNext
         self.hasPrevious = hasPrevious
@@ -81,8 +85,6 @@ public protocol NowPlayingPublishing: AnyObject {
     func invalidate()
 }
 
-/// One active owner for music and video, including delayed callbacks from an
-/// outgoing player. Releasing an old session must never clear its successor.
 @MainActor
 public final class NowPlayingSession: NowPlayingPublishing {
     private let id = UUID()
@@ -112,7 +114,6 @@ public final class NowPlayingSession: NowPlayingPublishing {
         backend.bind(player: player)
     }
 
-    /// Use the same owner and advertised capabilities as Control Center.
     package static func skip(forward: Bool) throws {
         guard let transport = NowPlayingOwnership.shared.owner?.transport,
               let interval = forward ? transport.skipForward : transport.skipBackward else { throw AppError.accessRestricted }
@@ -130,7 +131,9 @@ public final class NowPlayingSession: NowPlayingPublishing {
             guard transport.canSeek, time.isFinite, time >= 0 else { throw AppError.accessRestricted }
         case .skip(let seconds):
             guard transport.canSeek, seconds.isFinite else { throw AppError.accessRestricted }
-        case .stop, .pause: break
+        case .pause:
+            guard transport.canPause else { return }
+        case .stop: break
         }
         handle(command)
     }
@@ -235,13 +238,24 @@ protocol NowPlayingBackend: AnyObject {
 }
 
 @MainActor
-private final class MediaPlayerNowPlayingBackend: NowPlayingBackend {
+final class MediaPlayerNowPlayingBackend: NowPlayingBackend {
     private var infoCenter = MPNowPlayingInfoCenter.default()
     private var commands = MPRemoteCommandCenter.shared()
-    private var session: MPNowPlayingSession?
+    private(set) var session: MPNowPlayingSession?
     private weak var player: AVPlayer?
     private var handler: (@Sendable (NowPlayingCommand) -> Void)?
     private var targets: [(MPRemoteCommand, Any)] = []
+    private let makeSession: @MainActor (AVPlayer) -> MPNowPlayingSession?
+
+    init(makeSession: @escaping @MainActor (AVPlayer) -> MPNowPlayingSession? = { player in
+        #if os(iOS)
+        PlozzMakeNowPlayingSession(player)
+        #else
+        MPNowPlayingSession(players: [player])
+        #endif
+    }) {
+        self.makeSession = makeSession
+    }
 
     func bind(player: AVPlayer?) {
         guard self.player !== player else { return }
@@ -249,10 +263,7 @@ private final class MediaPlayerNowPlayingBackend: NowPlayingBackend {
         removeHandlers()
         clear()
         self.player = player
-        if let player {
-            // Bare player layers do not have AVKit's automatic session. Bind
-            // transport explicitly; software decode keeps the app-level center.
-            let session = MPNowPlayingSession(players: [player])
+        if let player, let session = makeSession(player) {
             session.automaticallyPublishesNowPlayingInfo = false
             self.session = session
             infoCenter = session.nowPlayingInfoCenter
@@ -311,7 +322,7 @@ private final class MediaPlayerNowPlayingBackend: NowPlayingBackend {
         transport: NowPlayingTransport
     ) {
         commands.playCommand.isEnabled = transport.canPlay
-        commands.pauseCommand.isEnabled = true
+        commands.pauseCommand.isEnabled = transport.canPause
         commands.togglePlayPauseCommand.isEnabled = transport.canPlay
         commands.stopCommand.isEnabled = true
         commands.nextTrackCommand.isEnabled = transport.hasNext

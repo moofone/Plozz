@@ -26,7 +26,7 @@ extension MacLibrary {
         let connection: StreamingConnection = provider.connectionLocality == .local ? .local : .remote
         var options = playback.settings.streaming.options(for: connection)
         if let quality { options.quality = quality }
-        // The Mac URL player can't attach Emby's HEVC initialization repair.
+        // The Mac URL player cannot apply the initialization repair Emby needs for HEVC.
         if provider.kind == .emby { options.codec = .preferH264 }
         return options
     }
@@ -181,12 +181,18 @@ struct MacLosslessAudioPreference: View {
 struct MacVideoPreferences: View {
     @Bindable var playback: PlaybackSettingsModel
     @AppStorage(PlaybackReadAheadStore.storageKey) private var readAhead = PlaybackReadAhead.default
+    @AppStorage(HDR10PlusConversion.storageKey) private var convertHDR10Plus = false
 
     var body: some View {
         MacSettingsSection(title: PlaybackFormSection.video.title, systemImage: "video") {
             Picker("Video upscaling", selection: $playback.settings.videoUpscaling) {
                 ForEach(VideoUpscaling.allCases, id: \.self) { Text($0.title).tag($0) }
             }.macSetting("video-upscaling")
+            Picker("Dolby Vision Profile 7", selection: $playback.settings.dolbyVisionProfile7) {
+                ForEach(DolbyVisionProfile7Mode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.macSetting("dolby-vision-profile7")
+            Toggle("Convert HDR10+ to Dolby Vision", isOn: $convertHDR10Plus)
+                .macSetting("hdr10-plus-conversion")
             Picker("Video buffer", selection: $readAhead) {
                 ForEach(PlaybackReadAhead.allCases, id: \.self) { Text($0.title).tag($0) }
             }.macSetting("read-ahead")
@@ -196,6 +202,14 @@ struct MacVideoPreferences: View {
 
 struct MacSkipPreferences: View {
     @Bindable var playback: PlaybackSettingsModel
+    @State private var expanded: Set<ContentCategory>
+
+    init(playback: PlaybackSettingsModel, searchTarget: String?) {
+        self.playback = playback
+        let entry = searchTarget.flatMap { SettingsSearchCatalog.entry(id: $0) }
+        let category = entry?.page == .skipMarkers ? entry?.contentCategory : nil
+        _expanded = State(initialValue: category.map { [$0] } ?? [])
+    }
 
     var body: some View {
         MacSettingsSection(title: PlaybackFormSection.skipMarkers.title, systemImage: "forward.end") {
@@ -217,14 +231,17 @@ struct MacSkipPreferences: View {
                                   set: { playback.settings.setSkipAutomaticDelay($0) })).macSetting("skip-default-delay")
                 }
                 ForEach(ContentCategory.allCases, id: \.self) { category in
-                    DisclosureGroup {
+                    DisclosureGroup(isExpanded: Binding(
+                        get: { expanded.contains(category) },
+                        set: { if $0 { expanded.insert(category) } else { expanded.remove(category) } }
+                    )) {
                         Toggle("Enable skipping", isOn: Binding(
                             get: { playback.settings.skipContentCategories.contains(category) },
                             set: { enabled in
                                 if enabled { playback.settings.skipContentCategories.insert(category) }
                                 else { playback.settings.skipContentCategories.remove(category) }
                             }
-                        ))
+                        )).macSetting("skip-content-\(category.rawValue)")
                         if playback.settings.skipContentCategories.contains(category) {
                             ForEach(MediaSegment.Kind.skippable, id: \.self) { kind in
                                 rule(kind, category)
@@ -254,9 +271,11 @@ struct MacSkipPreferences: View {
             Text("Use default").tag(SkipIntrosMode?.none)
             ForEach(SkipIntrosMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
         } label: { Text(kind.settingsTitle) }
+        .macSetting("skip-rule-\(kind.rawValue)-\(category.rawValue)")
         if mode.wrappedValue == .autoDelay {
             delay(Binding(get: { playback.settings.configuredSkipDelay(for: kind, category: category) },
                           set: { playback.settings.setSkipAutomaticDelay($0, for: kind, category: category) }))
+                .macSetting("skip-rule-\(kind.rawValue)-\(category.rawValue)-delay")
         }
     }
 

@@ -65,15 +65,6 @@ private struct ShowcaseNavigationVisibilityModifier: ViewModifier {
 }
 #endif
 
-/// A sparse, lazily-loaded poster grid for browsing a single library. System
-/// focus uses reusable UIKit media cells; custom styles use `PosterCardView`.
-///
-/// After the first page loads (which reports the library's total size), the grid
-/// is laid out for the *entire* library at once: every slot renders a card, and
-/// each card lazily triggers loading of the page it belongs to as it scrolls
-/// into view. Not-yet-loaded slots show a placeholder until their page arrives,
-/// so even libraries with thousands of items scroll smoothly and never block on
-/// a single all-items request.
 public struct LibraryBrowseView: View {
     @State private var viewModel: LibraryBrowseViewModel
     #if os(tvOS)
@@ -81,24 +72,16 @@ public struct LibraryBrowseView: View {
     @State private var showcaseHeaderBottom: CGFloat = 0
     @State private var isFrontmost = false
     #endif
-    /// Owns a bounded lookahead without invalidating the view on every scroll update.
     @State private var artworkPrefetch = ArtworkPrefetchTracker()
     @Environment(\.scenePhase) private var scenePhase
-    /// The rail letter that currently holds focus, or `nil` when focus is in the
-    /// grid. Drives the fly-through highlight + the transient jumbo letter bubble.
     @State private var railFocusedLetter: String?
-    /// Latches `true` once the grid has been scrolled a few rows into a name-sorted
-    /// library, then stays up. Keeps the rail out of the way on first entry (when
-    /// you're just landing on the top of the list) and only brings it in once
-    /// you're actually flying through content. Reset when the rail's eligibility
-    /// goes away (a non-name sort) so re-entering name sort re-arms the reveal.
     @State private var railHasRevealed = false
-    @FocusState private var focusedGridIndex: Int?
     #if os(tvOS)
     @State private var nativeScrollTarget = NativeLibraryScrollTarget()
+    @Environment(LibraryPresentationSettingsModel.self) private var profilePresentation: LibraryPresentationSettingsModel?
+    private var layout: LibraryPresentationSettingsModel { profilePresentation ?? viewModel.presentation }
+    @State private var previewIndex = 0
     #endif
-    /// Pre-built so a synthesized library name ("Movies" on a file share) is
-    /// our translated copy while a server's own name stays verbatim.
     private let title: Text
     private let isNavigationRoot: Bool
     private let spoilerSettings: SpoilerSettings
@@ -109,15 +92,11 @@ public struct LibraryBrowseView: View {
 
     @Environment(\.plozzMetrics) private var metrics
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
-    /// Custom pinned-sidebar clearance. Native top/sidebar styles publish zero.
     @Environment(\.plozzNavigationContentInset) private var navigationContentInset
     @Environment(\.plozzNavigationStyle) private var navigationStyle
     @Environment(\.plozzTopNavigationScroll) private var topNavigationScroll
-    /// Align the visible card surface, not its invisible layout margins.
     @Environment(\.plozzCardStyle) private var cardStyle
     @Environment(\.plozzCardFocusStyle) private var focusStyle
-    /// App-wide media-share scan/enrich status (optional so previews/tests that
-    /// don't inject it don't crash). Feeds the banner under this library's title.
     @Environment(ShareScanStatusModel.self) private var shareScanStatus: ShareScanStatusModel?
 
     private var contentLeadingPadding: CGFloat {
@@ -173,9 +152,6 @@ public struct LibraryBrowseView: View {
     }
 
     private var libraryContent: some View {
-        // Shared dense "Browse" wall — flexible columns from the live density
-        // metrics so each glass tile stretches to fill its column and the wall
-        // scales with the UI-density setting, with six columns at default density.
         let columns = viewModel.gridStyle == .landscape
             ? Array(metrics.libraryPosterColumns.prefix(max(1, metrics.libraryPosterColumns.count / 2)))
             : metrics.libraryPosterColumns
@@ -207,7 +183,9 @@ public struct LibraryBrowseView: View {
                     }
                 ) { total in
                     #if os(tvOS)
-                    if focusStyle.usesSystemEffect {
+                    if layout.settings.usesTVList {
+                        mediaList(total: total, generation: generation)
+                    } else if focusStyle.usesSystemEffect {
                         nativeGrid(total: total, generation: generation)
                     } else {
                         swiftUIGrid(total: total, generation: generation, columns: columns)
@@ -222,7 +200,6 @@ public struct LibraryBrowseView: View {
         .navigationEntryFocus(isEntryContentPending ? .pending : nil)
         .environment(\.plozzCardCaptionView, gridCaptionView)
         .environment(\.plozzArtworkArea, nil)
-        // Root libraries must not remove the focused tab during native navigation.
         .toolbar(isNavigationRoot ? .automatic : .hidden, for: .tabBar)
         .safeAreaInset(edge: .top, spacing: 0) {
             #if os(tvOS)
@@ -321,6 +298,12 @@ public struct LibraryBrowseView: View {
         }
         #if os(tvOS)
         .onDisappear { isFrontmost = false }
+        .onChange(of: layout.settings.usesTVList) { _, _ in
+            previewIndex = 0
+            railHasRevealed = false
+            nativeScrollTarget.moveHeader(with: 0)
+        }
+        .onChange(of: viewModel.contentGeneration) { _, _ in previewIndex = 0 }
         #endif
         .background {
             if viewModel.isMediaShare {
@@ -363,8 +346,6 @@ public struct LibraryBrowseView: View {
             while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         }
         #if os(tvOS)
-        // The inner hosting controller still inherits the hidden native tab bar's
-        // safe area. Only the library controls reserve visible chrome clearance.
         .ignoresSafeArea(.container, edges: .top)
         #endif
     }
@@ -375,7 +356,6 @@ public struct LibraryBrowseView: View {
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)?.safeAreaInsets.top ?? 60
-        // Keep the scrolling header below native root navigation, not behind its controls.
         let hasNativeHeader = navigationStyle == .sidebar || (isNavigationRoot && navigationStyle == .tabBar)
         return overscan + (hasNativeHeader ? 60 : 0)
     }
@@ -506,6 +486,71 @@ public struct LibraryBrowseView: View {
     #endif
 
     #if os(tvOS)
+    private func mediaList(total: Int, generation: Int) -> some View {
+        LibraryGridFocus { focusedIndex in
+            mediaList(total: total, generation: generation, focusedIndex: focusedIndex)
+        }
+    }
+
+    private func mediaList(total: Int, generation: Int, focusedIndex: FocusState<Int?>.Binding) -> some View {
+        ScrollViewReader { proxy in
+            TVMediaList(
+                item: viewModel.slot(at: previewIndex < total ? previewIndex : 0)?.item,
+                spoilers: spoilerSettings, leading: contentLeadingPadding, trailing: HomeLayout.horizontalPadding
+            ) {
+                scanBanner
+            } rows: {
+                ForEach(0..<total, id: \.self) { index in
+                    VStack {
+                        if let item = viewModel.slot(at: index)?.item {
+                            TVMediaListRow(item: item, spoilers: spoilerSettings) { select(item, at: index) }
+                                .focused(focusedIndex, equals: index)
+                                .onAppear {
+                                    if let target = viewModel.alphabet.destination, target.focusesItem, target.index == index {
+                                        focusedIndex.wrappedValue = index
+                                    }
+                                }
+                        } else {
+                            ProgressView().frame(height: 54)
+                        }
+                    }
+                    .id(index)
+                    .task(id: generation) { await viewModel.itemAppeared(at: index, generation: generation) }
+                    .onDisappear { viewModel.itemDisappeared(at: index, generation: generation) }
+                }
+            } footer: {
+                EmptyView()
+            }
+            .scrollsTopNavigation()
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
+                nativeScrollTarget.moveHeader(with: offset)
+            }
+            .onChange(of: focusedIndex.wrappedValue) { _, index in
+                guard let index else { return }
+                previewIndex = index
+                if let target = viewModel.alphabet.destination, target.index == index {
+                    viewModel.alphabet.completeDestination(target.id)
+                }
+            }
+            .onChange(of: viewModel.alphabet.destination) { _, target in
+                guard let target else { return }
+                proxy.scrollTo(target.index, anchor: .top)
+                previewIndex = target.index
+                if target.focusesItem { focusedIndex.wrappedValue = target.index }
+            }
+        }
+        .id(viewModel.contentMode)
+        .overlay(alignment: .trailing) {
+            LibraryRailLayer(
+                viewModel: viewModel, railFocusedLetter: $railFocusedLetter,
+                railHasRevealed: $railHasRevealed, revealThreshold: railRevealThreshold
+            )
+        }
+        .overlay {
+            if let letter = railFocusedLetter { LetterJumpBubble(letter: letter).allowsHitTesting(false) }
+        }
+    }
+
     private func nativeGrid(total: Int, generation: Int) -> some View {
         NativeLibraryGrid(
             viewModel: viewModel, total: total, generation: generation,
@@ -549,6 +594,14 @@ public struct LibraryBrowseView: View {
     }
 
     private func swiftUIGrid(total: Int, generation: Int, columns: [GridItem]) -> some View {
+        LibraryGridFocus { focusedIndex in
+            swiftUIGrid(total: total, generation: generation, columns: columns, focusedIndex: focusedIndex)
+        }
+    }
+
+    private func swiftUIGrid(
+        total: Int, generation: Int, columns: [GridItem], focusedIndex: FocusState<Int?>.Binding
+    ) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: metrics.sectionTitleSpacing) {
@@ -573,10 +626,8 @@ public struct LibraryBrowseView: View {
                                 },
                                 onDisappear: { viewModel.itemDisappeared(at: $0, generation: generation) }
                             )
-                            // Explicit scroll identity so the rail's
-                            // `scrollTo(startIndex)` lands on the right row.
                             .id(index)
-                            .focused($focusedGridIndex, equals: index)
+                            .focused(focusedIndex, equals: index)
                             .navigationEntryFocus(.content)
                         }
 
@@ -589,13 +640,9 @@ public struct LibraryBrowseView: View {
                 }
                 .padding(.top, PlozzTheme.Spacing.large)
                 #if canImport(UIKit)
-                // Suppress the native scroll indicator while the alphabet rail
-                // is up (it can't be reliably killed by `.scrollIndicators`, and
-                // it drifts out of sync with the letters). Attached as a
-                // NON-LAZY `.background` on the scroll *content* so it (a) lives
-                // inside the UIScrollView — its superview walk finds it — and
-                // (b) is never culled the way a lazy `LazyVStack` child is the
-                // moment it scrolls off, which is exactly when we need it alive.
+                // The indicator hider needs a scroll view ancestor and must stay
+                // mounted offscreen, so attach it to the scroll content rather than
+                // a lazy child.
                 .background(
                     ScrollIndicatorHider(hidden: isRailVisible)
                         .allowsHitTesting(false)
@@ -603,7 +650,6 @@ public struct LibraryBrowseView: View {
                 )
                 #endif
             }
-            // Never clip a focused card's lift, shadow or border.
             .scrollClipDisabled()
             .scrollsTopNavigation()
             .onScrollGeometryChange(for: CGFloat.self) {
@@ -614,10 +660,6 @@ public struct LibraryBrowseView: View {
                 nativeScrollTarget.moveHeader(with: offset)
                 #endif
             }
-            // Rail + its "you are here" highlight live in a dedicated layer so
-            // that tracking `topVisibleIndex` (which ticks on every cell that
-            // scrolls in or out) re-renders only this small ~26-letter rail —
-            // never the parent's (potentially thousands of) poster cells.
             .overlay(alignment: .trailing) {
                 LibraryRailLayer(
                     viewModel: viewModel,
@@ -626,8 +668,6 @@ public struct LibraryBrowseView: View {
                     revealThreshold: railRevealThreshold
                 )
             }
-            // A transient jumbo letter that appears while flying the rail so
-            // the current jump target is legible from across the room.
             .overlay(alignment: .center) {
                 if let letter = railFocusedLetter {
                     LetterJumpBubble(letter: letter)
@@ -636,8 +676,6 @@ public struct LibraryBrowseView: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: railFocusedLetter)
-            // Re-arm the reveal whenever the rail stops being eligible (e.g. a
-            // switch to a non-name sort), so the next name sort starts hidden.
             .onChange(of: viewModel.showsLetterRail) { _, shows in
                 if !shows { railHasRevealed = false }
             }
@@ -645,7 +683,7 @@ public struct LibraryBrowseView: View {
                 if let destination {
                     proxy.scrollTo(destination.index, anchor: .top)
                     if destination.focusesItem, viewModel.item(at: destination.index)?.kind == .folder {
-                        focusedGridIndex = destination.index
+                        focusedIndex.wrappedValue = destination.index
                     }
                 }
             }
@@ -653,17 +691,10 @@ public struct LibraryBrowseView: View {
         .id(viewModel.contentMode)
     }
 
-    /// Whether the alphabet rail should currently be on screen: it must be
-    /// eligible (name sort with a resolved index) *and* the user must have scrolled
-    /// past the reveal threshold at least once this sort.
     private var isRailVisible: Bool { viewModel.showsLetterRail && railHasRevealed }
 
-    /// How far down (in grid indices) the top of the list must scroll before the
-    /// rail reveals — a couple of poster rows, so it only shows up once you're
-    /// actually flying through the library rather than sitting at the top.
     private var railRevealThreshold: Int { max(1, metrics.libraryPosterColumns.count) * 2 }
 
-    /// Keep the selected mode's focus target mounted while the grid is replaced.
     private var navigationHeader: some View {
         HStack {
             if viewModel.availableContentModes.count > 1 {
@@ -676,6 +707,9 @@ public struct LibraryBrowseView: View {
             }
             Spacer(minLength: PlozzTheme.Spacing.large)
             if viewModel.contentMode != .recommended {
+                #if os(tvOS)
+                TVBrowseLayoutButton(presentation: layout)
+                #endif
                 if let library = viewModel.fileBrowserLibrary {
                     LibraryFileBrowseButton(library: library, onSelect: onSelect)
                 }
@@ -703,15 +737,6 @@ public struct LibraryBrowseView: View {
         .focusSection()
     }
 
-    /// Live scan/enrich progress for the media share backing THIS library, sitting
-    /// directly under the title so it explains a grid that's short or still
-    /// growing. Renders nothing for a server-backed library or an idle share, and
-    /// does its own status lookup so progress ticks never reach the poster grid.
-    ///
-    /// Horizontally it shares the header and visible card-surface keyline.
-    /// Vertically it takes an equal, generous gap on both sides — the first
-    /// grid row scales up on focus (``mediumFocusedCardScale``) and would
-    /// otherwise crowd the banner's lower edge.
     @ViewBuilder
     private var scanBanner: some View {
         if viewModel.isMediaShare {
@@ -725,11 +750,8 @@ public struct LibraryBrowseView: View {
         }
     }
 
-    /// Equal breathing room above and below the banner, on top of the stack's own
-    /// section spacing. Sized to clear a focused poster's 1.07 bloom.
     private static let scanBannerVerticalGap: CGFloat = PlozzTheme.Spacing.large
 
-    /// A focusable native sort menu.
     private var sortControl: some View {
         BrowseSortMenu(sort: viewModel.sort, fields: viewModel.availableSortFields) { sort in
             Task { await viewModel.setSort(sort) }
@@ -741,7 +763,6 @@ public struct LibraryBrowseView: View {
         viewModel.browseScope.cardCaptionView(for: viewModel.contentMode)
     }
 
-    /// Warms decoded card art in the viewport's direction once a cell loads.
     private func prefetchArtwork(aheadFrom index: Int) {
         #if canImport(UIKit)
         guard artworkPrefetch.isActive, scenePhase == .active,
@@ -776,8 +797,6 @@ public struct LibraryBrowseView: View {
 
 private struct LibraryContentModeControl: View {
     let viewModel: LibraryBrowseViewModel
-    @Environment(\.themePalette) private var palette
-    @Environment(\.plozzReduceTransparency) private var reduceTransparency
 
     var body: some View {
         HStack(spacing: 6) {
@@ -790,7 +809,7 @@ private struct LibraryContentModeControl: View {
                         .fontWeight(.semibold)
                         .lineLimit(1)
                 }
-                .buttonStyle(LibraryContentSegmentStyle(
+                .buttonStyle(SegmentedPillStyle(
                     isSelected: isSelected
                 ))
                 .accessibilityValue(isSelected ? Text("Selected") : Text(verbatim: ""))
@@ -798,54 +817,11 @@ private struct LibraryContentModeControl: View {
                 .accessibilityIdentifier("library-content-mode-\(mode.rawValue)")
             }
         }
-        .padding(6)
-        .background {
-            if reduceTransparency {
-                Capsule().fill(palette.raised.fill)
-            } else {
-                Capsule().fill(.regularMaterial)
-            }
-        }
+        .segmentedPillTrack()
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Show")
         .accessibilityIdentifier("library-content-mode")
-    }
-}
-
-private struct LibraryContentSegmentStyle: ButtonStyle {
-    let isSelected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        SegmentBody(configuration: configuration, isSelected: isSelected)
-    }
-
-    private struct SegmentBody: View {
-        let configuration: ButtonStyle.Configuration
-        let isSelected: Bool
-        @Environment(\.isFocused) private var isFocused
-        @Environment(\.colorScheme) private var colorScheme
-        @Environment(\.themePalette) private var palette
-
-        var body: some View {
-            configuration.label
-                .font(.body)
-                .foregroundStyle(isFocused
-                    ? (colorScheme == .dark ? Color.black : .white)
-                    : (isSelected ? palette.primaryText : palette.secondaryText))
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background {
-                    Capsule()
-                        .fill(isFocused
-                            ? (colorScheme == .dark ? Color.white : .black)
-                            : palette.primaryText.opacity(isSelected ? 0.18 : 0))
-                }
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: 0.16), value: isFocused)
-                .animation(.easeOut(duration: 0.16), value: isSelected)
-                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-        }
     }
 }
 
@@ -877,11 +853,6 @@ private struct LibraryBrowseLoadingView: View {
     }
 }
 
-/// One grid cell, bound to its observable ``LibrarySlot``. Reading `slot.item` in
-/// this view's own body is what confines a page fill's re-render to just the cells
-/// whose slots changed — mutating one slot invalidates only the cells observing
-/// it, not every cell that ever read the parent `loaded` array. That per-cell
-/// isolation is the fix for the fast-SMB-paging scroll churn.
 private struct LibraryGridCell: View {
     let slot: LibrarySlot?
     let index: Int
@@ -898,7 +869,7 @@ private struct LibraryGridCell: View {
         Group {
             if let item = slot?.item {
                 if item.kind == .folder {
-                    MediaFolderCardLabel(item: item) {
+                    MediaFolderCardLabel(item: item, style: style) {
                         onSelect(item)
                     }
                 } else {
@@ -923,9 +894,6 @@ private struct LibraryGridCell: View {
     }
 }
 
-/// A poster-shaped, redacted placeholder for a not-yet-loaded grid slot. Sized to
-/// match `PosterCardView`'s `.poster` artwork so columns stay aligned while a page
-/// is in flight. Inert (non-focusable) so focus skips over it.
 private struct PosterPlaceholderView: View {
     var style: PosterCardView.Style = .poster
     @Environment(\.themePalette) private var palette
@@ -947,7 +915,6 @@ private struct PosterPlaceholderView: View {
     }
 }
 
-/// Non-observable ownership keeps scroll bookkeeping out of SwiftUI invalidation.
 @MainActor
 final class ArtworkPrefetchTracker {
     var isActive = false
@@ -964,7 +931,8 @@ final class ArtworkPrefetchTracker {
     private var generation: Int?
     private var columns: Int?
 
-    /// Loading cells may finish in any order; only viewport movement changes direction.
+    /// Cells can finish loading out of order, so their completion order cannot establish scroll
+    /// direction.
     @discardableResult
     func updateDirection(at position: CGFloat) -> Bool {
         defer { viewportPosition = position }
@@ -1003,12 +971,15 @@ final class ArtworkPrefetchTracker {
     }
 }
 
-/// The alphabet rail plus its scroll-position highlight, isolated into its own
-/// view. Observing `topVisibleIndex` — which ticks on every cell that scrolls in
-/// or out — only re-renders these ~26 letters here, not the parent's (potentially
-/// thousands of) poster cells. Also owns the "reveal after a couple of rows" latch
-/// for the same reason. The current letter is passed into `LibraryLetterRail` as a
-/// plain value, so its heavier body only re-runs when the letter actually changes.
+/// Owns the SwiftUI grid's focus. In the page itself it would run the whole page again on every
+/// move, in the native grid too.
+private struct LibraryGridFocus<Content: View>: View {
+    @ViewBuilder let content: (FocusState<Int?>.Binding) -> Content
+    @FocusState private var index: Int?
+
+    var body: some View { content($index) }
+}
+/// The alphabet rail plus its scroll-position highlight, isolated into its own view.
 private struct LibraryRailLayer: View {
     let viewModel: LibraryBrowseViewModel
     @Binding var railFocusedLetter: String?
@@ -1017,8 +988,6 @@ private struct LibraryRailLayer: View {
 
     private var isRailVisible: Bool { viewModel.showsLetterRail && railHasRevealed }
 
-    /// The letter to highlight as "current": the focused rail letter while flying
-    /// the rail, otherwise the letter owning the top-most visible grid row.
     private var currentLetter: String? {
         if let railFocusedLetter { return railFocusedLetter }
         return viewModel.alphabet.jumpingTo ?? viewModel.alphabet.positionLetter
@@ -1027,42 +996,39 @@ private struct LibraryRailLayer: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             if isRailVisible {
-                LibraryLetterRail(
-                    entries: viewModel.letterEntries,
-                    currentLetter: currentLetter,
-                    layoutLetter: currentLetter ?? viewModel.alphabet.lastKnownPositionLetter,
-                    isLoading: viewModel.alphabet.isPositionLoading || viewModel.alphabet.jumpingTo != nil,
-                    focusedLetter: $railFocusedLetter,
-                    onScrollToLetter: { entry in
-                        viewModel.beginLetterJump(entry.letter, focusesItem: false)
-                    }
-                )
-                // Gate re-renders on the rail's meaningful inputs (entries +
-                // current letter). This layer re-evaluates on every cell that
-                // scrolls in or out (to track `topVisibleIndex`), but the rail's
-                // heavier body — 26 letters, the glass bubble, the magnification —
-                // only needs to rebuild when the highlighted letter actually
-                // changes, so focus movement between posters stays smooth.
-                .equatable()
-                // Nudge the rail into the trailing gutter (where the native scroll
-                // indicator used to sit) so it clears the poster wall instead of
-                // hugging the last column, and lift it up a touch so it sits above
-                // the vertical centre line.
+                Group {
+                    #if os(tvOS)
+                    LibraryLetterRailView(
+                        entries: viewModel.letterEntries,
+                        currentLetter: currentLetter,
+                        layoutLetter: currentLetter ?? viewModel.alphabet.lastKnownPositionLetter,
+                        isLoading: viewModel.alphabet.isPositionLoading || viewModel.alphabet.jumpingTo != nil,
+                        focusedLetter: $railFocusedLetter,
+                        onScrollToLetter: { entry in
+                            viewModel.beginLetterJump(entry.letter, focusesItem: false)
+                        }
+                    )
+                    #else
+                    LibraryLetterRail(
+                        entries: viewModel.letterEntries,
+                        currentLetter: currentLetter,
+                        layoutLetter: currentLetter ?? viewModel.alphabet.lastKnownPositionLetter,
+                        isLoading: viewModel.alphabet.isPositionLoading || viewModel.alphabet.jumpingTo != nil,
+                        focusedLetter: $railFocusedLetter,
+                        onScrollToLetter: { entry in
+                            viewModel.beginLetterJump(entry.letter, focusesItem: false)
+                        }
+                    )
+                    .equatable()
+                    #endif
+                }
                 .offset(x: 54, y: -40)
             }
         }
-        // Arm the rail only after the user has flown a few rows past the top of a
-        // name-sorted library, then latch it on. Driven off both `topVisibleIndex`
-        // and `showsLetterRail` so a letter index that finishes building *after*
-        // the user has already scrolled past the threshold still reveals the rail
-        // promptly, instead of waiting for the next row to scroll in.
         .onChange(of: viewModel.topVisibleIndex) { _, _ in revealRailIfNeeded() }
         .onChange(of: viewModel.showsLetterRail) { _, _ in revealRailIfNeeded() }
     }
 
-    /// Latch the rail on once a name-sorted library has scrolled a couple of rows
-    /// past the top. `topVisibleIndex` is the smallest visible grid index, so it
-    /// crosses `revealThreshold` once a couple of rows have scrolled off the top.
     private func revealRailIfNeeded() {
         guard viewModel.showsLetterRail, !railHasRevealed,
               let index = viewModel.topVisibleIndex, index >= revealThreshold else { return }
@@ -1070,15 +1036,8 @@ private struct LibraryRailLayer: View {
     }
 }
 
-/// The Infuse-style vertical A–Z fast-scroll rail pinned to the trailing edge of
-/// the browse grid. Each present letter is a focusable button; moving focus onto
-/// a letter scrolls the grid to that letter's first item (fly-through), and
-/// pressing it jumps there too. The letter whose range currently sits at the top
-/// of the grid is highlighted so it doubles as a position indicator.
-///
-/// Only shown when the grid is name-sorted (the view model supplies the per-letter
-/// offsets), so it never appears for date/rating/etc. sorts where letters are
-/// meaningless.
+#if !os(tvOS)
+/// The vertical A-Z fast-scroll rail pinned to the trailing edge of the browse grid.
 private struct LibraryLetterRail: View, Equatable {
     let entries: [LibraryLetterIndexEntry]
     let currentLetter: String?
@@ -1090,18 +1049,12 @@ private struct LibraryLetterRail: View, Equatable {
     @FocusState private var focus: String?
     @Namespace private var bubbleNamespace
 
-    // Only the value inputs that affect rendering participate; the binding and the
-    // scroll closure are excluded (they can't be compared and don't change the
-    // rail's appearance). Internal @FocusState changes still re-render as usual.
     static func == (lhs: LibraryLetterRail, rhs: LibraryLetterRail) -> Bool {
         lhs.currentLetter == rhs.currentLetter && lhs.layoutLetter == rhs.layoutLetter
             && lhs.entries == rhs.entries && lhs.isLoading == rhs.isLoading
     }
 
     var body: some View {
-        // Resolve the "cursor" row once per render (not per letter) so the whole
-        // magnification pass is O(n) rather than O(n²) — this rail re-renders on
-        // every scroll tick while it marks the top-visible position.
         let activeIndex = activeIndex
         return VStack(spacing: 2) {
             ForEach(Array(entries.enumerated()), id: \.element.letter) { index, entry in
@@ -1117,25 +1070,14 @@ private struct LibraryLetterRail: View, Equatable {
                     LetterRailButtonStyle(isCurrent: isActive, magnification: magnification,
                                           showsMagnification: currentLetter != nil)
                 )
-                // A single liquid-glass pill lives behind whichever letter is active
-                // and rides `matchedGeometryEffect`, so changing the active letter
-                // fluidly slides/morphs the *same* bubble to the new slot instead of
-                // cross-fading a separate highlight per letter.
                 .background {
                     if isActive {
                         LetterRailBubble()
-                            // Inflate the pill beyond the glyph's frame so it reads
-                            // as a generous bubble: mostly horizontally (no vertical
-                            // neighbours to collide with there) plus a little
-                            // vertically — the magnified active frame leaves a gap
-                            // to its neighbours' (smaller) glyphs to grow into.
                             .padding(.horizontal, -9)
                             .padding(.vertical, -5)
                             .matchedGeometryEffect(id: "activeLetterBubble", in: bubbleNamespace)
                     }
                 }
-                // Fade with distance from the active letter (brightest at the
-                // "cursor", dimmer further out) but never below a legible floor.
                 .opacity(currentLetter == nil ? 1 : opacity(forMagnification: magnification))
                 .overlay(alignment: .trailing) {
                     if isActive, isLoading {
@@ -1147,14 +1089,12 @@ private struct LibraryLetterRail: View, Equatable {
                     }
                 }
                 .accessibilityValue(isActive && isLoading ? Text("Loading") : Text(verbatim: ""))
+                .accessibilityAddTraits(isActive ? .isSelected : [])
                 .zIndex(isActive ? 1 : 0)
                 .focused($focus, equals: entry.letter)
             }
         }
         .padding(.vertical, PlozzTheme.Spacing.small)
-        // Sit in the grid's trailing gutter (it hugs the safe-area edge, which is
-        // already inset from the bezel by overscan) rather than pushing content.
-        // Wide enough to give the enlarged active bubble room without clipping.
         .frame(width: 64)
         .overlay(alignment: .leading) {
             if isLoading, currentLetter == nil {
@@ -1167,18 +1107,9 @@ private struct LibraryLetterRail: View, Equatable {
                     .allowsHitTesting(false)
             }
         }
-        // Morph + magnify the letters between slots as the active letter changes —
-        // whether that's the focused rail letter or the top-of-grid position marker.
-        // A gentle spring makes the dock-style ripple feel slick rather than abrupt.
-        // While the rail isn't focused (it's just tracking a manual grid scroll) use
-        // a shorter spring so rapid multi-row jumps don't stack several long,
-        // overlapping frame-reflow animations that fight the scroll for the main
-        // thread; the flying-the-rail interaction keeps the fuller, slicker spring.
         .animation(focus != nil ? .smooth(duration: 0.32) : .smooth(duration: 0.2), value: currentLetter)
         .animation(.snappy(duration: 0.26, extraBounce: 0.12), value: focus)
         .focusSection()
-        // Publish which letter is focused up to the parent (drives the jumbo
-        // bubble + highlight), and fly the grid to it as focus arrives.
         .onChange(of: focus) { _, newValue in
             focusedLetter = newValue
             guard let newValue,
@@ -1194,25 +1125,15 @@ private struct LibraryLetterRail: View, Equatable {
         }
     }
 
-    /// Index of the currently-active letter (focused rail letter, or the top-of-grid
-    /// position marker), used as the "cursor" the dock-style magnification centres on.
     private var activeIndex: Int? {
         guard let layoutLetter else { return nil }
         return entries.firstIndex { $0.letter == layoutLetter }
     }
 
-    /// Resting scale of the letters far from the cursor. Below 1 so the inactive
-    /// alphabet reads as a quiet, compact index and the active letter stands out.
     private let railBase: CGFloat = 0.8
 
-    /// Extra scale added at the cursor on top of `railBase`. Larger while the rail
-    /// itself is focused (you're actively flying letters) than when the active
-    /// letter is merely marking the top-of-grid scroll position.
     private var railPeak: CGFloat { focus != nil ? 1.3 : 0.9 }
 
-    /// macOS-Dock-style proximity magnification: the active letter is largest and
-    /// the effect tapers off smoothly over a few neighbours on each side, which
-    /// also pushes those neighbours outward (via their reflowed frame heights).
     private func magnification(forRowAt index: Int, activeIndex: Int?) -> CGFloat {
         guard let activeIndex else { return railBase }
         let spread = 3.5
@@ -1223,8 +1144,6 @@ private struct LibraryLetterRail: View, Equatable {
         return railBase + railPeak * CGFloat(eased)
     }
 
-    /// Brightest at the cursor, dimming with distance, but never below a legible
-    /// floor so the whole alphabet stays readable on every theme.
     private func opacity(forMagnification magnification: CGFloat) -> Double {
         guard railPeak > 0 else { return 1 }
         let t = min(1, max(0, Double((magnification - railBase) / railPeak)))
@@ -1232,11 +1151,6 @@ private struct LibraryLetterRail: View, Equatable {
     }
 }
 
-/// Focus/selection styling for a single rail letter: a compact glyph that lifts
-/// Focus/selection styling for a single rail letter. The glyph scales with the
-/// dock-style `magnification` (visually via `scaleEffect` for a smooth zoom, while
-/// its reserved frame height grows by the same factor so neighbouring letters
-/// reflow outward — the Dock "push" — rather than overlapping).
 private struct LetterRailButtonStyle: ButtonStyle {
     let isCurrent: Bool
     let magnification: CGFloat
@@ -1264,18 +1178,12 @@ private struct LetterRailButtonStyle: ButtonStyle {
             configuration.label
                 .font(.system(size: 26, weight: isFocused || isCurrent ? .heavy : .bold))
                 .foregroundStyle(foreground)
-                // Scale the glyph itself (smooth) but reserve the magnified height so
-                // the stack reflows and neighbours slide away, like the macOS Dock.
                 .scaleEffect(showsMagnification ? magnification : 1)
                 .frame(width: 56, height: 37 * magnification)
         }
     }
 }
 
-/// The single liquid-glass pill that sits behind the rail's active letter and
-/// slides between letters via `matchedGeometryEffect`. Plain neutral Liquid Glass
-/// (native on tvOS 26+, a translucent material below that, a solid fill under
-/// Reduce Transparency) — no tint or border, so it stays clean over any artwork.
 private struct LetterRailBubble: View {
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.themePalette) private var palette
@@ -1297,9 +1205,8 @@ private struct LetterRailBubble: View {
         }
     }
 }
+#endif
 
-/// The large, centered letter shown briefly while the rail is focused, echoing
-/// Infuse's jumbo jump indicator so the target letter is readable at a glance.
 private struct LetterJumpBubble: View {
     let letter: String
 
@@ -1317,9 +1224,6 @@ private struct LetterJumpBubble: View {
 }
 
 #if canImport(UIKit)
-/// SwiftUI can reassert indicator settings during layout. Enforce only the
-/// enclosing scroll views' public properties; never search their descendants
-/// or the window for UIKit's dynamically created index-bar views.
 private struct ScrollIndicatorHider: UIViewControllerRepresentable {
     var hidden: Bool
 
@@ -1334,9 +1238,6 @@ private struct ScrollIndicatorHider: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ controller: ScrollIndicatorHiderController, coordinator: ()) {
-        // Guarantee the display link stops (breaking its strong retain on the
-        // controller) the instant SwiftUI removes this probe, without relying on a
-        // `didMove(toParent:)` callback firing during teardown.
         controller.teardown()
     }
 }
@@ -1364,9 +1265,8 @@ final class ScrollIndicatorHiderController: UIViewController {
         syncDisplayLink()
     }
 
-    /// Collect every `UIScrollView` in the ancestor chain (the tvOS bar can live on
-    /// an outer hosting scroll view, not just the innermost one the walk first
-    /// hits), so we can enforce on all of them.
+    /// tvOS can put the indicator on an outer hosting scroll view rather than the nearest
+    /// scroll view.
     private func locateScrollViewsIfNeeded() {
         guard scrollViews.isEmpty else { return }
         var found: [UIScrollView] = []
@@ -1399,10 +1299,8 @@ final class ScrollIndicatorHiderController: UIViewController {
         displayLink = nil
     }
 
-    /// Stop the display link and restore the native indicators. Invoked from the
-    /// representable's `dismantleUIViewController` so cleanup is deterministic on
-    /// SwiftUI teardown (a `CADisplayLink` retains its target, so `deinit` alone is
-    /// not a reliable fallback if the parent callback is skipped).
+    /// CADisplayLink retains its target, and SwiftUI can skip the parent callback on removal.
+    /// Invalidate the link during dismantling rather than waiting for deinit.
     func teardown() {
         hidden = false
         stopDisplayLink()

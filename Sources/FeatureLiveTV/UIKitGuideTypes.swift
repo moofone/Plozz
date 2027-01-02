@@ -6,8 +6,6 @@ import FeatureLiveTVCore
 import SwiftUI
 import UIKit
 
-/// Presentation values copied from SwiftUI's environment into the pure UIKit EPG.
-/// Equatable so unchanged updates skip cell re-configuration completely.
 struct UIKitGuideEnvironment: Equatable {
     let palette: ThemePalette
     let reduceTransparency: Bool
@@ -64,7 +62,6 @@ struct UIKitGuideEnvironment: Equatable {
     }
 }
 
-/// Shared layout geometry for the UIKit EPG across tvOS and iOS.
 struct UIKitGuideMetrics: Equatable {
     let canvasWidth: CGFloat
     let scaledRowHeight: CGFloat
@@ -84,9 +81,9 @@ struct UIKitGuideMetrics: Equatable {
 
     var totalRowHeight: CGFloat { rowContentHeight + rowGap }
     var totalSectionHeight: CGFloat { sectionHeaderTopPadding + sectionHeaderHeight + sectionHeaderBottomGap }
-    var programHeight: CGFloat { PrototypeLayout.programHeight(in: rowContentHeight) }
-    var rowRadius: CGFloat { PrototypeLayout.rowRadius }
-    var programRadius: CGFloat { PrototypeLayout.programRadius }
+    var programHeight: CGFloat { LiveTVLayout.programHeight(in: rowContentHeight) }
+    var rowRadius: CGFloat { LiveTVLayout.rowRadius }
+    var programRadius: CGFloat { LiveTVLayout.programRadius }
 
     init(width: CGFloat, environment: UIKitGuideEnvironment) {
         let safeWidth = max(0, width)
@@ -95,24 +92,24 @@ struct UIKitGuideMetrics: Equatable {
         scaledGuideFontSize = environment.scaledGuideFontSize
         scaledSectionFontSize = environment.scaledSectionFontSize
         scaledRulerHeight = environment.scaledRulerHeight
-        isCompact = PrototypeLayout.isCompact(safeWidth)
-        usesCompactRows = PrototypeLayout.usesCompactRows(safeWidth)
-        stationWidth = PrototypeLayout.stationWidth(for: safeWidth)
-        timelineWidth = PrototypeLayout.timelineWidth(for: safeWidth)
-        rowContentHeight = PrototypeLayout.rowHeight(for: safeWidth, scaledHeight: environment.scaledRowHeight)
-        rowGap = PrototypeLayout.rowGap
-        viewportSeconds = PrototypeLayout.viewportSeconds(for: safeWidth)
+        isCompact = LiveTVLayout.isCompact(safeWidth)
+        usesCompactRows = LiveTVLayout.usesCompactRows(safeWidth)
+        stationWidth = LiveTVLayout.stationWidth(for: safeWidth)
+        timelineWidth = LiveTVLayout.timelineWidth(for: safeWidth)
+        rowContentHeight = LiveTVLayout.rowHeight(for: safeWidth, scaledHeight: environment.scaledRowHeight)
+        rowGap = LiveTVLayout.rowGap
+        viewportSeconds = LiveTVLayout.viewportSeconds(for: safeWidth)
         #if os(tvOS)
-        sectionHeaderHeight = PrototypeLayout.guideSectionLabelHeight(fontSize: environment.scaledSectionFontSize)
-        sectionHeaderTopPadding = PrototypeLayout.smallGap
-        sectionHeaderBottomGap = PrototypeLayout.sectionLabelGap
+        sectionHeaderHeight = LiveTVLayout.guideSectionLabelHeight(fontSize: environment.scaledSectionFontSize)
+        sectionHeaderTopPadding = LiveTVLayout.smallGap
+        sectionHeaderBottomGap = LiveTVLayout.sectionLabelGap
         #else
         sectionHeaderHeight = max(
-            PrototypeLayout.sectionLabelHeight,
+            LiveTVLayout.sectionLabelHeight,
             ceil(UIFont.systemFont(ofSize: environment.scaledSectionFontSize, weight: .medium).lineHeight)
         )
         sectionHeaderTopPadding = 0
-        sectionHeaderBottomGap = PrototypeLayout.sectionLabelGap
+        sectionHeaderBottomGap = LiveTVLayout.sectionLabelGap
         #endif
     }
 
@@ -135,7 +132,7 @@ struct UIKitGuideMetrics: Equatable {
 
     func cellWidth(_ slot: LiveTVGuideSlot) -> CGFloat {
         let full = slotWidth(slot)
-        return max(0, full - min(PrototypeLayout.cellGap, full / 4))
+        return max(0, full - min(LiveTVLayout.cellGap, full / 4))
     }
 }
 
@@ -150,17 +147,16 @@ final class UIKitGuideSectionLabel: UILabel {
     }
 
     func place(in bounds: CGRect) {
-        frame = bounds.insetBy(dx: PrototypeLayout.rowInset, dy: 0)
+        frame = bounds.insetBy(dx: LiveTVLayout.rowInset, dy: 0)
     }
 }
 
-/// Snapshot of one guide row's data, equatable so unchanged visible rows do zero work on updates.
 struct UIKitGuideRowSnapshot: Equatable {
     let rowID: LiveTVGuideRowID
-    let channel: LiveTVPrototypeChannel
+    let channel: LiveTVChannel
     let section: LiveTVGuideSection
     let showsSectionHeader: Bool
-    let programs: [LiveTVPrototypeProgram]
+    let programs: [LiveTVProgram]
     let favorite: Bool
     let playing: Bool
     let gapState: LiveTVGuideGapState
@@ -191,18 +187,17 @@ struct UIKitGuideRowSnapshot: Equatable {
     }
 }
 
-/// Action callbacks from the UIKit EPG back into the Live TV coordinator.
 @MainActor
 struct UIKitGuideActions {
     let tune: (LiveTVGuideRowID) -> Void
-    let details: (LiveTVPrototypeProgram) -> Void
-    let replay: ((LiveTVPrototypeProgram) -> Void)?
+    let details: (LiveTVProgram) -> Void
+    let replay: ((LiveTVProgram) -> Void)?
     let toggleFavorite: (String) -> Void
     let openControls: () -> Void
     let openSources: () -> Void
     let openGuideTime: () -> Void
     let openLibraryItem: ((LibraryChannelItem) -> Void)?
-    let hideChannel: ((LiveTVPrototypeChannel, LiveTVGuideRowID) -> Void)?
+    let hideChannel: ((LiveTVChannel, LiveTVGuideRowID) -> Void)?
     let goToTop: () -> Void
     let goToNow: () -> Void
     let selectForPreview: ((LiveTVGuideRowID) -> Void)?
@@ -216,8 +211,6 @@ struct UIKitGuideActions {
     let mountedRowsChanged: (LiveTVGuideRowID, Bool) -> Void
 }
 
-/// Imperative handle allowing `PrototypeBrowser` to command scrolling, focus, and timeline offsets
-/// directly on `UIKitGuideViewController` without bouncing through SwiftUI state.
 @MainActor
 final class UIKitGuideControllerHandle {
     weak var controller: UIKitGuideViewController?
@@ -234,16 +227,8 @@ final class UIKitGuideControllerHandle {
         controller?.applyExternalTimelineOffset(offset, animated: animated)
     }
 
-    var currentTimelineOffset: CGFloat {
-        controller?.timelineOffset ?? 0
-    }
-
-    var isRowMounted: (LiveTVGuideRowID) -> Bool {
-        { [weak self] row in self?.controller?.isRowMounted(row) ?? false }
-    }
 }
 
-/// Resolves `LocalizedStringResource` at the UIKit `String` boundary using the current environment locale.
 enum UIKitGuideLocalization {
     static func resolve(_ resource: LocalizedStringResource, locale: Locale) -> String {
         var localized = resource
@@ -252,12 +237,11 @@ enum UIKitGuideLocalization {
     }
 }
 
-/// Builds lazy UIKit context menus matching the guide's channel and program actions.
 @MainActor
 enum UIKitGuideMenuBuilder {
     static func menu(
         for snapshot: UIKitGuideRowSnapshot,
-        program: LiveTVPrototypeProgram?,
+        program: LiveTVProgram?,
         actions: UIKitGuideActions,
         locale: Locale
     ) -> UIMenu {
@@ -375,7 +359,6 @@ enum UIKitGuideMenuBuilder {
     }
 }
 
-/// Applies horizontal or vertical soft edge fades via a single `CAGradientLayer` mask.
 @MainActor
 final class UIKitEdgeFadeMask {
     let layer = CAGradientLayer()

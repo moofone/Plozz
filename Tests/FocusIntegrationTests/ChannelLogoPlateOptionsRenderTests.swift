@@ -4,7 +4,7 @@ import UIKit
 import XCTest
 
 /// Renders the logo-plate options A-F for the logos that still fail the contrast rule, over three backdrops and three accessibility
-/// modes, as real SwiftUI (including the real `glassEffect`), into `_briefs/live-tv-glass/logo-test/options/` with a results.json of
+/// modes, as real SwiftUI (including the real `glassEffect`), under `PLOZZ_BRIEFS_DIR` with a results.json of
 /// contrast scores measured on the rendered pixels behind each logo. Run on the 1080p simulator only.
 @MainActor
 final class ChannelLogoPlateOptionsRenderTests: XCTestCase {
@@ -24,13 +24,7 @@ final class ChannelLogoPlateOptionsRenderTests: XCTestCase {
     static let cell = CGSize(width: 260, height: 110)
     static let gridOrigin = CGPoint(x: 300, y: 130)
 
-    private func fixtureDirectory() -> URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("CoreUITests/Fixtures/LogoRule")
-    }
-
     private func logos() throws -> [Logo] {
-        let dir = fixtureDirectory()
-        func file(_ n: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(n)) }
         // SYNTHETIC: black text bars on a yellow shape (dark text on colour).
         var bytes = [UInt8]()
         for y in 0..<60 { for x in 0..<160 {
@@ -41,9 +35,9 @@ final class ChannelLogoPlateOptionsRenderTests: XCTestCase {
         let synthetic = try XCTUnwrap(ChannelLogoPixels(width: 160, height: 60, bytes: bytes))
         let png = try XCTUnwrap(ChannelLogoExtraction.makeImage(synthetic).flatMap { UIImage(cgImage: $0).pngData() })
         return [
-            Logo(id: "global-calgary-sd", name: "Global Calgary", data: try file("PROV_CA_EN__GLOBAL_CALAGRY_SD.jpg")),
-            Logo(id: "ctv-calgary-news", name: "CTV Calgary News", data: try file("PROV_CA_EN__CTV_CALARY_NEWS.jpg")),
-            Logo(id: "global-montreal", name: "Global Montreal", data: try file("PROV_CA_EN__GLOBAL_MONTREAL.jpg")),
+            Logo(id: "tile-wide-dark-wordmark", name: "Zuno Calgary", data: SyntheticLogo.tiles[0].jpeg),
+            Logo(id: "tile-mark-over-wordmark", name: "Velt Calgary News", data: SyntheticLogo.tiles[1].jpeg),
+            Logo(id: "tile-two-colour-wordmark", name: "Zuno Montreal", data: SyntheticLogo.tiles[4].jpeg),
             Logo(id: "synthetic-dark-on-colour", name: "Sample Channel", data: png)
         ]
     }

@@ -8,10 +8,10 @@ import HeroUI
 import MediaDownloads
 import MetadataKit
 import Observation
+import SharedRendering
 import SwiftUI
 import UIKit
 
-/// Portrait selection is independent of when the separate title logo resolves.
 enum PlozziOSHeroArtworkFallback {
     static func detailIdentity(_ presentation: HeroPresentation, style: HeroArtworkStyle) -> String {
         cacheIdentity("detail:\(presentation.artworkIdentity)", style: style)
@@ -89,13 +89,6 @@ struct PlozziOSDetailArtworkRevisit: Equatable {
 enum PlozziOSHeroMetrics {
     static let detailContentTopInset = LandscapeDetailHero.contentTopInset
 
-    /// Whether this hero fills its stage by **mirroring** its own bottom edge
-    /// into the space the picture doesn't reach, rather than by cropping the
-    /// picture until it does.
-    ///
-    /// Portrait Home and detail share the same picture/continuation geometry.
-    /// Detail information grows below that stage instead of competing with the
-    /// title for the artwork's height.
     static func extendsArtwork(
         style: HeroArtworkStyle,
         surfaceRole: HeroTrailerSurfaceRole
@@ -140,15 +133,6 @@ enum PlozziOSHeroMetrics {
 
 }
 
-/// The height of the window the hero is standing in, so a portrait Home hero can
-/// be sized to the phone (see ``HeroStageMetrics``).
-///
-/// The **window**, not the safe area: the hero runs full-bleed under the status
-/// bar and the peek it leaves is measured against the bottom of the screen, so a
-/// height that already had the insets taken out of it would size the hero to the
-/// wrong thing — and differently on every phone, which is the problem this is
-/// here to solve. `nil` until the window has been measured, which is what makes
-/// the fallback in `PlozziOSHeroMetrics.height` reachable.
 private struct PlozziOSHeroContainerHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
@@ -184,13 +168,7 @@ extension EnvironmentValues {
 
 private struct PlozziOSHeroContainerHeightModifier: ViewModifier {
     var enabled: Bool
-    /// An ancestor that already knows the stage height (presentation fixtures,
-    /// previews) wins, so tests can exercise a specific window size.
     @Environment(\.plozziOSHeroContainerHeight) private var inheritedHeight
-    /// Seed the first painted frame from the active screen so a phone never
-    /// starts at the 610pt fallback and jumps once the window is measured.
-    /// `PlozziOSWindowHeightReader` then corrects this to the window this view
-    /// actually lives in (iPad multi-window, rotation, resize).
     @State private var height: CGFloat? = PlozziOSHeroContainerHeightSeed.current
 
     private var resolvedHeight: CGFloat? { inheritedHeight ?? (enabled ? height : nil) }
@@ -211,9 +189,6 @@ private struct PlozziOSHeroContainerHeightModifier: ViewModifier {
     }
 }
 
-/// First-frame height guess before the owning window reports. Only the phone
-/// needs this (full-screen windows); the reader below replaces it with the
-/// owning window's bounds, including a resized iPad window.
 enum PlozziOSHeroContainerHeightSeed {
     @MainActor
     static var current: CGFloat? {
@@ -225,8 +200,6 @@ enum PlozziOSHeroContainerHeightSeed {
 }
 
 extension View {
-    /// Publishes the window's height to every hero below, so they can size
-    /// themselves to the phone. See ``EnvironmentValues/plozziOSHeroContainerHeight``.
     func plozziOSTracksHeroContainerHeight(enabled: Bool = true) -> some View {
         modifier(PlozziOSHeroContainerHeightModifier(enabled: enabled))
     }
@@ -267,28 +240,12 @@ enum PlozziOSPageLayout {
         )
     }
 
-    /// The hero's title logo, capped so it can never be wider than the column it
-    /// sits in. A logo wider than `heroTextMaxWidth` used to overhang the column
-    /// and, because the column centres oversized content, drag every row of the
-    /// hero left with it — but only for titles whose logo actually reached the
-    /// cap, which is why some heroes looked indented and others didn't.
     static func heroLogoMaxWidth(for style: HeroArtworkStyle) -> CGFloat {
         min(style == .compactPortrait ? 330 : 520, heroTextMaxWidth(for: style))
     }
 
-    /// Nominal height budget for the hero wordmark.
-    static func heroLogoMaxHeight(for style: HeroArtworkStyle) -> CGFloat {
-        style == .compactPortrait ? 95 : 130
-    }
-
-    /// The box handed to `HeroLogoArtwork`, with the wordmark's *drawn* width
-    /// pinned to the column rather than merely budgeted against it.
-    ///
-    /// ``heroLogoMaxWidth`` alone did not deliver the cap it describes: `HeroLogoFit`
-    /// flexes a wide shape to ``HeroLogoFit/widthFlex`` past its box, so a wide
-    /// wordmark still overhung the column and still dragged the hero's rows left.
-    /// Pinning holds every logo wide enough to reach the column to the *same* drawn
-    /// width, and returns the width it takes as height so no logo shrinks.
+    /// HeroLogoFit can draw a wide wordmark beyond its proposed box. Cap the drawn width or the
+    /// overhang shifts the entire centered column.
     static func heroLogoBox(
         for style: HeroArtworkStyle, size: HeroLogoSize = .default,
         availableWidth: CGFloat = .infinity, isRunningOnMac: Bool = false
@@ -310,14 +267,6 @@ enum PlozziOSPageLayout {
     }
 }
 
-/// The one definition of where Home's hero foreground sits inside the hero
-/// stage: width cap, bottom-leading pin, horizontal inset and bottom padding.
-///
-/// Applied by BOTH the real foreground (`PlozziOSHomeHeroCarousel`) and its
-/// loading placeholder (`PlozziOSHomeHeroSkeleton`). It exists because the
-/// placeholder originally copied these constants by hand and drifted from the
-/// real hero — wrong indent, wrong vertical position. Screen sizes vary, so the
-/// two must derive from the same code, not from matching numbers.
 struct PlozziOSHeroForegroundPlacement: ViewModifier {
     @Environment(\.plozziOSIsRunningOnMac) private var isRunningOnMac
     let style: HeroArtworkStyle
@@ -325,15 +274,10 @@ struct PlozziOSHeroForegroundPlacement: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // The column fills its capped width and aligns inside it. Part of the
-            // shared placement so the placeholder gets it too.
             .frame(
                 maxWidth: .infinity,
                 alignment: style == .compactPortrait ? .center : .leading
             )
-            // Alignment is not optional here: without it the cap centres anything
-            // too wide to fit, so an oversized child overhangs both edges and
-            // moves the column's origin instead of just its own trailing edge.
             .frame(
                 maxWidth: PlozziOSPageLayout.homeTextMaxWidth(
                     for: style, logoSize: logoSize, isRunningOnMac: isRunningOnMac
@@ -352,7 +296,6 @@ struct PlozziOSHeroForegroundPlacement: ViewModifier {
 }
 
 extension View {
-    /// See ``PlozziOSHeroForegroundPlacement``.
     func plozziOSHeroForegroundPlacement(style: HeroArtworkStyle, logoSize: HeroLogoSize = .default) -> some View {
         modifier(PlozziOSHeroForegroundPlacement(style: style, logoSize: logoSize))
     }
@@ -418,11 +361,9 @@ struct PlozziOSHeroRequest {
     var actingName: String?
     var onRequest: (MediaItem) -> Void
     var requestTitle: LocalizedStringResource = "Request"
-    var unavailableStatus: LocalizedStringResource?
+    var onCheckLibrary: (() -> Void)?
     var readiness: Readiness = .ready
-    /// The current season summary. The shared Seasons sheet owns per-season actions.
     var seasonAvailability: MediaRequestAvailability? = nil
-    /// Home and detail heroes open the same season manager.
     var onOpenSeasonRequests: (() -> Void)? = nil
 
     var actionReadiness: Readiness {
@@ -430,13 +371,19 @@ struct PlozziOSHeroRequest {
         if readiness == .ready, seasonAvailability == nil { return .checking }
         return readiness
     }
+
+    var rendersAction: Bool {
+        if actionReadiness == .unavailable { return false }
+        if actionReadiness == .checking { return true }
+        if onOpenSeasonRequests != nil { return true }
+        switch cta {
+        case .play: return false
+        case .unavailable: return onCheckLibrary != nil
+        case .request, .awaitingApproval, .requested, .awaitingRelease, .downloading: return true
+        }
+    }
 }
 
-/// The shared Seerr request / download-status CTA for both the Home and detail
-/// heroes, driven by the canonical `HeroCTA` (CoreModels) so iOS matches tvOS
-/// exactly: a filled "Request" button, a plain "Requested" status while queued,
-/// and a live "NN%" + progress bar (reusing `ResumeProgressCapsule`) while
-/// actually downloading. Renders nothing for owned/unavailable titles.
 struct PlozziOSHeroRequestButton: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -485,6 +432,15 @@ struct PlozziOSHeroRequestButton: View {
                             ?? Text(request.requestTitle)
                     )
                 }
+            case .awaitingApproval:
+                statusPill {
+                    ViewThatFits(in: .horizontal) {
+                        Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
+                        Label(HeroCTA.requested.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
+                    }
+                    .lineLimit(1)
+                }
+                .accessibilityLabel(Text(request.cta.requestStatusTitle))
             case .requested, .awaitingRelease:
                 statusPill {
                     Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
@@ -497,8 +453,12 @@ struct PlozziOSHeroRequestButton: View {
                     )
                 }
             case .unavailable:
-                if let status = request.unavailableStatus {
-                    statusPill { Text(status) }
+                if let check = request.onCheckLibrary {
+                    Button(action: check) {
+                        Label("Check again", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+                    .disabled(request.isRequesting)
                 }
             case .play:
                 EmptyView()
@@ -524,7 +484,8 @@ struct PlozziOSHeroRequestButton: View {
             .overlay {
                 PlayResumeButtonLabel(
                     title: title, progress: nil, remainingText: nil, onLight: colorScheme == .light,
-                    spacing: 10, isPlaceholder: true, crossfadesPlaceholder: true
+                    spacing: 10, isPlaceholder: true, crossfadesPlaceholder: true,
+                    systemImage: "plus.circle"
                 )
             }
         }
@@ -610,15 +571,12 @@ struct PlozziOSDetailHeroSection: View {
 
     let item: MediaItem
     let backdropItem: MediaItem
-    /// Artwork the tapped card already had decoded, painted behind the stage until
-    /// the full-size backdrop resolves.
     var seedArtwork: UIImage? = nil
     let playableItem: MediaItem?
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
     let sources: [MediaSourceRef]
-    /// The air-schedule badge for a series, resolved by the detail page.
     var scheduleLine: LocalizedStringResource? = nil
     let selectedSourceAccountID: String?
     let versions: [MediaVersion]
@@ -631,9 +589,7 @@ struct PlozziOSDetailHeroSection: View {
     var trailerItem: MediaItem?
     var onPlayTrailer: ((MediaItem) -> Void)?
     var heroRequest: PlozziOSHeroRequest?
-    /// Forwarded to the action row — see `offersParentNavigation` there.
     var offersParentNavigation: Bool = false
-    /// Forwarded to the action row — see `presentsEpisodeStill` there.
     var presentsEpisodeStill: Bool = false
     var pullDistance: CGFloat = 0
 
@@ -658,7 +614,6 @@ struct PlozziOSDetailHeroSection: View {
             surfaceRole: .detail,
             seedArtwork: seedArtwork,
             isActive: true,
-            // Episode pages retain their own still instead of a show backdrop.
             showsBackdrop: !presentsEpisodeStill,
             textSize: appModel.settings.detailPage.settings.textSize,
             scheduleLine: scheduleLine,
@@ -740,10 +695,6 @@ struct PlozziOSSeriesLoadingHero: View {
         .environment(\.plozzArtworkArea, .home)
         .environment(\.plozziOSHeroLogoSize, settings.logoSize)
         .ignoresSafeArea(.container, edges: .top)
-        // Simplify-toward-upstream (testing step R4): bffac44 does not paint hero
-        // navigation chrome on the loading hero; it hides the toolbar background.
-        // Re-prove the fork's chrome here incrementally once the settled flicker
-        // is gone on phone AND tester.
         .background(palette.backgroundBase.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -768,26 +719,18 @@ struct PlozziOSHeroStage<Foreground: View>: View {
     let presentation: HeroPresentation
     let style: HeroArtworkStyle
     let surfaceRole: HeroTrailerSurfaceRole
-    /// Already-decoded card artwork to show on the first frame (a card's zoom
-    /// transition is already stretching it).
     var seedArtwork: UIImage? = nil
     let isActive: Bool
     var showsBackdrop = true
     var showsScrim = true
     var textSize: HeroTextSize = .default
-    /// Compact detail renders the availability badge with its separate title/logo.
     var scheduleLine: LocalizedStringResource? = nil
-    /// Overscroll pull (points) from the enclosing scroll view. Stretches the
-    /// backdrop just like the Home hero; 0 leaves the hero at rest.
     var pullDistance: CGFloat = 0
     let trailerController: HeroTrailerController
     let backgroundSettings: HeroBackgroundSettingsModel
     let trailerResolver: HeroTrailerResolving
     @ViewBuilder let foreground: () -> Foreground
 
-    /// Whether a trailer should autoplay for THIS surface (home vs detail read
-    /// their own setting), and the surface's mute *default* (the session mute
-    /// itself lives on the shared controller).
     private var surfaceTrailerEnabled: Bool {
         surfaceRole == .home
             ? backgroundSettings.settings.homeTrailerPlaybackEnabled
@@ -822,13 +765,6 @@ struct PlozziOSHeroStage<Foreground: View>: View {
     }
 
     var body: some View {
-        // Overscroll stretch, mirroring the Home hero: grow the backdrop by the
-        // pull distance and pull it up so its top tracks the finger while the
-        // bottom stays put. `ancestorScale` keeps the reflection geometry correct.
-        // The extra 2pt top over-scan while pulling guarantees the scaled image
-        // covers the screen's top edge — without it, subpixel rounding briefly
-        // exposes the window background (a white hairline in light mode). The
-        // matching shift at the bottom is invisible: it's inside the fade mask.
         let pullScale = 1 + (pullDistance / max(height, 1))
         let pullOffset = max(pullDistance - (pullScale - 1) * height / 2, 0)
             + (pullDistance > 0 ? 2 : 0)
@@ -842,8 +778,9 @@ struct PlozziOSHeroStage<Foreground: View>: View {
             if showsBackdrop {
                 Group {
                     if surfaceRole == .detail {
+                        let refresh = RefreshedArtwork.shared.revision(for: presentation.artworkIdentity)
                         PlozziOSDetailHeroArtwork(
-                            presentation: presentation, style: style, seedArtwork: seedArtwork,
+                            presentation: presentation, style: style, seedArtwork: refresh == nil ? seedArtwork : nil,
                             asyncFallbackURL: onlineArtworkFallback,
                             sharedResolutionIdentity: artworkAppearanceID
                         ) { artwork in
@@ -853,6 +790,7 @@ struct PlozziOSHeroStage<Foreground: View>: View {
                             )
                         }
                         .id(presentation.artworkIdentity)
+                        .id(refresh)
                     } else {
                         reflectedArtwork(onlineArtworkFallback: onlineArtworkFallback, pullScale: pullScale)
                     }
@@ -863,7 +801,8 @@ struct PlozziOSHeroStage<Foreground: View>: View {
                 Color.clear
             }
         }
-        return Group {
+        // The playback task must outlive layout changes during navigation.
+        return ZStack {
             if surfaceRole == .detail && usesVerticalToolbar && (showsBackdrop || style == .landscape) {
                 VStack(spacing: 12) {
                     if separatesContent { compactDetailIdentity }
@@ -953,7 +892,6 @@ struct PlozziOSHeroStage<Foreground: View>: View {
         PlozziOSReflectedHeroStage(
             height: height,
             ancestorScale: pullScale,
-            // Navigation's global x is a transition offset, not sidebar cover.
             ignoresGlobalCover: surfaceRole == .detail || style == .compactPortrait
         ) { _ in
             PlozziOSHeroBackdrop(
@@ -991,7 +929,7 @@ struct PlozziOSHeroStage<Foreground: View>: View {
     }
 
     private func updateTrailerPlayback() async {
-        guard !trailerController.isPlaybackSuppressed else { return }
+        guard !Task.isCancelled, !trailerController.isPlaybackSuppressed else { return }
         guard surfaceRole != .home || !trailerController.isFeaturedReserved else { return }
         guard isActive, surfaceTrailerEnabled else {
             if surfaceRole == .home {
@@ -1013,8 +951,6 @@ struct PlozziOSHeroStage<Foreground: View>: View {
             )
         }
         if trailerController.isShowing(item.id) {
-            // Already rolling for this item — keep the live (session) mute; don't
-            // reset it to the default.
             if surfaceRole == .detail {
                 trailerController.setPaused(false, surfaceRole: .detail)
             }
@@ -1086,34 +1022,16 @@ private struct PlozziOSHeroPlaybackID: Equatable {
     let role: HeroTrailerSurfaceRole
 }
 
-/// A hero's artwork laid into a stage **taller than the picture**, with the
-/// shortfall filled by a mirrored continuation of the picture's own bottom edge.
-///
-/// The same trick a Continue Watching card uses, and deliberately the same
-/// geometry (``HeroStageMetrics`` delegating to ``ExtendedArtworkGeometry``)
-/// rather than a second implementation of it. The portrait Home hero has to
-/// stand about three quarters of the phone tall so its metadata sits low; a hero
-/// that simply *filled* that slot would crop 16:9 backdrop art past 3x, and
-/// would crop it by a different amount on every phone. Mirroring buys the height
-/// back and leaves the picture alone. A 24pt top reflection moves the original
-/// artwork below more of the status-bar chrome without growing the stage.
-///
-/// Only ever mirrors a still. Video cannot be mirrored — one AVPlayer renders in
-/// one AVPlayerLayer at a time — so a hero playing a trailer fills the stage with
-/// it instead; see ``PlozziOSHeroBackdrop``.
 struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
 
-    /// How far the mirror is drawn up *behind* the picture's bottom edge, so the
-    /// two overlap instead of meeting at a line that splits open the moment the
-    /// hero is scaled by an overscroll pull. Same reasoning, and same value, as
-    /// a Continue Watching card's seam overlap.
     private static var seamOverlap: CGFloat { 2 }
     private static var topBlurLeadIn: CGFloat { 8 }
 
     let height: CGFloat
     let surfaceRole: HeroTrailerSurfaceRole
     var topBand: CGFloat = HeroStageMetrics.topReflectionHeight
+    var keepsMirrorDuringResize = false
     @ViewBuilder let picture: (PlozziOSHeroPictureLayout) -> Picture
 
     var body: some View {
@@ -1138,7 +1056,7 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
                 }
                 sizedPicture(geometry)
                     .offset(y: topHeight)
-                if geometry.reflectionHeight > 0 {
+                if geometry.reflectionHeight > 0 || keepsMirrorDuringResize {
                     mirror(geometry, width: width)
                         .environment(\.heroArtworkDisplayReporter, nil)
                         .offset(y: topHeight + geometry.pictureHeight - Self.seamOverlap)
@@ -1153,22 +1071,9 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
                                       radius: topHeight / 2, from: 0.2, to: 1)
                 }
             }
-            // Flatten the picture and its mirror into one layer before anyone
-            // above can fade them.
-            //
-            // `.opacity()` applies to each overlapping child separately, so a
-            // half-faded hero drew the picture at alpha a AND the mirror at
-            // alpha a on top of it. Everywhere they overlap — the seam band,
-            // deliberately 2pt of it — that composites to 2a - a² instead of a,
-            // which is brighter than either neighbour. At rest a is 1 and the
-            // sum is also 1, so the seam is perfect; it only lit up mid-swipe,
-            // where the outgoing slide is drawn at partial opacity. Grouping
-            // makes the fade apply once, to the finished picture.
+            // Without grouping, a partial fade applies separately to the picture and
+            // reflection, brightening their overlap during a swipe.
             .compositingGroup()
-            // The primary picture and mirrors share this outer clip. The picture is wider than the
-            // stage whenever a side trim is in play, and the mirror overruns the
-            // foot; both are cut here rather than each carrying its own
-            // rasterisation boundary along the seam.
             .frame(width: width, height: height, alignment: .top)
             .clipped()
         }
@@ -1214,7 +1119,6 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
                 }
             }
             .environment(\.heroArtworkDisplayReporter, nil)
-            // Filter just the seam and reflected band, including the blur's sampling margin.
             .padding(halo)
             .clipped()
             .blur(radius: radius)
@@ -1225,22 +1129,13 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
                     startPoint: .bottom, endPoint: .top
                 )
             }
-            // Keep the reflection's existing alpha instead of stacking extra opacity.
             .blendMode(.sourceAtop)
     }
 
-    /// The band under the picture: the same image flipped, so its top row is the
-    /// picture's last row, then eased away by **alpha** rather than by painting
-    /// black over it. A black wash is what a Continue Watching card uses because
-    /// it stands on an opaque card; the hero stands on the page, and the page is
-    /// white in light mode.
     private func mirror(
         _ geometry: ExtendedArtworkGeometry,
         width: CGFloat
     ) -> some View {
-        // No clip of its own. The mask below already bounds the band, and the
-        // stage's single outer clip cuts the overrun — a third boundary here sat
-        // exactly on the seam, which is the one line that must not have one.
         Color.clear
             .frame(
                 width: width,
@@ -1251,13 +1146,6 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
                     .scaleEffect(x: 1, y: -1)
             }
             .mask {
-                // Full strength at the seam — a reflection is brightest where it
-                // meets what it reflects, and any step there is a hard line
-                // across the picture. Barely eased after that, because this is
-                // NOT the hero's dissolve: the fade mask is still to come and
-                // now begins at this very band, so ramping hard here as well
-                // dissolved the image twice over and left the buttons sitting on
-                // flat page background instead of on the picture.
                 LinearGradient(
                     stops: [
                         .init(color: .white, location: 0),
@@ -1271,7 +1159,6 @@ struct PlozziOSExtendedHeroArtwork<Picture: View>: View {
     }
 }
 
-/// The slot ``PlozziOSExtendedHeroArtwork`` is asking a picture to fill.
 struct PlozziOSHeroPictureLayout {
     let width: CGFloat
     let height: CGFloat
@@ -1335,7 +1222,6 @@ private struct PlozziOSDetailHeroArtwork<Content: View>: View {
     @ViewBuilder let content: (PlozziOSPreparedHeroArtwork) -> Content
 
     var body: some View {
-        // Keep appearance and interpolation outside the resolver's changing source-gate branch.
         PlozziOSHeroArtworkReveal(opacity: hasRevealed ? 1 : 0) { opacity in
             resolvedArtwork(revealOpacity: opacity)
         }
@@ -1399,19 +1285,14 @@ private struct PlozziOSHeroBackdrop: View {
     let asyncFallbackURL: (@Sendable () async -> URL?)?
     let sharedResolutionIdentity: String?
     let style: HeroArtworkStyle
-    /// The artwork this surface committed to. Metadata enrichment can add a better
-    /// reference a second after entry; swapping it re-lays out and re-tints the
-    /// hero, which reads as the hero moving/flickering. Freeze the first resolved
-    /// set until the subject changes.
     @State private var frozenReferences: [ArtworkReference]?
     let itemID: String
     let height: CGFloat
     let showsScrim: Bool
     var showsTrailer: Bool = true
     var appliesFadeMask: Bool = true
-    /// Fill the stage by mirroring the picture's bottom edge instead of cropping
-    /// the picture until it fills. See ``PlozziOSExtendedHeroArtwork``.
     var extendsArtwork: Bool = false
+    var keepsMirrorDuringResize = false
     let ignoresHorizontalSafeArea: Bool
     let surfaceRole: HeroTrailerSurfaceRole
     let trailerController: HeroTrailerController
@@ -1420,11 +1301,8 @@ private struct PlozziOSHeroBackdrop: View {
         ZStack {
             stillArtwork()
                 .opacity(preparedArtwork?.opacity ?? 1)
-            // A trailer fills the stage; a single AVPlayer can't render in its mirrors.
             trailerLayer
 
-            // Gentle black legibility darkening behind the title (kept true to the
-            // image, not a grey wash).
             if showsScrim {
                 PlozziOSHeroLegibilityScrim(
                     style: style,
@@ -1433,17 +1311,11 @@ private struct PlozziOSHeroBackdrop: View {
             }
         }
         .frame(height: height)
-        // Dissolve the whole stack (image + trailer + scrim) to transparent at the
-        // bottom so it melts into the page via ALPHA — the tvOS approach. The
-        // image keeps its true colours and gently reveals the page, instead of
-        // being painted over with an opaque grey that reads as muddy.
         .mask {
             if appliesFadeMask {
                 PlozziOSHeroFadeMask(
                     extendsArtwork: extendsArtwork,
                     protectsCompactDetailText: surfaceRole == .detail && style == .compactPortrait,
-                    // Detail is intentionally shorter than Home, so its light-mode
-                    // dissolve needs more runway to keep the white handoff subtle.
                     upwardExtension:
                         surfaceRole == .detail && colorScheme == .light ? 0.10 : 0
                 )
@@ -1459,13 +1331,14 @@ private struct PlozziOSHeroBackdrop: View {
         )
     }
 
-    // Reflect the resolved picture, never the translucent loading fill. Stacking
-    // that fill in the reflection overlap draws a horizontal line through it.
     @ViewBuilder
     private func picture(_ image: Image) -> some View {
         let artwork = PlozziOSHeroArtworkImage(image: image, style: style, surfaceRole: surfaceRole)
         if extendsArtwork {
-            PlozziOSExtendedHeroArtwork(height: height, surfaceRole: surfaceRole, topBand: topBand) { layout in
+            PlozziOSExtendedHeroArtwork(
+                height: height, surfaceRole: surfaceRole, topBand: topBand,
+                keepsMirrorDuringResize: keepsMirrorDuringResize
+            ) { layout in
                 artwork.frame(width: layout.width, height: layout.height).clipped()
             }
         } else {
@@ -1490,9 +1363,8 @@ private struct PlozziOSHeroBackdrop: View {
         presentation.artworkReferences(settings: artworkPolicy.settings, in: artworkPolicy.area)
     }
 
-    /// Never freeze an empty candidate list: the first resolve can come from the
-    /// async fallback while the provider item has not supplied its backdrop yet,
-    /// and locking `[]` would blank the hero permanently.
+    /// The fallback can resolve before the provider supplies its backdrop. Freezing an empty
+    /// list at that point permanently blanks the hero.
     private var activeReferences: [ArtworkReference] {
         if let frozenReferences, !frozenReferences.isEmpty { return frozenReferences }
         return currentReferences
@@ -1504,10 +1376,6 @@ private struct PlozziOSHeroBackdrop: View {
             prefersLandscape: style != .compactPortrait,
             maxAspectRatio: 3,
             variant: .heroBackdrop,
-            // Put a real picture up while the 2000px pass decodes, rather
-            // than a flat colour. The 768px frame is what warming caches for
-            // the whole carousel, so a swipe lands on an image immediately
-            // and sharpens, instead of waiting out a full-size download.
             previewVariant: .heroPreview,
             artworkPolicy: artworkPolicy.forPlacement(presentation.artworkPlacement),
             asyncFallbackURL: asyncFallbackURL,
@@ -1537,7 +1405,10 @@ private struct PlozziOSHeroBackdrop: View {
         .reportingHeroArtwork(id: presentation.itemID)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .onChange(of: presentation.itemID) { _, _ in
+        .onChange(of: presentation.artworkIdentity) { _, _ in
+            frozenReferences = nil
+        }
+        .onChange(of: RefreshedArtwork.shared.revision(for: presentation.artworkIdentity)) { _, _ in
             frozenReferences = nil
         }
     }
@@ -1554,11 +1425,22 @@ private struct PlozziOSHeroBackdrop: View {
     }
 }
 
-/// The editor shows the current Home slide, without carousel, playback or action controls.
 struct PlozziOSHomeHeroStill: View {
+    static func previewHeight(for sizeClass: UserInterfaceSizeClass?) -> CGFloat {
+        sizeClass == .compact ? 240 : 280
+    }
+
     let item: MediaItem
     let spoilers: SpoilerSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.usesHomeRailWidth) private var expanding
+    @Environment(\.homeHeroMotion) private var motion
+    @Environment(\.plozzMetrics) private var metrics
+    @Environment(\.homeRailToolbarInset) private var toolbarInset
+    @Environment(\.plozziOSHeroContainerHeight) private var containerHeight
+    @Environment(\.plozziOSUsesVerticalToolbar) private var usesVerticalToolbar
+    @Environment(\.plozziOSIsRunningOnMac) private var isRunningOnMac
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(HeroTrailerController.self) private var trailerController
     @Environment(PlozziOSAppModel.self) private var appModel
@@ -1574,7 +1456,12 @@ struct PlozziOSHomeHeroStill: View {
         let item = subject
         let presentation = HeroPresentation(item: item, artworkStyle: style, surface: .home)
         let settings = appModel.settings.hero.settings
-        let height: CGFloat = style == .compactPortrait ? 240 : 280
+        let expanded = expanding && motion != nil
+        let extendsArtwork = PlozziOSHeroMetrics.extendsArtwork(style: style, surfaceRole: .home)
+        let height = expanded ? PlozziOSHeroMetrics.height(
+            style: style, surfaceRole: .home, dynamicTypeSize: dynamicTypeSize,
+            containerHeight: containerHeight, isRunningOnMac: isRunningOnMac, usesVerticalToolbar: usesVerticalToolbar
+        ) : Self.previewHeight(for: sizeClass)
         ZStack {
             if !spoilers.shouldHideThumbnail(for: item) {
                 PlozziOSHeroBackdrop(
@@ -1586,8 +1473,19 @@ struct PlozziOSHomeHeroStill: View {
                     },
                     sharedResolutionIdentity: nil, style: style, itemID: item.id, height: height,
                     showsScrim: true, showsTrailer: false, appliesFadeMask: false,
+                    extendsArtwork: extendsArtwork, keepsMirrorDuringResize: motion != nil,
                     ignoresHorizontalSafeArea: false, surfaceRole: .home, trailerController: trailerController
                 )
+                .mask {
+                    PlozziOSHeroFadeMask(extendsArtwork: extendsArtwork, upwardExtension: 0.20)
+                        .background(Color.white.opacity(expanded ? 0 : 1))
+                }
+                .frame(height: height)
+                .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : metrics.borderlessLandscapeCornerRadius))
+                .modifier(HomeHeroMatch(part: .artwork))
+                .padding(.horizontal, expanded ? -HomeEditCardLayout.previewInset : 0)
+                .padding(.trailing, expanded ? -toolbarInset : 0)
+                .frame(height: Self.previewHeight(for: sizeClass), alignment: .top)
             }
             PlozziOSHeroMetadata(
                 presentation: presentation, style: style, mode: .home,
@@ -1597,96 +1495,32 @@ struct PlozziOSHomeHeroStill: View {
             .environment(\.plozziOSHeroLogoSize, settings.logoSize)
             .multilineTextAlignment(style == .compactPortrait ? .center : .leading)
             .plozziOSHeroForegroundPlacement(style: style, logoSize: settings.logoSize)
+            .padding(.horizontal, expanded ? -HomeEditCardLayout.previewInset : 0)
+            .padding(.trailing, expanded ? -toolbarInset : 0)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: height)
+        .frame(height: Self.previewHeight(for: sizeClass))
         .heroArtworkSource(id: item.id)
         .heroArtworkScope()
     }
 }
 
-struct PlozziOSHeroScrim: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    let style: HeroArtworkStyle
-
-    private var tone: Color {
-        colorScheme == .dark ? .black : .white
-    }
-
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: 0.25),
-                    .init(color: tone.opacity(0.14), location: 0.48),
-                    .init(color: tone.opacity(0.58), location: 0.76),
-                    .init(color: tone.opacity(0.82), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            if style == .landscape {
-                LinearGradient(
-                    colors: [tone.opacity(0.62), .clear],
-                    startPoint: .leading,
-                    endPoint: .center
-                )
-            }
-        }
-    }
-}
-
-/// The hero's bottom dissolve: opaque keeps the image, clear lets the page
-/// background show through.
-///
-/// This is `HomeHeroBackdrop.easedVerticalFade` from tvOS, stop for stop, with
-/// the same mode-dependent start. The previous curve began dissolving at 0.33
-/// in BOTH modes, which left the image semi-transparent through its whole middle
-/// — in dark mode it blended with the page into a flat grey plateau that then
-/// met the rows at a visible edge, instead of tvOS's solid image melting away
-/// over the last third. The comment claimed it used "the tvOS start point
-/// (~0.33)"; tvOS actually holds full opacity until 0.62 in dark mode.
 struct PlozziOSHeroFadeMask: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.plozziOSHeroTopReflectionHeight) private var topBand
 
-    /// Whether this hero fills its stage by mirroring its own bottom edge (see
-    /// ``PlozziOSExtendedHeroArtwork``). When it does, the melt is tied to the
-    /// mirror line instead of being a fixed fraction: the picture stays whole
-    /// right down to where its reflection begins, and the reflection is what
-    /// dissolves. That is the difference between an image that quietly gives up
-    /// halfway down the screen — leaving the metadata sitting on flat page
-    /// background, which is what a fixed 0.62 produced on a hero this tall — and
-    /// one that carries all the way behind the buttons and then melts.
     var extendsArtwork: Bool = false
     var protectsCompactDetailText = false
-    /// Additional fraction of the hero covered by the bottom-anchored artwork
-    /// dissolve. Positive values move only its upper edge farther into the image.
     var upwardExtension: CGFloat = 0
 
-    /// Where the melt begins. Light mode starts higher because a light page
-    /// swallows the artwork's edge sooner; dark mode holds the image longer so
-    /// it doesn't wash out against the background.
     private var meltStart: CGFloat {
         HeroArtworkFade.start(isLight: colorScheme == .light)
     }
 
-    /// The same idea against the mirror line rather than the whole stage: the
-    /// picture is kept whole to the very row where its reflection begins, and
-    /// the reflection is what melts into the page. Light mode starts a little
-    /// earlier, for the same reason the fixed start does — a pale page swallows
-    /// the artwork's edge sooner.
     private var extendedMeltScale: CGFloat {
         colorScheme == .dark ? 1.0 : 0.86
     }
 
-    /// The shortest distance the dissolve is ever given to happen in, plus the
-    /// rest of the melt-start rules, live in ``HeroStageMetrics/meltStart(width:height:mirrorScale:floor:)``
-    /// so they can be unit-tested — the first version of this computed the start
-    /// inline here, where nothing could reach it, and shipped a hard cut on every
-    /// narrow phone as a result.
     var body: some View {
         GeometryReader { proxy in
             HeroArtworkFade.gradient(isLight: colorScheme == .light, start: start(in: proxy.size))
@@ -1716,35 +1550,10 @@ struct PlozziOSHeroFadeMask: View {
 
 }
 
-/// The hero's legibility darkening, delegated to the SHARED
-/// ``HeroLegibilityScrim`` so iOS and tvOS render the same shape.
-///
-/// It used to hand-roll its own gradient, and the shape had drifted badly: the
-/// bottom darkening ramped in from 34% and reached 0.66, where the shared
-/// vignette stays clear until 58% and only reaches its peak at the very edge.
-/// The image was therefore ~0.4-0.6 darkened through its whole middle, which
-/// over a light poster produced a flat grey plateau that met the rows at a
-/// visible edge instead of melting into them.
-///
-/// Delegating rather than re-tuning is the point: the two platforms had already
-/// drifted twice here (a hardcoded black tone, and this shape), and a shared
-/// component is what stops it happening a third time.
 struct PlozziOSHeroLegibilityScrim: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let style: HeroArtworkStyle
-    /// Whether the picture now runs all the way down behind the metadata (see
-    /// ``PlozziOSHeroFadeMask/extendsArtwork``). It used to fade out around
-    /// halfway, so the lower half of the column was reading against flat page
-    /// background and barely needed a scrim; with the image still there, the
-    /// vignette has to do the job it was always nominally for.
-    ///
-    /// Only a little deeper, though. The first attempt at this took the peak to
-    /// 0.72, which — landing on the same band the fade mask dissolves — turned
-    /// the bottom of the hero into a black box with a photograph balanced on top
-    /// of it. Legibility here is a collaboration between three things (this, the
-    /// mirror's own easing, and the dissolve); any one of them doing the whole
-    /// job undoes the effect the other two exist for.
     var extendsArtwork: Bool = false
 
     var body: some View {
@@ -1759,9 +1568,6 @@ struct PlozziOSHeroLegibilityScrim: View {
     }
 }
 
-/// The static legibility scrim overlay for the Home carousel. Rendered once over
-/// the cross-fading images and carried to the page by the container's dissolve
-/// mask, so it never shifts during a swipe.
 struct PlozziOSStationaryHeroScrim: View {
     let style: HeroArtworkStyle
     let height: CGFloat
@@ -1778,81 +1584,6 @@ struct PlozziOSStationaryHeroScrim: View {
     }
 }
 
-struct PlozziOSHomeWipeBackdrop: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(HeroTrailerController.self) private var trailerController
-    @Environment(\.plozzArtworkPolicy) private var artworkPolicy
-    @State private var artworkAppearanceID = UUID().uuidString
-
-    let item: MediaItem
-    let style: HeroArtworkStyle
-    let height: CGFloat
-    let forward: Bool
-
-    var body: some View {
-        let presentation = HeroPresentation(
-            item: item,
-            artworkStyle: style,
-            surface: .home
-        )
-        let artworkItem = item
-        let onlineArtworkFallback: @Sendable () async -> URL? = { [style, language = artworkPolicy.artworkLanguage] in
-            await PlozziOSHeroArtworkFallback.resolve(
-                for: artworkItem, style: style, surfaceRole: .home, language: language
-            )
-        }
-        PlozziOSReflectedHeroStage(height: height, ignoresGlobalCover: style == .compactPortrait) { usableWidth in
-            backdrop(
-                presentation: presentation,
-                onlineArtworkFallback: onlineArtworkFallback,
-                sharedResolutionIdentity: artworkAppearanceID,
-                width: usableWidth
-            )
-        } reflection: { reflectionWidth, contentWidth in
-            PlozziOSHeroReflection(
-                presentation: presentation,
-                style: style,
-                asyncFallbackURL: onlineArtworkFallback,
-                sharedResolutionIdentity: artworkAppearanceID,
-                itemID: item.id,
-                artworkPinIdentity: "home:\(item.stablePresentationID)",
-                width: reflectionWidth,
-                contentWidth: contentWidth,
-                height: height,
-                trailerController: trailerController
-            )
-        }
-
-    }
-
-    private func backdrop(
-        presentation: HeroPresentation,
-        onlineArtworkFallback: @escaping @Sendable () async -> URL?,
-        sharedResolutionIdentity: String,
-        width: CGFloat
-    ) -> some View {
-        HomeHeroBackdrop(
-            references: presentation.artworkReferences(settings: artworkPolicy.settings, in: artworkPolicy.area),
-            asyncFallbackURL: onlineArtworkFallback,
-            slideID: item.id,
-            forward: forward,
-            width: width,
-            height: height,
-            scrimTone: colorScheme == .dark ? .black : .white,
-            trailerController: trailerController,
-            showsTrailer: trailerController.showsVideo(on: .home, itemID: item.id),
-            ignoresHorizontalSafeArea: false,
-            scrimOpacity: 0,
-            sharedResolutionIdentity: PlozziOSHeroArtworkFallback.cacheIdentity(
-                sharedResolutionIdentity, style: style
-            ),
-            artworkPlacement: presentation.artworkPlacement
-        )
-        .id(style == .compactPortrait)
-    }
-
-}
-
 struct PlozziOSHomeStaticBackdrop: View {
     @Environment(\.locale) private var locale
     @Environment(\.plozziOSHeroTopReflectionHeight) private var topBand
@@ -1862,22 +1593,12 @@ struct PlozziOSHomeStaticBackdrop: View {
     let item: MediaItem
     let style: HeroArtworkStyle
     let height: CGFloat
-    /// Horizontal slide applied to the backdrop CONTENT (inside the reflected
-    /// stage, so the stage's own self-alignment isn't disturbed — offsetting the
-    /// whole stage makes it re-read its global frame and cancel the move). 0 at
-    /// rest, so a settled slide matches the idle backdrop exactly (no snap).
+    /// Moving the whole reflected stage changes its global frame, so its own alignment cancels
+    /// the slide. Move only the contents.
     var contentOffsetX: CGFloat = 0
-    /// Suppress the trailer while sliding (image-only) — the trailer resumes on
-    /// the idle backdrop once the transition settles.
     var showsTrailer: Bool = true
-    /// Transition artwork carries adjacent reflected edge panels. At rest the
-    /// sharp center is pixel-identical to the ordinary idle backdrop.
     var usesSlidingArtwork: Bool = false
-    /// An outer visual zoom changes `frame(in: .global)` without changing layout.
-    /// Pass it through so the reflected stage can recover its pre-zoom position.
     var ancestorScale: CGFloat = 1
-    /// Fill the stage by mirroring the picture's bottom edge rather than by
-    /// cropping the picture until it fills. See ``PlozziOSExtendedHeroArtwork``.
     var extendsArtwork: Bool = false
 
     var body: some View {
@@ -1938,11 +1659,6 @@ struct PlozziOSHomeStaticBackdrop: View {
         }
     }
 
-    /// The swipe-transition artwork. When the stage is mirror-extended the slide
-    /// happens inside the **picture band** and the mirror follows it, so a hero
-    /// mid-swipe has the same shape as one at rest — the alternative, sliding a
-    /// full-height image under a stationary mirror, tears the two apart for the
-    /// length of every drag.
     @ViewBuilder
     private func slidingArtwork(
         presentation: HeroPresentation,
@@ -2040,10 +1756,9 @@ private struct PlozziOSHeroReflection: View {
                 .compositingGroup()
                 .opacity(preparedArtwork?.opacity ?? 1)
 
-            if showsTrailer, trailerController.showsVideo(on: surfaceRole, itemID: itemID) {
-                PlozziOSMirrorVideoLayer(
-                    player: trailerController.player
-                )
+            if showsTrailer, trailerController.showsVideo(on: surfaceRole, itemID: itemID),
+               let player = trailerController.player?.nativePlayer {
+                PlozziOSMirrorVideoLayer(player: player)
                 .frame(width: contentWidth, height: height)
             }
 
@@ -2133,9 +1848,6 @@ private struct PlozziOSStableHomeHeroMetadata: View {
     let ratingPreferences: DetailPageSettings
     let scheduleLine: LocalizedStringResource?
     let logoFallback: HeroLogoFallback?
-    /// The logo choice locked when the foreground was prepared. A late
-    /// enrichment pass must not replace a visible title with a wordmark (or a
-    /// wordmark with a different one); that is the clear-text flicker.
     var logoReferencesOverride: [ArtworkReference]? = nil
     var logoFallbackOverride: HeroLogoFallback?? = nil
     let textSize: HeroTextSize
@@ -2182,8 +1894,6 @@ private struct PlozziOSStableHomeHeroMetadata: View {
             detailPageSettings: ratingPreferences,
             textSize: textSize
         )
-        // The carousel fades the entire foreground. Don't pass its animation
-        // into the centered rows when a title's metadata changes width.
         .transaction { $0.animation = nil }
     }
 }
@@ -2199,36 +1909,16 @@ struct PlozziOSHomeHeroArtworkLink: View {
 
     let item: MediaItem
     let provider: any MediaProvider
+    let zoomSource: MediaArtworkZoomSource
+    var openTrigger: Int = 0
 
     var body: some View {
-        Button {
-            let style: HeroArtworkStyle = horizontalSizeClass == .compact ? .compactPortrait : .landscape
-            let presentation = HeroPresentation(item: item, artworkStyle: style, surface: .home)
-            seedArtwork = PlozziOSHeroArtworkSeed(
-                item: item, displayed: displayedArtwork?.displayed,
-                displayedLogo: displayedArtwork?.displayedLogo,
-                profileID: appModel.profiles.activeProfileID,
-                policy: artworkPolicy.heroPolicy.forPlacement(presentation.artworkPlacement)
-            )
-            if appModel.settings.heroBackground.settings.detailTrailerEnabled {
-                let selection = DetailOpenEnvironment.initialSourceSelection(
-                    for: item,
-                    isDiscovery: DetailOpenEnvironment.isDiscovery(
-                        item, identitySources: appModel.identityIndex.identitySourcesProvider
-                    ),
-                    libraryOrigin: nil,
-                    identitySources: appModel.identityIndex.identitySourcesProvider,
-                    sourceLocality: {
-                        appModel.accountsProviders.provider(forAccountID: $0)?.connectionLocality
-                    }
-                )
-                trailerController.handoffToDetail(
-                    itemID: item.id, destinationItemID: selection.selected?.itemID ?? item.id
-                )
-            }
-            showsDetail = true
-        } label: {
+        Button(action: openDetail) {
             Color.clear.contentShape(Rectangle())
+        }
+        .onChange(of: openTrigger) { oldValue, newValue in
+            guard newValue != oldValue else { return }
+            openDetail()
         }
         .navigationDestination(isPresented: $showsDetail) {
             PlozziOSItemDetailView(
@@ -2238,11 +1928,40 @@ struct PlozziOSHomeHeroArtworkLink: View {
                 seerService: appModel.seerService,
                 openingArtwork: seedArtwork
             )
+            .mediaArtworkZoomDestination(zoomSource)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("More Info")
         .accessibilityValue(Text(verbatim: item.title))
         .accessibilityIdentifier("home-hero-artwork-detail")
+    }
+
+    private func openDetail() {
+        let style: HeroArtworkStyle = horizontalSizeClass == .compact ? .compactPortrait : .landscape
+        let presentation = HeroPresentation(item: item, artworkStyle: style, surface: .home)
+        seedArtwork = PlozziOSHeroArtworkSeed(
+            item: item, displayed: displayedArtwork?.displayed,
+            displayedLogo: displayedArtwork?.displayedLogo,
+            profileID: appModel.profiles.activeProfileID,
+            policy: artworkPolicy.heroPolicy.forPlacement(presentation.artworkPlacement)
+        )
+        if appModel.settings.heroBackground.settings.detailTrailerEnabled {
+            let selection = DetailOpenEnvironment.initialSourceSelection(
+                for: item,
+                isDiscovery: DetailOpenEnvironment.isDiscovery(
+                    item, identitySources: appModel.identityIndex.identitySourcesProvider
+                ),
+                libraryOrigin: nil,
+                identitySources: appModel.identityIndex.identitySourcesProvider,
+                sourceLocality: {
+                    appModel.accountsProviders.provider(forAccountID: $0)?.connectionLocality
+                }
+            )
+            trailerController.handoffToDetail(
+                itemID: item.id, destinationItemID: selection.selected?.itemID ?? item.id
+            )
+        }
+        showsDetail = true
     }
 }
 
@@ -2251,9 +1970,6 @@ struct PlozziOSHomeHeroForeground: View {
     @Environment(PlozziOSAppModel.self) private var appModel
     @Environment(\.mediaItemActionHandler) private var actionHandler
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
-    /// The logo/text choice this slide first drew with. Freezing it prevents a
-    /// late enrichment logo from swapping a visible title (or a wordmark) for
-    /// something else while the viewer is looking at the hero.
     @State private var frozenLogoChoice = false
     @State private var frozenLogoReferences: [ArtworkReference] = []
     @State private var frozenLogoFallback: HeroLogoFallback?
@@ -2264,22 +1980,14 @@ struct PlozziOSHomeHeroForeground: View {
     let presentation: HeroPresentation
     let style: HeroArtworkStyle
     let onPlay: (MediaItem) -> Void
+    var onOpenDetails: (() -> Void)? = nil
+    var movieUnavailable = false
     var heroRequest: PlozziOSHeroRequest?
-    /// "New episode every Friday" for a returning series, from the shared
-    /// `HeroScheduleLines` the tvOS hero already uses.
     var scheduleLine: LocalizedStringResource?
-    /// The carousel's schedule store. Passing it (rather than only the resolved
-    /// line) lets the reveal gate wait for the *cached* badge, so a returning
-    /// series fades in as one piece instead of popping the badge in a second later.
-    /// Optional so previews and fixtures can keep constructing the foreground.
     var scheduleLines: HeroScheduleLines? = nil
-    /// Test/preview seam for a logo lookup that must stay unresolved. Production
-    /// uses the shared TMDb fallback.
     var logoFallbackOverride: HeroLogoFallback? = nil
 
     var body: some View {
-        // Reading the store in the body is what makes a late cache hit re-render
-        // this column; the passed line is the fallback for snapshot/fixture input.
         let resolvedScheduleLine = scheduleLines?.line(for: detailItem)
             ?? scheduleLines?.line(for: item)
             ?? scheduleLine
@@ -2295,7 +2003,7 @@ struct PlozziOSHomeHeroForeground: View {
                     for: item,
                     spoilerSettings: appModel.settings.spoilers.settings
                 ),
-                ratingPreferences: appModel.settings.hero.settings.ratingPreferences,
+                ratingPreferences: appModel.settings.hero.effectiveSettings.ratingPreferences,
                 scheduleLine: resolvedScheduleLine,
                 logoFallback: frozenLogoChoice
                     ? frozenLogoFallback
@@ -2305,14 +2013,8 @@ struct PlozziOSHomeHeroForeground: View {
                 textSize: appModel.settings.hero.settings.textSize
             )
             .environment(\.metadataTextScale, appModel.settings.hero.settings.textSize.scale)
-            // The artwork link underneath owns navigation for the whole hero,
-            // including its logo and metadata, but not the action row.
             .allowsHitTesting(false)
 
-            // Keep the actions on a single row: try the full Play pill first, then
-            // shrink its resume trailing (drop "• 58m", then hide the text, keeping
-            // the progress bar) so the row fits instead of wrapping. A vertical
-            // stack is only the last resort (e.g. very large Dynamic Type).
             ViewThatFits(in: .horizontal) {
                 HeroActionRow { actionButtons(resumeTrailingStyle: .full) }
                 HeroActionRow { actionButtons(resumeTrailingStyle: .seasonEpisodeOnly) }
@@ -2327,30 +2029,15 @@ struct PlozziOSHomeHeroForeground: View {
             )
             .controlSize(.large)
         }
-        // Width fill / alignment now come from the shared placement modifier.
         .multilineTextAlignment(style == .compactPortrait ? .center : .leading)
         .environment(\.plozziOSHeroLogoSize, appModel.settings.hero.settings.logoSize)
-        // The foreground is never hidden behind artwork. The title, description
-        // and actions paint on the first frame; `HeroLogoArtwork` crossfades the
-        // wordmark over the title when it resolves. Gating the whole column on an
-        // optional logo (which may need a network request) made otherwise
-        // playable content look unavailable.
         .task(id: foregroundReadinessKey) {
-            // Lock the logo/text choice on the first pass. A later enrichment
-            // pass can add a clearer logo, but replacing the visible wordmark
-            // (or title) after it is on screen reads as a flicker.
             let sources = logoSources
-            if !frozenLogoChoice {
-                frozenLogoChoice = true
-                frozenLogoReferences = sources.references
-                frozenLogoFallback = sources.fallback
-            }
-            // Zero-network: publishes any schedule already on disk for this slide.
-            // A genuinely unknown schedule still resolves later on its own.
+            frozenLogoChoice = true
+            frozenLogoReferences = sources.references
+            frozenLogoFallback = sources.fallback
             await scheduleLines?.loadCached([detailItem, item])
             guard !sources.references.isEmpty || sources.fallback != nil else { return }
-            // Warm the memo `HeroLogoArtwork` reads synchronously so a returned-to
-            // hero can draw its wordmark on the first frame.
             await HeroLogoPreloader.prepare(
                 references: sources.references,
                 fallback: sources.fallback,
@@ -2360,12 +2047,8 @@ struct PlozziOSHomeHeroForeground: View {
     }
 
     private var foregroundReadinessKey: String {
-        // Identity, not artwork references. An enrichment pass can hand the same
-        // slide a new logo reference after its first reveal; keying on the refs made
-        // the returned-to hero look unprepared, so it dropped to transparent, waited
-        // for the wordmark again, and faded back in — the "card disappears, then the
-        // freeze/reanimate finishes" report. Same title + style is the same slide.
-        "\(detailItem.id)#\(style == .compactPortrait)"
+        let refresh = RefreshedArtwork.shared.revision(for: presentation.artworkIdentity)
+        return "\(detailItem.stablePresentationID)#\(style == .compactPortrait)#\(refresh?.uuidString ?? "")"
     }
 
     private var logoSources: (references: [ArtworkReference], fallback: HeroLogoFallback?) {
@@ -2398,6 +2081,15 @@ struct PlozziOSHomeHeroForeground: View {
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
             .accessibilityIdentifier("home-hero-play")
             .resumePromptAnchor(id: item.id)
+        } else if heroRequest?.rendersAction != true, let onOpenDetails {
+            Button(action: onOpenDetails) {
+                Label("More Info", systemImage: "info.circle")
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
+            .accessibilityIdentifier("home-hero-more-info")
         }
 
         heroRequestButton
@@ -2431,7 +2123,6 @@ struct PlozziOSHomeHeroForeground: View {
         }
     }
 
-    /// One-tap Seerr request CTA for a discovery movie, matching the detail hero.
     @ViewBuilder
     private var heroRequestButton: some View {
         if let heroRequest {
@@ -2440,7 +2131,7 @@ struct PlozziOSHomeHeroForeground: View {
     }
 
     private var hasPlayAction: Bool {
-        !DetailOpenEnvironment.isDiscovery(
+        !movieUnavailable && !DetailOpenEnvironment.isDiscovery(
             item,
             identitySources:
                 appModel.identityIndex.identitySourcesProvider
@@ -2481,7 +2172,6 @@ struct PlozziOSDetailHeroForeground: View {
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
     let sources: [MediaSourceRef]
-    /// The air-schedule badge for a series, resolved by the detail page.
     var scheduleLine: LocalizedStringResource? = nil
     let selectedSourceAccountID: String?
     let versions: [MediaVersion]
@@ -2497,13 +2187,7 @@ struct PlozziOSDetailHeroForeground: View {
     var trailerItem: MediaItem?
     var onPlayTrailer: ((MediaItem) -> Void)?
     var heroRequest: PlozziOSHeroRequest?
-    /// Whether this hero fronts an item with a parent page worth returning to —
-    /// an episode opened with "Go to Episode", where Back may leave the show
-    /// entirely. See `DetailHeroView`.
     var offersParentNavigation: Bool = false
-    /// Renders the episode-page hero: the episode's own 16:9 still, inset above
-    /// its details, with the show named in a breadcrumb rather than a wordmark.
-    /// See `DetailHeroView.presentsEpisodeStill` for the reasoning.
     var presentsEpisodeStill: Bool = false
     @Environment(\.mediaItemNavigator) private var navigator
 
@@ -2516,7 +2200,6 @@ struct PlozziOSDetailHeroForeground: View {
     private var actions: [ActionEntry] {
         var seen = Set<MediaItemAction>()
         var entries: [ActionEntry] = []
-        // Watched-state actions follow Play; Watchlist remains about the show.
         let actionItem = rootItem.kind == .series ? playableItem ?? item : item
         for target in [actionItem, watchlistSubject, rootItem] {
             for action in actionHandler.actions(for: target, context: .none)
@@ -2529,20 +2212,14 @@ struct PlozziOSDetailHeroForeground: View {
         return entries
     }
 
-    /// The show an episode hero's watchlist gesture acts on.
-    ///
-    /// ``MediaItem/watchlistSubject`` can only synthesize a bare `id` + `title`
-    /// stub, because an episode payload carries the episode's own external ids and
-    /// not its show's. On a SERIES page the real, fully-identified show is already
-    /// in hand as `rootItem`, so it is used instead — a mutation carrying provider
-    /// ids resolves on its own rather than depending on a warm identity index.
+    /// Episode payloads lack the show's external IDs. Use the series page's identified show so
+    /// watchlist changes work without a warm identity index.
     private var watchlistSubject: MediaItem {
         let subject = item.watchlistSubject
         guard subject.id != item.id, subject.id == rootItem.id else { return subject }
         return rootItem
     }
 
-    /// this page can't otherwise reach, and only when something can route it.
     private func offersAction(_ action: MediaItemAction) -> Bool {
         guard !action.isDownload else { return false }
         guard action.isNavigation else { return true }
@@ -2560,8 +2237,7 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    private var contextActions: [ActionEntry] {
-        let entries = actions
+    private func contextActions(from entries: [ActionEntry]) -> [ActionEntry] {
         let parentID = entries.first { $0.action == .goToSeason }?.id
         return entries.filter {
             !$0.action.isPrimaryDetailAction && $0.id != parentID
@@ -2572,8 +2248,6 @@ struct PlozziOSDetailHeroForeground: View {
         sources.count > 1 || versions.count > 1
     }
 
-    /// The episode's own 16:9 still, shown above its details on an episode page.
-    /// Same artwork chain and spoiler policy as the episode cards.
     private var episodeStill: some View {
         PlozziOSEpisodeStill(item: item, spoilers: appModel.settings.spoilers.settings) {
             MediaArtworkPlaceholder(
@@ -2594,8 +2268,6 @@ struct PlozziOSDetailHeroForeground: View {
     }
 
     var body: some View {
-        // ViewThatFits evaluates several layouts; resolve authority/status once,
-        // not again for every candidate and every derived action getter.
         let entries = actions
         let extras = orderedInlineExtras(from: entries)
         let parentNavigationEntry = entries.first { $0.action == .goToSeason }
@@ -2635,14 +2307,7 @@ struct PlozziOSDetailHeroForeground: View {
             )
             .environment(\.metadataTextScale, appModel.settings.detailPage.settings.textSize.scale)
 
-            // Progressive overflow: try every inline layout from "all buttons
-            // inline" down to "everything in the … menu", collapsing ONE action
-            // at a time (least-important first). ViewThatFits picks the first
-            // candidate that fits the hero's width, so actions only fold into "…"
-            // when they'd otherwise wrap — and the same page always lays out the
-            // same way for a given width.
             ViewThatFits(in: .horizontal) {
-                // Keep icon-only trailer actions inline before folding into overflow.
                 ForEach(0...extras.count, id: \.self) { collapseCount in
                     actionRow(
                         actions: entries,
@@ -2650,11 +2315,6 @@ struct PlozziOSDetailHeroForeground: View {
                         resume: .full
                     )
                 }
-                // Every action is already in "…" by here, so the only thing left
-                // to give is the Play button's resume detail. Without these the
-                // narrowest candidate could still be wider than the hero — a
-                // long "Resume S12 E7 • 43m" overflowed the text column and
-                // dragged the whole hero off to one side.
                 actionRow(
                     actions: entries,
                     collapsing: extras.count,
@@ -2668,7 +2328,7 @@ struct PlozziOSDetailHeroForeground: View {
                 stackedActionRows(actions: entries)
             }
             .controlSize(.large)
-            .contextMenu { detailContextMenu }
+            .contextMenu { detailContextMenu(actions: entries) }
         }
         .frame(
             maxWidth: PlozziOSPageLayout.heroTextMaxWidth(for: style),
@@ -2705,10 +2365,6 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    /// A secondary hero action that can either sit inline as its own button or
-    /// fold into the "…" overflow menu. Ordered most-important-first in
-    /// `orderedInlineExtras`; the progressive layout collapses from the tail, so
-    /// the least-used action is the first to move into "…".
     private enum InlineExtra: Identifiable {
         case primary(ActionEntry)
         case trailer
@@ -2721,32 +2377,17 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    /// Collapsible inline actions in **display** order. Play + Request are
-    /// structural and always stay inline, so they're not listed here.
-    ///
-    /// Display order and fold order are deliberately separate — see `foldRank`.
-    /// The trailer reads as part of the play affordance so it sits beside Play,
-    /// yet it must survive longest, and those two facts pull in opposite
-    /// directions if one list has to express both.
     private func orderedInlineExtras(from actions: [ActionEntry]) -> [InlineExtra] {
-        var extras: [InlineExtra] = []
-        // Next to Play: on a title you don't have, the trailer and Request are
-        // the only two things you can actually do.
+        var extras = actions.filter(\.action.isPrimaryDetailAction).map { InlineExtra.primary($0) }
         if onPlayTrailer != nil {
             extras.append(.trailer)
         }
-        extras.append(contentsOf: actions.filter(\.action.isPrimaryDetailAction).map { InlineExtra.primary($0) })
-        // On an episode page the breadcrumb above the title carries this, so it
-        // isn't repeated as a button in a row of watch-state actions.
         if !presentsEpisodeStill, let parentNavigationEntry = actions.first(where: { $0.action == .goToSeason }) {
             extras.append(.primary(parentNavigationEntry))
         }
         return extras
     }
 
-    /// Fold priority, lowest folds into "…" first. Navigation goes
-    /// before everyday watch-state actions, and the trailer is the last to leave
-    /// the row. Its icon-only treatment preserves room for the other actions.
     private func foldRank(_ extra: InlineExtra) -> Int {
         switch extra {
         case .primary(let entry):
@@ -2755,17 +2396,12 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    /// One candidate row that keeps the highest-priority extras inline and folds
-    /// the last `collapseCount` of them into the "…" menu. ViewThatFits chooses the
-    /// widest candidate (fewest collapsed) that still fits the hero width.
     private func actionRow(
         actions: [ActionEntry],
         collapsing collapseCount: Int,
         resume: PlayResumeButtonLabel.ResumeTrailingStyle
     ) -> some View {
         let extras = orderedInlineExtras(from: actions)
-        // Fold by priority, then render what survives in display order, so the
-        // row never reshuffles as it narrows — buttons only disappear.
         let doomed = extras
             .enumerated()
             .sorted {
@@ -2780,16 +2416,17 @@ struct PlozziOSDetailHeroForeground: View {
         let collapsed = doomed.map(\.element)
         let menu = menuActions(collapsing: collapsed, from: actions)
         let fileBrowserAction = actions.first { $0.action == .browseFiles }
+        let dropAction = dropEntry(in: actions)
         return HeroActionRow(
             alignment: style == .compactPortrait ? .center : .leading
         ) {
-            playActionButton(resume: resume)
+            playActionButton(actions: actions, resume: resume)
             heroRequestButton
             ForEach(inline) { extra in
                 inlineExtraButton(extra)
             }
-            if hasSourceVersionOptions || !menu.isEmpty || fileBrowserAction != nil {
-                sourceVersionMenuButton(actions: menu, fileBrowserAction: fileBrowserAction)
+            if hasSourceVersionOptions || !menu.isEmpty || fileBrowserAction != nil || dropAction != nil {
+                sourceVersionMenuButton(actions: menu, fileBrowserAction: fileBrowserAction, dropAction: dropAction)
             }
         }
     }
@@ -2797,28 +2434,26 @@ struct PlozziOSDetailHeroForeground: View {
     private func stackedActionRows(actions: [ActionEntry]) -> some View {
         let extras = orderedInlineExtras(from: actions)
         let fileBrowserAction = actions.first { $0.action == .browseFiles }
+        let dropAction = dropEntry(in: actions)
         return HeroActionRow(
             stacksVertically: true,
             alignment: style == .compactPortrait ? .center : .leading
         ) {
-            playActionButton(wrapsText: true)
+            playActionButton(actions: actions, wrapsText: true)
             heroRequestButton
-            if !extras.isEmpty || hasSourceVersionOptions || fileBrowserAction != nil {
+            if !extras.isEmpty || hasSourceVersionOptions || fileBrowserAction != nil || dropAction != nil {
                 WrappingHStackLayout(alignment: style == .compactPortrait ? .center : .leading) {
                     ForEach(extras) { extra in
                         inlineExtraButton(extra)
                     }
-                    if hasSourceVersionOptions || fileBrowserAction != nil {
-                        sourceVersionMenuButton(actions: [], fileBrowserAction: fileBrowserAction)
+                    if hasSourceVersionOptions || fileBrowserAction != nil || dropAction != nil {
+                        sourceVersionMenuButton(actions: [], fileBrowserAction: fileBrowserAction, dropAction: dropAction)
                     }
                 }
             }
         }
     }
 
-    /// Overflow-menu entries for the collapsed extras, preserving the canonical
-    /// menu ordering regardless of which subset
-    /// happens to be collapsed at the current width.
     private func menuActions(
         collapsing extras: [InlineExtra], from actions: [ActionEntry]
     ) -> [PlaybackSourceMenuAction] {
@@ -2836,7 +2471,6 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    /// Request-only titles keep their primary request action out of overflow.
     @ViewBuilder
     private var heroRequestButton: some View {
         if let heroRequest {
@@ -2860,18 +2494,27 @@ struct PlozziOSDetailHeroForeground: View {
             )
             .accessibilityLabel(Text(trailerItem.trailerActionTitle))
         } else if onPlayTrailer != nil {
-            // The trailer resolves after the page opens. Reserve its circular slot
-            // from the first frame so Play and the other actions do not shift when
-            // it arrives.
-            Color.clear
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
+            // The trailer resolves asynchronously. Reserve its circular button slot
+            // with a muted placeholder so Play stays put without leaving a blank hole.
+            Button {} label: {
+                TrailerActionButtonLabel(trailer: nil)
+                    .opacity(0.35)
+            }
+            .buttonStyle(
+                PlozziOSHeroActionButtonStyle(
+                    kind: .secondary,
+                    circular: true
+                )
+            )
+            .disabled(true)
+            .accessibilityHidden(true)
         }
     }
 
 
     @ViewBuilder
     private func playActionButton(
+        actions: [ActionEntry],
         resume: PlayResumeButtonLabel.ResumeTrailingStyle = .full,
         wrapsText: Bool = false
     ) -> some View {
@@ -2915,7 +2558,7 @@ struct PlozziOSDetailHeroForeground: View {
                     DiscPlaybackAlternativeAction(item: playableItem) { onPlay($0, false) }
                     ExternalPlaybackActions(item: playableItem) { onPlay(playableItem.requestingExternalPlayer($0), false) }
                 }
-                detailContextMenu
+                detailContextMenu(actions: actions)
             }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
             .disabled(playableItem == nil)
@@ -2944,19 +2587,24 @@ struct PlozziOSDetailHeroForeground: View {
         .accessibilityLabel(entry.action.title)
     }
 
+    private func dropEntry(in actions: [ActionEntry]) -> ActionEntry? {
+        actions.first { $0.action == .dropShow || $0.action == .undropShow }
+    }
+
     private func sourceVersionMenuButton(
         actions: [PlaybackSourceMenuAction],
-        fileBrowserAction: ActionEntry?
+        fileBrowserAction: ActionEntry?,
+        dropAction: ActionEntry? = nil
     ) -> some View {
         PlaybackSourceMenuTrigger(
             state: sourceMenu,
-            actions: actions + (fileBrowserAction.map { entry in
-                [PlaybackSourceMenuAction(
+            actions: actions + [fileBrowserAction, dropAction].compactMap { $0 }.map { entry in
+                PlaybackSourceMenuAction(
                     id: "media.\(entry.action.rawValue)",
                     title: entry.action.title,
                     systemImage: entry.action.systemImage
-                )]
-            } ?? [])
+                )
+            }
         ) {
             Image(systemName: "ellipsis")
                 .font(.headline.weight(.bold))
@@ -2978,7 +2626,6 @@ struct PlozziOSDetailHeroForeground: View {
                 systemImage: primaryActionSymbol(for: entry)
             )
         }
-        // So a collapsed Trailer is still reachable rather than simply gone.
         if let trailerItem, onPlayTrailer != nil {
             result.append(PlaybackSourceMenuAction(
                 id: "trailer",
@@ -2995,6 +2642,10 @@ struct PlozziOSDetailHeroForeground: View {
             perform(fileBrowserAction)
             return
         }
+        if let dropAction = dropEntry(in: entries), id == "media.\(dropAction.action.rawValue)" {
+            perform(dropAction)
+            return
+        }
         if id == "trailer" {
             if let trailerItem, let onPlayTrailer { onPlayTrailer(trailerItem) }
             return
@@ -3008,8 +2659,6 @@ struct PlozziOSDetailHeroForeground: View {
         perform(entry)
     }
 
-    /// Every entry that can appear inline, in the same order — so a collapsed
-    /// one keeps its title/symbol and stays actionable from the "…" menu.
     private func inlineActionEntries(from actions: [ActionEntry]) -> [ActionEntry] {
         actions.filter(\.action.isPrimaryDetailAction)
             + (actions.first { $0.action == .goToSeason }.map { [$0] } ?? [])
@@ -3031,8 +2680,8 @@ struct PlozziOSDetailHeroForeground: View {
     }
 
     @ViewBuilder
-    private var detailContextMenu: some View {
-        ForEach(contextActions) { entry in
+    private func detailContextMenu(actions: [ActionEntry]) -> some View {
+        ForEach(contextActions(from: actions)) { entry in
             Button(
                 entry.action.title,
                 systemImage: entry.action.systemImage
@@ -3041,9 +2690,6 @@ struct PlozziOSDetailHeroForeground: View {
             }
             .accessibilityLabel(entry.action.title)
             .accessibilityValue(
-                // Verbatim: "no accessibility value" is the absence of copy, not
-                // a string to translate. `Text("")` made the empty string a
-                // catalog key that every language then had to "translate".
                 entry.action.accessibilityState.map(Text.init) ?? Text(verbatim: "")
             )
         }
@@ -3141,7 +2787,6 @@ struct PlozziOSHeroActionButtonStyle: PrimitiveButtonStyle {
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(ink)
                 .tint(ink)
-                // Keep the native icon slot stable even for short glyphs such as ellipsis.
                 .frame(width: circular ? 18 : nil, height: circular ? 18 : nil)
         }
         .controlSize(.large)
@@ -3184,33 +2829,15 @@ struct PlozziOSHeroMetadata: View {
     var fallbackPresentation: HeroPresentation? = nil
     var technicalBadgesOverride: [MediaBadge]? = nil
     var hidesRatings = false
-    /// The owning show's name, shown as a breadcrumb link above an episode's own
-    /// title in place of the show wordmark. `nil` on every other hero.
     var seriesBreadcrumb: String? = nil
     var onTapBreadcrumb: (() -> Void)? = nil
-    /// The subject's own title, when it differs from `presentation.title`.
     var subjectTitle: String? = nil
     var maskedSubjectTitle: LocalizedStringResource? = nil
     var hiddenOverviewMode: SpoilerSettings.Mode? = nil
-    /// The air-schedule badge above the title ("New episode every Wednesday"), or
-    /// `nil` when there is nothing truthful to say. Matches tvOS.
     var scheduleLine: LocalizedStringResource? = nil
-    /// Looks the title up for a logo when the provider has none of its own.
-    ///
-    /// tvOS has always had this on both its heroes; iOS never did, so a title
-    /// whose server carries no logo fell straight to the styled text — most
-    /// visibly on a discovery item, which comes from Seerr/TMDb and so has no
-    /// provider logo at all, while TMDb itself usually has one.
     var logoFallback: HeroLogoFallback? = nil
-    /// A selected Home slide freezes the logo choice it revealed with. Later
-    /// enrichment can add a clearer wordmark, but swapping the visible title for
-    /// it after the reveal is the clear-text flicker; the frozen choice wins.
     var logoReferencesOverride: [ArtworkReference]? = nil
-    /// A selected Home slide freezes its first fully prepared description. Later
-    /// payload refreshes may update other chrome, but must not replace a visible
-    /// overview with a newly arrived tagline.
     var descriptionOverride: DescriptionOverride? = nil
-    /// Compact detail uses a two-line expandable synopsis and a two-genre preview.
     var usesCompactDetailLayout = false
     var content: Content = .all
     var detailPageSettings: DetailPageSettings = .default
@@ -3220,8 +2847,6 @@ struct PlozziOSHeroMetadata: View {
         let text: String?
     }
 
-    /// The same lookup tvOS's heroes use. Kinds that have no title art of their
-    /// own are excluded rather than searched for one that cannot exist.
     static func tmdbLogoFallback(for item: MediaItem) -> HeroLogoFallback? {
         switch item.kind {
         case .mixedLibrary, .folder, .collection, .playlist, .unknown:
@@ -3255,9 +2880,6 @@ struct PlozziOSHeroMetadata: View {
                         .transition(.opacity)
                 }
                 if let seriesBreadcrumb {
-                    // The episode is this page's subject, so the show is context
-                    // rather than identity — and naming it says both where you are
-                    // and that you can leave. See `DetailHeroView` on tvOS.
                     Button {
                         onTapBreadcrumb?()
                     } label: {
@@ -3276,9 +2898,6 @@ struct PlozziOSHeroMetadata: View {
 
                 }
                 if let title = maskedSubjectTitle.map({ Text($0) }) ?? subjectTitle.map({ Text(verbatim: $0) }) {
-                    // `presentation.title` resolves an episode to its *show's* name,
-                    // which is right when a series hero fronts an episode but wrong
-                    // here: the breadcrumb above already names the show.
                     title
                         .font(textScale == 1 ? .largeTitle : .system(size: titleFontSize * textScale))
                         .fontWeight(.bold)
@@ -3298,8 +2917,6 @@ struct PlozziOSHeroMetadata: View {
                         displayedArtworkID: displayedArtworkID ?? presentation.itemID,
                         maxWidth: logoBox.width,
                         maxHeight: logoBox.height,
-                        // Never replace a provisional text title with a late logo.
-                        // Logo resolution does not gate the page's actions.
                         presentationPolicy: mode == .detail ? .detailEntrance : .whenResolved,
                         alignment: style == .compactPortrait ? .center : .leading
                     ) {
@@ -3312,6 +2929,7 @@ struct PlozziOSHeroMetadata: View {
                             .lineLimit(2)
                     }
                     .accessibilityLabel(Text(titlePresentation.title))
+                    .modifier(HomeHeroMatch(part: .title, destination: content != .identity))
                     .accessibilityAddTraits(.isHeader)
                     .onPreferenceChange(SettledDetailTitleID.self) { settledTitleID = $0 }
                 }
@@ -3323,7 +2941,6 @@ struct PlozziOSHeroMetadata: View {
                         if let badge = effectiveRatingBadge {
                             MediaBadgeChip(badge: badge)
                         } else if reservesSeriesMetadata {
-                            // Runtime often arrives before the taller certificate.
                             MediaBadgeChip(badge: MediaBadge("", style: .rating))
                                 .hidden()
                                 .frame(width: 0)
@@ -3429,13 +3046,14 @@ struct PlozziOSHeroMetadata: View {
             }
         }
         .contentTransition(.identity)
+        .heroFactArrivals(ratings: effectiveRatings, familyGuidanceAge: effectiveFamilyGuidanceAge,
+                          badges: effectiveTechnicalBadges)
         .frame(maxWidth: .infinity, alignment: style == .compactPortrait ? .center : .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if width > 0 { availableWidth = width }
         }
     }
 
-    // Episode cards initially carry only the parent series identity and artwork.
     private var reservesSeriesMetadata: Bool {
         content == .information && rootPresentation.kind == .series
     }
@@ -3444,7 +3062,6 @@ struct PlozziOSHeroMetadata: View {
         fallbackPresentation ?? presentation
     }
 
-    // The Play episode supplies episode facts, not a new identity for the show.
     private var titlePresentation: HeroPresentation {
         mode == .detail ? rootPresentation : presentation
     }
@@ -3468,8 +3085,6 @@ struct PlozziOSHeroMetadata: View {
         }
     }
 
-    /// The air-schedule badge. Same shape and copy as the tvOS hero so a series
-    /// reads identically on both platforms, sized down for a phone.
     @ViewBuilder
     private func scheduleBadge(_ text: LocalizedStringResource) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10 * textScale, style: .continuous)
@@ -3510,10 +3125,13 @@ struct PlozziOSHeroMetadata: View {
         }
     }
 
+    @Environment(\.supplementalRatings) private var supplementalRatings
+
     private var effectiveRatings: [ExternalRating] {
         detailPageSettings.headerRatings(
             from: mode == .home ? rootPresentation.ratings
-                : HeroContentPolicy.ratings(focused: presentation, root: rootPresentation),
+                : HeroContentPolicy.ratings(focused: presentation, root: rootPresentation,
+                                            supplemental: supplementalRatings),
             kind: rootPresentation.kind, isAnime: rootPresentation.isAnime,
             hidesRatings: hidesRatings
         )
@@ -3650,20 +3268,12 @@ struct PlozziOSHeroPagingIndicator: View {
     let autoAdvance: Bool
     let autoAdvanceSeconds: Int
     let dwellStart: Date
-    /// True while the hero is moving to a slide that isn't the selected one yet.
-    /// `dwellStart` still belongs to the outgoing slide until the transition
-    /// commits, so without this the incoming bar inherits its progress.
     var isTransitioning: Bool = false
     var pausedGauge: HeroGaugeState?
     let trailerController: HeroTrailerController
 
     var body: some View {
         let gauge = gauge(at: .now)
-        // Drawn in Core Animation. Both the gauge and the page morph are stated
-        // once and interpolated by the render server, so they run at the
-        // display's full rate without the app doing per-frame work — this row
-        // used to redraw itself thirty times a second and cost a steady 7.2% CPU
-        // on an iPhone with nothing else happening.
         HeroPagingDotsRepresentable(
             configuration: .init(
                 count: itemIDs.count,
@@ -3692,8 +3302,6 @@ struct PlozziOSHeroPagingIndicator: View {
         return index
     }
 
-    /// Where the gauge stands, decided by the shared rules in `HeroGaugeState`
-    /// so this shell cannot drift from tvOS.
     func gauge(at now: Date) -> HeroGaugeState {
         if !isTransitioning, autoAdvance, let pausedGauge { return pausedGauge }
         let trailerIsShowing = selectedItemID.map(trailerController.isShowing) ?? false
@@ -3704,7 +3312,7 @@ struct PlozziOSHeroPagingIndicator: View {
             now: now,
             isTransitioning: isTransitioning,
             trailerElapsed: trailerIsShowing
-                ? trailerController.player.currentTime().seconds
+                ? trailerController.currentTime
                 : nil,
             trailerDuration: trailerIsShowing ? trailerController.duration : nil
         )
@@ -3729,8 +3337,8 @@ private struct PlozziOSReflectedHeroStage<
 
     let height: CGFloat
     var ancestorScale: CGFloat = 1
-    /// Detail pages must size the artwork from their own layout, not from the
-    /// window position: the interactive push/pop moves that position every frame.
+    /// Interactive pushes and pops change the page's window position every frame. Size detail
+    /// artwork from local layout to keep it stable.
     var ignoresGlobalCover = false
     @ViewBuilder let content: (CGFloat) -> Content
     @ViewBuilder let reflection: (CGFloat, CGFloat) -> Reflection
@@ -3780,21 +3388,21 @@ private struct PlozziOSReflectedHeroStage<
             .environment(\.plozziOSHeroFitsLandscapeArtwork, sidebarGeometry.isVisible && coveredWidth > 0)
             .onChange(of: locallyCoveredWidth, initial: true) {
                 _, locallyCoveredWidth in
-                guard !ignoresGlobalCover else { return }
-                sidebarGeometry.recordCoveredWidth(locallyCoveredWidth)
-            }
-            .overlay {
-                PlozziOSWindowWidthReader { measuredWidth in
-                    guard measuredWidth > 0,
-                          windowWidth != measuredWidth else {
-                        return
-                    }
-                    windowWidth = measuredWidth
+                // From iOS 26 the layout-guide probe owns this width; local geometry can read zero
+                // while the sidebar is open.
+                if #unavailable(iOS 26.0), !ignoresGlobalCover, locallyCoveredWidth > 1 {
+                    sidebarGeometry.recordCoveredWidth(locallyCoveredWidth)
                 }
-                .allowsHitTesting(false)
             }
         }
         .frame(height: height)
+        .overlay {
+            PlozziOSWindowWidthReader { measuredWidth in
+                guard measuredWidth > 0, windowWidth != measuredWidth else { return }
+                windowWidth = measuredWidth
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -3813,15 +3421,16 @@ struct PlozziOSFullWidthHeroStage<Content: View>: View {
                     height: height
                 )
                 .offset(x: -globalMinX)
-                .overlay {
-                    PlozziOSWindowWidthReader { width in
-                        guard width > 0, windowWidth != width else { return }
-                        windowWidth = width
-                    }
-                    .allowsHitTesting(false)
-                }
         }
         .frame(height: height)
+        // Outside the fixed-width content, so a width-only resize still lays the reader out.
+        .overlay {
+            PlozziOSWindowWidthReader { width in
+                guard width > 0, windowWidth != width else { return }
+                windowWidth = width
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -3868,13 +3477,6 @@ private struct PlozziOSWindowWidthReader: UIViewRepresentable {
     }
 }
 
-/// Reports the window's height, so a hero can be sized to the phone it is on
-/// rather than to a constant. See ``EnvironmentValues/plozziOSHeroContainerHeight``.
-///
-/// A `GeometryReader` around the page would report the safe-area content height,
-/// which is the wrong measurement (the hero starts under the status bar) and
-/// would have to be corrected by adding the insets back — reading the window is
-/// the same answer without the correction. Mirrors `PlozziOSWindowWidthReader`.
 struct PlozziOSWindowHeightReader: UIViewRepresentable {
     let onChange: @MainActor (CGFloat) -> Void
 
@@ -4109,7 +3711,6 @@ struct PlozziOSHomeSidebarOverlapProbe: UIViewControllerRepresentable {
             previousScrollEdgeAppearance = nil
         }
 
-        /// Observe the public guide without replacing SwiftUI's sidebar delegate.
         final class GeometryView: UIView {
             weak var probe: ProbeController?
             private var reportPending = false

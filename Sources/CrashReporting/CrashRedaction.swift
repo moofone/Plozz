@@ -3,18 +3,11 @@ import CoreModels
 import Foundation
 import Sentry
 
-/// Scrubs automatically collected identity and content from outgoing events and
-/// breadcrumbs. Explicitly submitted diagnostic notes are retained. Runs in
-/// Sentry's `beforeSend`/`beforeBreadcrumb` hooks — the last gate before upload.
 enum CrashRedaction {
-    /// Drop PII-bearing containers from an event and scrub its breadcrumbs.
     static func scrub(_ event: Event) -> Event? {
-        // Identity / network provenance we never want.
         event.user = nil
         event.request = nil
         event.serverName = nil
-        // Retain numerical memory evidence, never device names, IDs, or arbitrary
-        // integration context. Coarse app/platform identity already lives in tags.
         var context: [String: [String: Any]] = [:]
         for (category, keys) in [
             "device": ["memory_size", "free_memory", "usable_memory"],
@@ -116,7 +109,6 @@ enum CrashRedaction {
             if let step = diagnostic.last { tags["launch.last"] = step.rawValue }
             if let screen = diagnostic.screen { tags["launch.screen"] = screen.rawValue }
             event.tags = tags
-            // A timing report, not a crash: no thread dump.
             event.threads = nil
             event.exceptions = nil
             event.debugMeta = nil
@@ -188,8 +180,6 @@ enum CrashRedaction {
         return event
     }
 
-    /// Only our closed-vocabulary diagnostics survive, including SDK integrations
-    /// enabled in future. Free-form messages/data are never forwarded.
     static func scrub(_ crumb: Breadcrumb) -> Breadcrumb? {
         if crumb.category == "plozz.live_tv_sync_limit" {
             guard let raw = crumb.data,

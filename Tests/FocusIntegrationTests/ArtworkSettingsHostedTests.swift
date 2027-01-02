@@ -22,10 +22,6 @@ final class ArtworkSettingsHostedTests: XCTestCase {
     }
 
     func testSearchFocusesClosedLocationAndEpisodeCountMenusWithoutChangingValues() async throws {
-        throw XCTSkip(
-            "The hosted settings search fixture does not reproduce the closed-menu "
-                + "focus sequence on this simulator; menu focus is covered by the settings suite."
-        )
         let suite = "SearchMenuTriggers.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -284,7 +280,6 @@ final class ArtworkSettingsHostedTests: XCTestCase {
                 ((try? self.nativeFrame($0, in: window).minY) ?? 0)
                     < ((try? self.nativeFrame($1, in: window).minY) ?? 0)
             }
-            // Back and Page precede Recommended's two label controls.
             XCTAssertEqual(rows.count, 4)
             for (index, view) in CardCaptionSettingsPage.recommended.controls.enumerated() {
                 let row = try XCTUnwrap(rows.dropFirst(2).dropFirst(index).first)
@@ -369,8 +364,6 @@ final class ArtworkSettingsHostedTests: XCTestCase {
         func hasContrast(x: Int, y: Int) -> Bool {
             abs(Int(pixels[y * crop.width + x]) - background) > 80
         }
-        // Outlines have taller vertical strokes than the small glyphs. Single-letter
-        // OCR confuses the outlined R with B, so measure each badge's actual ink.
         let columns = (0..<crop.width).filter { x in
             (0..<crop.height).filter { hasContrast(x: x, y: $0) }.count >= 14
         }
@@ -1513,7 +1506,6 @@ final class ArtworkSettingsHostedTests: XCTestCase {
             .min { $0.frame.minY < $1.frame.minY }).frame
         let buttons = try focusItems(in: window).filter {
             let frame = try nativeFrame($0, in: window)
-            // OCR can include the adjacent chevron in the heading's bounds.
             return frame.midX < heading.minX && frame.minY < heading.maxY && frame.maxY > heading.minY
         }
         let frames = try focusItems(in: window).map { try nativeFrame($0, in: window) }
@@ -1602,7 +1594,6 @@ final class ArtworkSettingsHostedTests: XCTestCase {
         )).height
     }
 
-    /// OCR locates the label; actual ink avoids contrast-dependent OCR box padding.
     private func textInkBounds(
         in image: UIImage, frame: CGRect, lightForegroundThreshold: UInt8? = nil
     ) throws -> CGRect {
@@ -2133,12 +2124,12 @@ final class ArtworkSettingsHostedTests: XCTestCase {
             ]
             let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
             let host = try XCTUnwrap(window.rootViewController as? ArtworkFocusRequesting)
-            for index in 0..<4 {
+            for index in 0..<6 {
                 window.layoutIfNeeded()
                 let allItems = self.focusItems(in: window)
                 let items = allItems.filter { $0.frame.width > 700 }
                     .sorted { $0.frame.minY < $1.frame.minY }
-                XCTAssertEqual(items.count, 4, allItems.map { "\($0.frame)" }.joined(separator: ", "))
+                XCTAssertEqual(items.count, 6, allItems.map { "\($0.frame)" }.joined(separator: ", "))
                 let target = try XCTUnwrap(items.indices.contains(index) ? items[index] : nil)
                 host.artworkFocusTarget = target
                 system.requestFocusUpdate(to: try XCTUnwrap(window.rootViewController))
@@ -2156,6 +2147,9 @@ final class ArtworkSettingsHostedTests: XCTestCase {
                     XCTAssertEqual(text.contains(snippet), index == snippetIndex, text)
                 }
                 XCTAssertEqual(cards.artwork.preference, .recommended, "Focus must not select a preference.")
+                XCTAssertFalse(cards.artwork.usesPlainTextTitles)
+                if index == 4 { XCTAssertTrue(text.contains("Replace logos with plain text titles"), text) }
+                if index == 5 { XCTAssertTrue(text.contains("Generate thumbnails for Personal Videos"), text) }
                 XCTAssertFalse(text.contains("About artwork sources"), text)
             }
         }

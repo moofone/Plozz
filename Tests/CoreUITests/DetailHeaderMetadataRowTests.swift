@@ -1,12 +1,26 @@
 #if os(iOS)
 import CoreModels
 @testable import CoreUI
+@testable import SharedRendering
 import SwiftUI
 import UIKit
 import XCTest
 
 @MainActor
 final class DetailHeaderMetadataRowTests: XCTestCase {
+    func testGenericRatingNamesUseLocalizedTextWithoutTranslatingProviderOrBrandNames() {
+        var rating = ExternalRating(source: .community, value: 84, scale: .percent)
+        XCTAssertEqual(rating.ratingName(), Text("Community"))
+        XCTAssertEqual(rating.ratingAccessibilityLabel, Text("\(Text("Community")) rating \(rating.displayValue)"))
+        rating.source = .critic
+        XCTAssertEqual(rating.ratingName(short: true), Text("Critics"))
+        rating.providerDisplay = .init(sourceID: "custom", name: "Custom critics", value: "84%")
+        XCTAssertEqual(rating.ratingName(), Text(verbatim: "Custom critics"))
+        rating.providerDisplay = nil
+        rating.source = .imdb
+        XCTAssertEqual(rating.ratingName(), Text(verbatim: "IMDb"))
+    }
+
     private let badges: [MediaBadge] = [
         .init("4K", style: .prominent),
         .init("Dolby Vision", style: .dolby),
@@ -107,8 +121,6 @@ final class DetailHeaderMetadataRowTests: XCTestCase {
             .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    // Deliberately select by independently measured natural widths, not another
-    // ViewThatFits/ForEach: the reference must catch a grouped-candidate regression.
     private func expectedRow(
         ratings: [ExternalRating], badges: [MediaBadge], age: Double?,
         width: CGFloat, textSize: DynamicTypeSize
@@ -352,8 +364,8 @@ final class DetailHeaderMetadataRowTests: XCTestCase {
 
     func testThreeReviewsExcludeTheSeparateAgeRecommendationAndLeaveRoomForFormats() throws {
         let available: [ExternalRating] = [
-            .init(source: .rottenTomatoesAudience, value: 52, scale: .percent),
             .init(source: .rottenTomatoes, value: 57, scale: .percent),
+            .init(source: .rottenTomatoesAudience, value: 52, scale: .percent),
             .init(source: .imdb, value: 6.6, scale: .outOfTen),
             .init(source: .tmdb, value: 6.5, scale: .outOfTen)
         ]

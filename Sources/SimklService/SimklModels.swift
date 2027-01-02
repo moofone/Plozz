@@ -3,7 +3,6 @@ import Foundation
 
 // MARK: - Stored tokens
 
-/// OAuth tokens persisted after a successful Simkl connection.
 public struct SimklTokens: Codable, Sendable, Equatable {
     public var accessToken: String
     public var accountIdentity: String?
@@ -20,7 +19,6 @@ public struct SimklTokens: Codable, Sendable, Equatable {
 
 // MARK: - OAuth device-code DTOs
 
-/// Response to `GET /oauth/pin?client_id=...`.
 public struct SimklDeviceCode: Decodable, Sendable, Equatable {
     public let userCode: String
     public let verificationURL: String
@@ -37,7 +35,6 @@ public struct SimklDeviceCode: Decodable, Sendable, Equatable {
 
 // MARK: - User
 
-/// Subset of Simkl user settings for display.
 public struct SimklUserSettings: Decodable, Sendable, Equatable {
     public let account: Account
 
@@ -51,13 +48,11 @@ public struct SimklUserSettings: Decodable, Sendable, Equatable {
         public let name: String
     }
 
-    /// The actual username from the API.
     public var displayName: String { user.name }
 }
 
 // MARK: - Scrobble DTOs
 
-/// External ids Simkl accepts (mirrors Trakt's id namespaces).
 struct SimklIDs: Encodable, Equatable {
     var simkl: Int?
     var imdb: String?
@@ -70,23 +65,6 @@ struct SimklIDs: Encodable, Equatable {
     var isEmpty: Bool { simkl == nil && imdb == nil && tmdb == nil && tvdb == nil && mal == nil && anilist == nil && anidb == nil }
 }
 
-struct SimklHistoryMovie: Encodable, Equatable {
-    var title: String?  // l10n:content — media title sent to Simkl, sourced from our own item metadata
-    var year: Int?
-    var ids: SimklIDs
-}
-
-struct SimklHistoryShow: Encodable, Equatable {
-    var title: String?  // l10n:content — media title sent to Simkl, sourced from our own item metadata
-    var year: Int?
-    var ids: SimklIDs
-}
-
-struct SimklHistoryEpisode: Encodable, Equatable {
-    var ids: SimklIDs
-}
-
-/// Body for `POST /sync/history`.
 struct SimklHistoryBody: Encodable, Equatable {
     var movies: [SimklHistoryMovieEntry]?
     var shows: [SimklHistoryShowEntry]?
@@ -134,7 +112,6 @@ struct SimklEpisodeEntry: Encodable, Equatable {
 
 // MARK: - Real-time scrobble DTOs (POST /scrobble/{start,pause,stop})
 
-/// Body for `POST /scrobble/{start,pause,stop}`.
 struct SimklScrobbleBody: Encodable, Equatable {
     var movie: SimklScrobbleMovieRef?
     var show: SimklScrobbleShowRef?
@@ -161,8 +138,6 @@ struct SimklScrobbleEpisodeRef: Encodable, Equatable {
 
 // MARK: - Watchlist ("plan to watch") DTOs
 
-/// One title in a Simkl list response. Simkl nests the work under `movie`/`show`
-/// alongside per-user fields, so the decoder reaches through to the ids.
 struct SimklListEntry: Decodable, Equatable {
     struct Title: Decodable, Equatable, Sendable {
         var title: String?   // l10n:content — provider-supplied media title
@@ -173,18 +148,17 @@ struct SimklListEntry: Decodable, Equatable {
     var movie: Title?
     var show: Title?
     var addedToWatchlistAt: String?
+    var animeType: String?
 
     var title: Title? { movie ?? show }
 
     enum CodingKeys: String, CodingKey {
         case movie, show
+        case animeType = "anime_type"
         case addedToWatchlistAt = "added_to_watchlist_at"
     }
 }
 
-/// The id block Simkl returns. Deliberately separate from the `Encodable`
-/// ``SimklIDs`` the write path sends: reads can carry ids the app never writes,
-/// and a decoding type that must also round-trip is a type that fights both jobs.
 struct SimklResponseIDs: Decodable, Equatable, Sendable {
     var simkl: Int?
     var imdb: String?
@@ -195,9 +169,6 @@ struct SimklResponseIDs: Decodable, Equatable, Sendable {
     var anidb: StringOrInt?
 }
 
-/// Simkl returns numeric ids as either a JSON number or a string depending on
-/// the field and the endpoint. Decoding either keeps one shape out of the rest of
-/// the code.
 struct StringOrInt: Decodable, Equatable, Sendable {
     let value: String
 
@@ -211,20 +182,71 @@ struct StringOrInt: Decodable, Equatable, Sendable {
     }
 }
 
-/// `GET /sync/all-items/{type}/plantowatch`
 struct SimklListResponse: Decodable, Equatable {
     var movies: [SimklListEntry]?
     var shows: [SimklListEntry]?
+    var anime: [SimklListEntry]?
 }
 
-/// One entry in an add-to-list request.
 struct SimklListMutationEntry: Encodable, Equatable {
     var ids: SimklIDs
-    /// Only sent when adding: the list to place the title in.
     var to: String?
 }
 
-/// `POST /sync/add-to-list` and `POST /sync/remove-from-list`.
+struct SimklMutationResult: Decodable {
+    private struct Item: Decodable {}
+    private struct Unmatched: Decodable {
+        let movies: [Item]?
+        let shows: [Item]?
+    }
+
+    private let unmatched: Unmatched?
+    var unmatchedCount: Int { (unmatched?.movies?.count ?? 0) + (unmatched?.shows?.count ?? 0) }
+
+    private enum CodingKeys: String, CodingKey { case unmatched = "not_found" }
+}
+
+struct SimklStatusLookup: Encodable, Equatable {
+    var ids: SimklIDs
+    /// TMDB reuses IDs across movies and shows.
+    var type: String
+}
+
+struct SimklWatchlistStatus: Decodable, Equatable {
+    static let planToWatch = "plantowatch"
+
+    let isKnown: Bool
+    let list: String?
+    let lastWatchedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case result, list
+        case lastWatchedAt = "last_watched_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Simkl returns a boolean, or "not_found" when it doesn't know the title.
+        if (try? container.decode(Bool.self, forKey: .result)) != nil {
+            isKnown = true
+            for key in [CodingKeys.list, .lastWatchedAt] where !container.contains(key) {
+                throw DecodingError.keyNotFound(key, .init(
+                    codingPath: container.codingPath, debugDescription: "Incomplete Simkl status"
+                ))
+            }
+        } else {
+            guard try container.decode(String.self, forKey: .result) == "not_found" else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .result, in: container, debugDescription: "Unknown Simkl lookup result"
+                )
+            }
+            isKnown = false
+        }
+        list = try container.decodeIfPresent(String.self, forKey: .list)
+        lastWatchedAt = try container.decodeIfPresent(String.self, forKey: .lastWatchedAt)
+    }
+}
+
 struct SimklListMutationBody: Encodable, Equatable {
     var movies: [SimklListMutationEntry]?
     var shows: [SimklListMutationEntry]?

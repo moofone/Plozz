@@ -2,16 +2,6 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// Reads MyAnimeList's plan-to-watch list and applies local watchlist changes
-/// only to absent or planning entries; playback and history have separate rules.
-///
-/// Anime-only by construction, the same way ``AniListWatchlistDestination`` is:
-/// ``resolve(_:)`` answers `nil` unless the title carries a MAL id, and the
-/// reconciler reads that as "this destination has nothing to say about this
-/// title". Nothing in the app has to classify what counts as anime.
-///
-/// Unlike AniList, MAL tokens DO expire and carry a refresh token, so this
-/// refreshes on demand — the same shape as Trakt's destination.
 public actor MALWatchlistDestination:
     WatchlistDestination, WatchlistReconciliationScopedApplying {
     public nonisolated let id: WatchlistDestinationID
@@ -20,11 +10,6 @@ public actor MALWatchlistDestination:
             tokenStore.load()?.stableAccountIdentity ?? "disconnected"
         )
     }
-    /// MAL's API indexes only its own ids, but ``AnimeIDMapper`` translates the
-    /// other anime catalogues into one — the same keyless, cached lookup the
-    /// scrobbler already uses. That is what makes this work for real libraries:
-    /// Jellyfin and Plex anime (Shoko especially) usually carry only AniDB, so a
-    /// MAL-only destination would decline nearly everything the viewer owns.
     public nonisolated let capabilities = WatchlistDestinationCapabilities(
         readable: true,
         writable: true,
@@ -84,7 +69,6 @@ public actor MALWatchlistDestination:
         var entries: [WatchlistDestinationEntry] = []
         entries.reserveCapacity(values.count)
         for value in values {
-            // A malformed record cannot safely become authoritative absence.
             guard let entry = entry(from: value) else {
                 throw WatchlistDestinationError.transient
             }
@@ -96,8 +80,6 @@ public actor MALWatchlistDestination:
     public func resolve(
         _ target: WatchlistMutationTarget
     ) async throws -> WatchlistDestinationBinding? {
-        // Series only — see AniList's destination for why an anime film in the
-        // viewer's library is more likely a mismatch than a genuine match.
         guard target.kind == .series else { return nil }
         guard let external = target.externalIDs.first(where: {
             capabilities.globalIdentityNamespaces.contains($0.namespace)
@@ -157,9 +139,6 @@ public actor MALWatchlistDestination:
             throw WatchlistDestinationError.authenticationRequired
         }
         guard let animeID = await Self.malID(for: parsed.externalID) else {
-            // No MAL id exists for this title, or the mapping service has never
-            // heard of it. Permanent: the same lookup will keep answering the
-            // same way, and retrying forever helps nobody.
             throw WatchlistDestinationError.permanent
         }
         guard generation == profileGeneration.current, reconciliationScope == expectedReconciliationScope else {
@@ -196,18 +175,12 @@ public actor MALWatchlistDestination:
         } catch AppError.unauthorized {
             throw WatchlistDestinationError.authenticationRequired
         } catch AppError.rateLimited(let retryAfter) {
-            // Answering a throttle with more requests is the one response
-            // guaranteed to make it worse; this parks the whole destination.
             throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
         } catch {
             throw WatchlistDestinationError.transient
         }
     }
 
-    /// The MAL id for `externalID`, translating from another anime catalogue when
-    /// the library did not record one. Never guesses: an id it cannot translate
-    /// yields `nil` rather than something plausible-looking, because a wrong id
-    /// puts the wrong show on the viewer's list.
     private static func malID(for externalID: WatchlistExternalID) async -> Int? {
         switch externalID.namespace {
         case .myAnimeList:
@@ -232,7 +205,6 @@ public actor MALWatchlistDestination:
               scope == id.rawValue + "#" + current.stableAccountIdentity else {
             throw WatchlistDestinationError.authenticationRequired
         }
-        // A refresh in another adapter invalidates the read, not the sign-in.
         guard current.accessToken == token else { throw WatchlistDestinationError.transient }
     }
 
@@ -258,8 +230,6 @@ public actor MALWatchlistDestination:
         } catch AppError.unauthorized {
             throw WatchlistDestinationError.authenticationRequired
         } catch AppError.rateLimited(let retryAfter) {
-            // Answering a throttle with more requests is the one response
-            // guaranteed to make it worse; this parks the whole destination.
             throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
         } catch {
             throw WatchlistDestinationError.transient
@@ -307,5 +277,88 @@ public actor MALWatchlistDestination:
                 value: String(parts[2])
               ) else { return nil }
         return (kind, externalID)
+    }
+}
+
+extension MALWatchlistDestination: DroppedShowDestination {
+    public func fetchDroppedShows() async throws -> [DroppedShowEntry] {
+        let scope = reconciliationScope
+        let generation = profileGeneration.current
+        return try await MALClient.mutationGate.runUnlessCancelled { [self] in
+            let token = try await currentAccessToken(scope: scope, generation: generation)
+            let response: MALAnimeListResponse
+            do {
+                response = try await client.droppedAnime(accessToken: token)
+            } catch let error as WatchlistDestinationError {
+                throw error
+            } catch AppError.unauthorized {
+                throw WatchlistDestinationError.authenticationRequired
+            } catch AppError.rateLimited(let retryAfter) {
+                throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
+            } catch {
+                throw WatchlistDestinationError.transient
+            }
+            try validateToken(token, scope: scope, generation: generation)
+            guard let values = response.data else { throw WatchlistDestinationError.transient }
+            return try values.map { value in
+                guard let node = value.node, let animeID = node.id,
+                      let external = WatchlistExternalID(namespace: .myAnimeList, value: String(animeID)) else {
+                    throw WatchlistDestinationError.transient
+                }
+                return DroppedShowEntry(
+                    externalIDs: [external], title: node.title, year: node.startSeason?.year,
+                    droppedAt: value.listStatus?.updatedAt.flatMap(Self.parseTimestamp)
+                )
+            }
+        }
+    }
+
+    public func applyDropped(
+        _ dropped: Bool, to binding: WatchlistDestinationBinding, expectedReconciliationScope: String
+    ) async throws {
+        let generation = profileGeneration.current
+        try await MALClient.mutationGate.runUnlessCancelled { [self] in
+            guard binding.destinationID == id, let parsed = Self.parse(binding.opaqueValue), parsed.kind == .series else {
+                throw WatchlistDestinationError.permanent
+            }
+            guard generation == profileGeneration.current, reconciliationScope == expectedReconciliationScope else {
+                throw WatchlistDestinationError.authenticationRequired
+            }
+            guard let animeID = await Self.malID(for: parsed.externalID) else { throw WatchlistDestinationError.permanent }
+            let token = try await currentAccessToken(scope: expectedReconciliationScope, generation: generation)
+            let validate: @Sendable () throws -> Void = { [self] in
+                try Task.checkCancellation()
+                try validateToken(token, scope: expectedReconciliationScope, generation: generation)
+            }
+            do {
+                let result = try await client.listTarget(animeID, kind: nil, accessToken: token, validateScope: validate)
+                let current = try result.state.observations.first?.mutationListProgress()
+                try validate()
+                if dropped ? current?.status == .dropped : current?.status != .dropped { return }
+                let restored: MALAnimeStatus = (current?.episodesWatched ?? 0) > 0 ? .watching : .planToWatch
+                try await client.updateAnimeListStatus(
+                    animeID: animeID, status: dropped ? .dropped : restored, numWatchedEpisodes: nil, accessToken: token
+                )
+                try validate()
+            } catch let error as WatchlistDestinationError {
+                throw error
+            } catch TrackerHistoryExportError.unsupported {
+                throw WatchlistDestinationError.permanent
+            } catch AppError.unauthorized {
+                throw WatchlistDestinationError.authenticationRequired
+            } catch AppError.rateLimited(let retryAfter) {
+                throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
+            } catch {
+                throw WatchlistDestinationError.transient
+            }
+        }
+    }
+
+    private static func parseTimestamp(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value)
     }
 }

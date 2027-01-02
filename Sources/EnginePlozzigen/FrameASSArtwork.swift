@@ -3,8 +3,6 @@ import AetherEngine
 import Foundation
 import Libass
 
-/// One libass session per registration; only the decode callback enters it.
-/// Retain the current overlaps and artwork, never a table of future frames.
 final class FrameASSArtwork: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64?
@@ -39,7 +37,7 @@ final class FrameASSArtwork: @unchecked Sendable {
                 }
                 var changed: Int32 = 0
                 let head = ass_render_frame(context.renderer, context.track,
-                                            Int64((frame.subtitleSeconds * 1_000).rounded()), &changed)
+                                            ASSSubtitleRasterizer.timestamp(frame.subtitleSeconds), &changed)
                 if changed != 0 || head == nil {
                     images = try context.composite(head).map {
                         .init(cgImage: $0.cgImage, position: $0.normalizedRect, canvasSize: $0.canvasSize)

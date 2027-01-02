@@ -1,8 +1,5 @@
 import Foundation
 
-/// Canonical external-id namespaces used across metadata/artwork/rating
-/// enrichment. Each namespace resolves through a set of provider-specific key
-/// aliases (`Imdb`, `IMDb`, `myanimelist`, …) found in `MediaItem.providerIDs`.
 public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterable {
     case imdb
     case tmdb
@@ -11,11 +8,8 @@ public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterab
     case aniList
     case myAnimeList
     case aniDB
-    /// Plex's global metadata guid (`plex://movie/<id>`) — a strong, *server
-    /// independent* identity: identical across every server and account that matched
-    /// the title, and the key the account-level Plex Watchlist is addressed by. It is
-    /// the only strong id a Plex Discover / Watchlist row carries, since the Discover
-    /// fetch omits the external `Guid` array.
+    /// Plex Discover omits external IDs, so its server-independent Plex GUID is the only strong
+    /// ID on a Watchlist row.
     case plexGuid
     case wetrakr
 
@@ -32,9 +26,6 @@ public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterab
     case musicBrainzTrack
     case musicBrainzArtist
 
-    /// The key to *write* an id under so ``providerID(_:)`` finds it again. Lookup
-    /// is alias- and punctuation-insensitive, so this only has to normalize to one
-    /// of ``aliases`` — it uses the spelling the rest of the app already writes.
     public var canonicalKey: String {
         switch self {
         case .imdb: return "Imdb"
@@ -62,12 +53,6 @@ public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterab
 
     fileprivate var aliases: [String] {
         switch self {
-        // Spellings vary by whoever wrote the id. Jellyfin writes "Tmdb"; Shoko
-        // writes "TheMovieDb"; some agents append "ID" or ".com". Keys are
-        // normalized to lowercase alphanumerics before comparison, so each alias
-        // here is that normalized form. Missing one doesn't degrade a lookup — it
-        // makes the id invisible, which is how a Shoko-managed anime library
-        // appeared to carry no TMDb id at all.
         case .imdb: return ["imdb", "imdbid"]
         case .tmdb: return ["tmdb", "tmdbid", "themoviedb", "themoviedbcom", "moviedb"]
         case .tvdb: return ["tvdb", "thetvdb", "tvdbid", "thetvdbcom"]
@@ -98,32 +83,69 @@ public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterab
     }
 }
 
+public extension ProviderIDNamespace {
+    static func matching(key raw: String) -> ProviderIDNamespace? {
+        let normalized = normalizeProviderIDKey(raw)
+        return allCases.first { $0.aliases.contains(normalized) }
+    }
+}
+
 public extension Dictionary where Key == String, Value == String {
-    /// Returns a normalized id value for `namespace`, resolving known key aliases
-    /// case-insensitively and punctuation-insensitively.
     func providerID(_ namespace: ProviderIDNamespace) -> String? {
         let aliases = namespace.aliases
         var bestIndex = aliases.endIndex
+        var bestIsCanonical = false
         var result: String?
         for (key, value) in self {
             guard let index = aliases.firstIndex(of: normalizeProviderIDKey(key)),
-                  index < bestIndex,
                   let cleaned = sanitizeProviderIDValue(value) else { continue }
-            // Alias priority and the first nonempty spelling must match the
-            // full normalized map without rebuilding it for every single lookup.
-            if index == aliases.startIndex { return cleaned }
+            let isCanonical = key == namespace.canonicalKey
+            guard index < bestIndex || (index == bestIndex && isCanonical && !bestIsCanonical) else { continue }
             bestIndex = index
+            bestIsCanonical = isCanonical
             result = cleaned
         }
         return result
     }
 
-    /// Removes every spelling of the supplied provider-id namespaces.
-    ///
-    /// Keys come from several backends (`AniList`, `anilistid`, `MAL`,
-    /// `myanimelist`, and so on), so removing only the canonical spelling leaves
-    /// the same id visible through an alias. Uses the exact lookup alias table
-    /// above so read and removal cannot disagree.
+    /// Returns a strictly positive integer ID for `namespace`, rejecting `"0"` and negative
+    /// placeholders that media servers and NFO files occasionally emit.
+    func positiveIntProviderID(_ namespace: ProviderIDNamespace) -> Int? {
+        guard let raw = providerID(namespace), let id = Int(raw), id > 0 else { return nil }
+        return id
+    }
+
+    /// Returns a canonical lowercase `"tt<digits>"` IMDb ID for `namespace`, accepting
+    /// uppercase `"TT..."` prefixes and rejecting malformed non-numeric values.
+    func canonicalIMDbID(_ namespace: ProviderIDNamespace = .imdb) -> String? {
+        guard let raw = providerID(namespace)?.lowercased(),
+              raw.hasPrefix("tt"), raw.count > 2,
+              raw.dropFirst(2).allSatisfy(\.isNumber) else { return nil }
+        return raw
+    }
+
+    /// True if any key in the dictionary already represents the same provider ID namespace
+    /// (case- and alias-insensitive) with a non-empty value.
+    func hasProviderID(matchingKey rawKey: String) -> Bool {
+        if let namespace = ProviderIDNamespace.matching(key: rawKey) {
+            return providerID(namespace) != nil
+        }
+        let target = normalizeProviderIDKey(rawKey)
+        return contains { key, value in
+            normalizeProviderIDKey(key) == target && sanitizeProviderIDValue(value) != nil
+        }
+    }
+
+    /// Fills missing provider IDs from `source` without inserting duplicate or conflicting
+    /// case/alias variants of a namespace already present on `self`.
+    mutating func mergeMissingProviderIDs(from source: [String: String]) {
+        for (key, value) in source {
+            guard let cleaned = sanitizeProviderIDValue(value),
+                  !hasProviderID(matchingKey: key) else { continue }
+            self[key] = cleaned
+        }
+    }
+
     mutating func removeProviderIDs(
         in namespaces: Set<ProviderIDNamespace>
     ) {
@@ -134,16 +156,8 @@ public extension Dictionary where Key == String, Value == String {
         for key in doomed { removeValue(forKey: key) }
     }
 
-    /// Fills missing show-level namespaces from another item's series ids first,
-    /// then its ordinary ids. Used when an episode is replaced by a freshly fetched
-    /// provider record: the new episode carries episode-level TMDb/TVDB ids, while
-    /// schedule/scrobble lookups still need the parent show's ids.
-    /// - Parameter promotingBaseIDs: whether the source's BASE ids (`tmdb`,
-    ///   `imdb`, …) may be adopted as series ids. True only when the source
-    ///   really is the series. A season or episode carries base ids that
-    ///   identify ITSELF — promoting a season's `tmdb` to `seriesTmdb` points
-    ///   every series-scoped lookup at a season entity, which resolves to no
-    ///   external ids and silently loses the show's air schedule.
+    /// Promote base IDs only from a series. A season or episode's base IDs identify that
+    /// entity, not its parent show.
     mutating func mergeSeriesProviderIDs(
         from source: [String: String],
         promotingBaseIDs: Bool = true
@@ -169,7 +183,6 @@ public extension Dictionary where Key == String, Value == String {
         }
     }
 
-    /// Removes every spelling/alias of `namespace`.
     mutating func removeProviderID(_ namespace: ProviderIDNamespace) {
         let aliases = Set(namespace.aliases.map(normalizeProviderIDKey))
         self = filter {
@@ -177,8 +190,6 @@ public extension Dictionary where Key == String, Value == String {
         }
     }
 
-    /// Canonicalized provider-id map keyed by lowercased alphanumeric tokens.
-    /// Example: `["TMDb ID": "278"]` becomes `["tmdbid": "278"]`.
     var normalizedProviderIDs: [String: String] {
         var normalized: [String: String] = [:]
         for (key, value) in self {
@@ -193,12 +204,18 @@ public extension Dictionary where Key == String, Value == String {
 }
 
 public extension MediaItem {
-    /// Convenience lookup over `providerIDs`.
     func providerID(_ namespace: ProviderIDNamespace) -> String? {
         providerIDs.providerID(namespace)
     }
 
-    /// Best-effort anime detection for routing keyless anime providers.
+    func positiveIntProviderID(_ namespace: ProviderIDNamespace) -> Int? {
+        providerIDs.positiveIntProviderID(namespace)
+    }
+
+    func canonicalIMDbID(_ namespace: ProviderIDNamespace = .imdb) -> String? {
+        providerIDs.canonicalIMDbID(namespace)
+    }
+
     var isLikelyAnime: Bool {
         if providerID(.aniList) != nil || providerID(.myAnimeList) != nil || providerID(.aniDB) != nil {
             return true
@@ -208,8 +225,6 @@ public extension MediaItem {
 }
 
 private func normalizeProviderIDKey(_ raw: String) -> String {
-    // Provider keys are normally ASCII. Avoid per-scalar strings on the layout
-    // path, retaining the original Unicode normalization for other spellings.
     var normalized: [UInt8] = []
     normalized.reserveCapacity(raw.utf8.count)
     for byte in raw.utf8 {

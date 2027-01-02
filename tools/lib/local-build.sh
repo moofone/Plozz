@@ -41,21 +41,26 @@ for fd, mode, name in [(5, fcntl.LOCK_EX, lane),
 PY
 }
 
-# Ordinary builds can read an existing project concurrently. Generation and
-# package scheme discovery mutate the same project even across platforms.
+# Running built tests doesn't read the project, so let other builds regenerate it.
+release_plozz_project_lock() {
+  exec 4>&-
+}
+
+plozz_debug_project_current() {
+  [[ -f Plozz.xcodeproj/project.pbxproj ]] &&
+    { [[ ! -f Package.resolved ]] || cmp -s Package.resolved Plozz.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved; }
+}
+
 prepare_plozz_debug_project() {
   local lane="$1" regen="${2:-0}"
-  if [[ "$regen" == 1 || ! -f Plozz.xcodeproj/project.pbxproj ]]; then
-    lock_plozz_build "$lane" write
-    if [[ "$regen" == 1 || ! -f Plozz.xcodeproj/project.pbxproj ]]; then
-      tools/generate-project.sh
-    fi
-  else
+  if [[ "$regen" != 1 ]] && plozz_debug_project_current; then
     lock_plozz_build "$lane" read
-    if [[ ! -f Plozz.xcodeproj/project.pbxproj ]]; then
-      echo "Xcode project disappeared while waiting for a build lock" >&2
-      return 75
-    fi
+    if plozz_debug_project_current; then return 0; fi
+    release_plozz_project_lock
+  fi
+  lock_plozz_build "$lane" write
+  if [[ "$regen" == 1 ]] || ! plozz_debug_project_current; then
+    tools/generate-project.sh
   fi
 }
 
@@ -117,11 +122,13 @@ configure_plozz_shared_build_caches() {
 # Disabled by default in CI; tune via PLOZZ_MAX_CONCURRENT_BUILDS / PLOZZ_XCODE_JOBS.
 configure_plozz_build_concurrency() {
   local jobs="${PLOZZ_XCODE_JOBS:-}"
+  PLOZZ_XCODE_JOBS_AUTO=0
   if [[ -z "$jobs" ]]; then
     if [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
       jobs=0
     else
-      jobs=5
+      jobs=10
+      PLOZZ_XCODE_JOBS_AUTO=1
     fi
   fi
   if [[ "$jobs" == "0" ]]; then
@@ -176,10 +183,11 @@ import time
 
 slots_dir = sys.argv[1]
 max_slots = int(sys.argv[2])
-if sys.argv[3] != "--" or len(sys.argv) < 5:
+auto_jobs = sys.argv[3]
+if sys.argv[4] != "--" or len(sys.argv) < 6:
     print("plozz_run_in_host_build_slot: missing command", file=sys.stderr)
     sys.exit(2)
-cmd = sys.argv[4:]
+cmd = list(sys.argv[5:])
 
 fd_env_names = (
     "APPLE_BUILD_LEASE_LOCK_FD",
@@ -211,6 +219,7 @@ for p in slot_paths:
 deadline = time.monotonic() + 3600
 announced = False
 lock_fh = None
+acquired_path = None
 while lock_fh is None:
     for p in slot_paths:
         if os.path.islink(p):
@@ -220,6 +229,7 @@ while lock_fh is None:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             lock_fh = fh
+            acquired_path = p
             break
         except BlockingIOError:
             fh.close()
@@ -231,6 +241,29 @@ while lock_fh is None:
             print("Timed out waiting for a host Xcode build slot.", file=sys.stderr)
             sys.exit(75)
         time.sleep(0.25)
+
+if auto_jobs == "1" and max_slots >= 2:
+    sibling_busy = False
+    for p in slot_paths:
+        if p == acquired_path or os.path.islink(p):
+            continue
+        try:
+            probe_fh = open(p, "a")
+        except OSError:
+            continue
+        try:
+            fcntl.flock(probe_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sibling_busy = True
+        finally:
+            probe_fh.close()
+        if sibling_busy:
+            break
+    if sibling_busy:
+        for idx in range(len(cmd) - 1):
+            if cmd[idx] == "-jobs" and cmd[idx + 1] == "10":
+                cmd[idx + 1] = "6"
+                break
 
 proc = None
 
@@ -250,5 +283,33 @@ try:
 finally:
     lock_fh.close()
 '
-  /usr/bin/python3 -c "$slot_script" "$slots_dir" "$max_slots" -- "$@"
+  /usr/bin/python3 -c "$slot_script" "$slots_dir" "$max_slots" "${PLOZZ_XCODE_JOBS_AUTO:-0}" -- "$@"
+}
+
+# A beta Xcode can hang before launching any test once a newer Xcode has updated the shared
+# system frameworks. Launch with the newest installed release; builds keep the active Xcode.
+plozz_test_developer_dir() {
+  local active applications="${PLOZZ_APPLICATIONS:-/Applications}"
+  active="${DEVELOPER_DIR:-$(xcode-select -p)}"
+  if [[ -n "${DEVELOPER_DIR:-}" || "$(printf '%s' "$active" | tr '[:upper:]' '[:lower:]')" != *beta* ]]; then
+    echo "$active"
+    return
+  fi
+  local app version newest="" newest_version=0
+  for app in "$applications"/Xcode*.app; do
+    [[ "$(printf '%s' "$app" | tr '[:upper:]' '[:lower:]')" != *beta* && -d "$app/Contents/Developer" ]] || continue
+    version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist" 2>/dev/null)" || continue
+    if [[ "$(printf '%s\n%s\n' "$newest_version" "$version" | sort -V | tail -n 1)" == "$version" ]]; then
+      newest="$app/Contents/Developer" newest_version="$version"
+    fi
+  done
+  echo "${newest:-$active}"
+}
+
+# Prints the test manifest that build-for-testing just wrote for a scheme.
+plozz_test_manifest() {
+  local manifest
+  manifest="$(ls -t "$1/Build/Products/$2"_*.xctestrun 2>/dev/null | head -n 1)"
+  [[ -n "$manifest" ]] || { echo "No test manifest was built for $2." >&2; return 1; }
+  echo "$manifest"
 }

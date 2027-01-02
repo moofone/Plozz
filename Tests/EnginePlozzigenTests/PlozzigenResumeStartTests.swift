@@ -3,9 +3,9 @@ import XCTest
 @testable import EnginePlozzigen
 
 final class PlozzigenResumeStartTests: XCTestCase {
-    func testOnDemandResumesMayStartUpToFifteenSecondsEarlierOnAKeyframe() {
+    func testOnDemandResumesUseExactStartPositionByDefault() {
         for choice in PlaybackReadAhead.allCases {
-            XCTAssertEqual(PlozzigenVideoEngine.onDemandLoadOptions(readAhead: choice).resumeSnapBackSeconds, 15)
+            XCTAssertNil(PlozzigenVideoEngine.onDemandLoadOptions(readAhead: choice).resumeSnapBackSeconds)
         }
     }
 }

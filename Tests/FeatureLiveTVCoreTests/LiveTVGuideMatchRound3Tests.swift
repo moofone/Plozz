@@ -8,15 +8,15 @@ import XCTest
 /// the time-shift measurement (env-gated, with the table it produced).
 @MainActor
 final class LiveTVGuideMatchRound3Tests: XCTestCase {
-    private func channel(_ id: String, _ name: String, group: String, guideID: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, group: String, guideID: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, groups: [group])
     }
 
     private func stations(_ ids: [String]) -> [String: [String]] { Dictionary(uniqueKeysWithValues: ids.map { ($0, []) }) }
 
-    private func station(for row: LiveTVPrototypeChannel, in guide: [String: [String]]) -> String? {
+    private func station(for row: LiveTVChannel, in guide: [String: [String]]) -> String? {
         LiveTVGuideMatcher().matching(channels: [row], guideChannels: guide, trustsGuideIDs: true).assignments[row.id]?.guideChannelID
     }
 
@@ -60,7 +60,7 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
         XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "HBO.ca", facts: facts("CA: HBO 1")), "1 is the base channel")
         XCTAssertTrue(LiveTVGuideStationIndex.idIsSiblingOfName(id: "HBO.ca", facts: facts("CA: HBO 2")))
         XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "DiscoveryChannel.ca", facts: facts("CA: DISCOVERY CANADA")), "generic words")
-        XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "abc11wtvd.us", facts: facts("US: ABC 11 HD [RALEIGH]")), "a call-sign id")
+        XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "abc11wtvd.us", facts: facts("US: ABC 11 FHD [RALEIGH]")), "a call-sign id")
         XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "GlobalCalgary.ca", facts: facts("CA EN: GLOBAL CALAGRY SD")), "a typo")
         XCTAssertTrue(LiveTVGuideStationIndex.idIsSiblingOfName(id: "GlobalNewsBC1.ca", facts: facts("CA EN: GLOBAL NEWS REGINA HD")))
         XCTAssertFalse(LiveTVGuideStationIndex.idIsSiblingOfName(id: "DisneyJunior.us", facts: facts("US: DISNEY JR")))
@@ -71,15 +71,15 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
 
     func testTheDTagAndATrailingChannelAndAnAliasBesideSameNameStationsOfOtherCountries() {
         let guide = stations(["nbcsportsboston.us", "NBCSportsCalifornia.us", "reelzchannel.us", "NatGeo.us", "natgeo.ca", "NationalGeographic.es", "nationalgeographic.pt"])
-        XCTAssertEqual(station(for: channel("a", "US: NBC SPORTS BOSTON (D) ᴿᴬᵂ", group: "US| NBC"), in: guide), "nbcsportsboston.us")
-        XCTAssertEqual(station(for: channel("b", "US: NBC SPORTS CALIFORNIA (D) ᴿᴬᵂ", group: "US| NBC"), in: guide), "NBCSportsCalifornia.us")
-        XCTAssertEqual(station(for: channel("c", "US: REELZ ᴿᴬᵂ", group: "US| PEACOCK"), in: guide), "reelzchannel.us")
+        XCTAssertEqual(station(for: channel("a", "US: NBC SPORTS BOSTON (D) ᶠᴴᴰ", group: "US| NBC"), in: guide), "nbcsportsboston.us")
+        XCTAssertEqual(station(for: channel("b", "US: NBC SPORTS CALIFORNIA (D) ᶠᴴᴰ", group: "US| NBC"), in: guide), "NBCSportsCalifornia.us")
+        XCTAssertEqual(station(for: channel("c", "US: REELZ ᶠᴴᴰ", group: "US| PEACOCK"), in: guide), "reelzchannel.us")
         XCTAssertEqual(station(for: channel("d", "US: NATIONAL GEOGRAPHIC", group: "US| ENTERTAINMENT"), in: guide), "NatGeo.us")
     }
 
     func testASymbolDrawnInPlaceOfALetterIsThatLetter() {
         let guide = stations(["beINSports1En.qa"])
-        XCTAssertEqual(station(for: channel("a", "UK: BEIN SP⚽RTS 1 ENGLISH SD", group: "UK| SPORT", guideID: "beINSports1En.qa"), in: guide), "beINSports1En.qa")
+        XCTAssertEqual(station(for: channel("a", "UK: BEIN SP⚽RTS 1 ENGLISH FHD", group: "UK| SPORT", guideID: "beINSports1En.qa"), in: guide), "beINSports1En.qa")
         XCTAssertEqual(LiveTVGuideStationIndex.withoutSymbols("UK: SKY ◉"), "UK: SKY")
     }
 
@@ -92,8 +92,8 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
 
     func testATVPrefixRowTakesItsGroupsCountry() {
         let guide = stations(["NatGeo.us", "natgeo.ca", "CNN.us", "cnn.ar"])
-        XCTAssertEqual(station(for: channel("a", "TV: NATIONAL GEOGRAPHIC ᴿᴬᵂ", group: "US| TV ᴿᴬᵂ ⁶⁰ᶠᵖˢ"), in: guide), "NatGeo.us")
-        XCTAssertEqual(station(for: channel("b", "TV: NATIONAL GEOGRAPHIC ᴿᴬᵂ", group: "CA| TV"), in: guide), "natgeo.ca")
+        XCTAssertEqual(station(for: channel("a", "TV: NATIONAL GEOGRAPHIC ᶠᴴᴰ", group: "US| TV ᶠᴴᴰ ⁶⁰ᶠᵖˢ"), in: guide), "NatGeo.us")
+        XCTAssertEqual(station(for: channel("b", "TV: NATIONAL GEOGRAPHIC ᶠᴴᴰ", group: "CA| TV"), in: guide), "natgeo.ca")
         XCTAssertEqual(station(for: channel("c", "TV: CNN", group: "US| TV"), in: guide), "CNN.us")
     }
 
@@ -208,13 +208,13 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
     func testAStationNameWithABracketedQualifierIsReadWithAndWithoutIt() {
         let guide = ["CICADT.ca@SD": ["TVO (TV Ontario)"], "TVO.ch": ["CH: TVO 4K"], "CFCMDT.ca@SD": ["CFCM TVA (Quebec)"], "TVA.ca": ["TVA"]]
         XCTAssertEqual(station(for: channel("a", "CA: TVO", group: "CA| CANADA"), in: guide), "CICADT.ca@SD")
-        XCTAssertEqual(station(for: channel("b", "CA FR: TVA QUEBEC HD", group: "CA| GENERAL FR"), in: guide), "CFCMDT.ca@SD",
+        XCTAssertEqual(station(for: channel("b", "CA FR: TVA QUEBEC HD", group: "CA| ENTERTAINMENT FR"), in: guide), "CFCMDT.ca@SD",
                        "the call sign before the network is the station's own id")
-        XCTAssertEqual(station(for: channel("c", "CA FR: TVA HD", group: "CA| GENERAL FR"), in: guide), "TVA.ca", "the network is not the Quebec station")
+        XCTAssertEqual(station(for: channel("c", "CA FR: TVA HD", group: "CA| ENTERTAINMENT FR"), in: guide), "TVA.ca", "the network is not the Quebec station")
     }
 
     func testABracketedQualifierNeverOverrulesOrStretchesAName() {
-        XCTAssertNil(station(for: channel("a", "CA FR: TVA HD", group: "CA| GENERAL FR"), in: ["CFCMDT.ca@SD": ["CFCM TVA (Quebec)"]]),
+        XCTAssertNil(station(for: channel("a", "CA FR: TVA HD", group: "CA| ENTERTAINMENT FR"), in: ["CFCMDT.ca@SD": ["CFCM TVA (Quebec)"]]),
                      "a market's station is not the network")
         XCTAssertNil(station(for: channel("b", "US: HBO", group: "US| MOVIES"), in: ["HBO2.us@SD": ["HBO (Pacific)"]]), "a qualifier naming a coast stays")
         XCTAssertEqual(station(for: channel("c", "CA: GLOBAL TORONTO", group: "CA| CANADA"),
@@ -227,27 +227,27 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
 
     // MARK: Global News
 
-    /// Global's 24-hour news channels (snapshot 2026-11-17 names, groups and ids) beside their parent stations: a news channel with no
+    /// Global's 24-hour news channels beside their parent stations: a news channel with no
     /// guide of its own stays unmatched rather than reading its parent's schedule, which is news less than a third of the day. Global
     /// News BC keeps its own guide, and Global Vancouver is still Global BC (the same station, the guide's own abbreviation).
     func testAGlobalNewsChannelNeverReadsItsParentStation() {
         let guide: [String: [String]] = [
             "GlobalBC.ca": ["CA: GLOBAL BC"], "GlobalCalgary.ca": ["CA EN: GLOBAL CALAGRY SD"],
             "globaltoronto.ca": ["CA EN: GLOBAL TORONTO HD"], "globalnewsbc1.ca": ["CA: GLOBAL NEWS"],
-            "GlobalNewsBC1.ca": ["CA EN: GLOBAL NEWS REGINA HD", "CA EN: GLOBAL NEWS PETERBOROUGH HD",
+            "GlobalNewsBC1.ca": ["CA EN: GLOBAL NEWS REGINA HD", "CA EN: GLOBAL NEWS PETERBOROUGH FHD",
                                  "CA EN: GLOBAL NEWS NATIONAL HD", "CA EN: GLOBAL NEWS BC HD"]
         ]
         let rows: [(name: String, group: String, id: String?, expected: String?)] = [
-            ("CA EN: GLOBAL NEWS TORONTO HD", "CA| NEWS EN", nil, nil),
-            ("CA EN: GLOBAL NEWS CALGARY HD", "CA| NEWS EN", nil, nil),
-            ("CA EN: GLOBAL NEWS VANCOUVER HD", "CA| NEWS EN", nil, nil),
-            ("PRIME: GLOBAL NEWS BC ᴿᴬᵂ", "CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ", nil, nil),
-            ("PRIME: GLOBAL NEWS CALGARY ᴿᴬᵂ", "CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ", nil, nil),
-            ("PRIME: GLOBAL NEWS TORONTO ᴿᴬᵂ", "CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ", nil, nil),
-            ("CA EN: GLOBAL NEWS BC HD", "CA| NEWS EN", "GlobalNewsBC1.ca", "GlobalNewsBC1.ca"),
-            ("CA EN: GLOBAL VANCOUVER", "CA| GENERAL EN", nil, "GlobalBC.ca"),
-            ("CA: GLOBAL BC", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", "GlobalBC.ca", "GlobalBC.ca"),
-            ("CA EN: GLOBAL TORONTO HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", "globaltoronto.ca", "globaltoronto.ca")
+            ("CA EN: GLOBAL NEWS TORONTO HD", "CA| NEWS TV EN", nil, nil),
+            ("CA EN: GLOBAL NEWS CALGARY HD", "CA| NEWS TV EN", nil, nil),
+            ("CA EN: GLOBAL NEWS VANCOUVER HD", "CA| NEWS TV EN", nil, nil),
+            ("PRIME: GLOBAL NEWS BC ᶠᴴᴰ", "CA| PRIME ᶠᴴᴰ ⁶⁰ᶠᵖˢ", nil, nil),
+            ("PRIME: GLOBAL NEWS CALGARY ᶠᴴᴰ", "CA| PRIME ᶠᴴᴰ ⁶⁰ᶠᵖˢ", nil, nil),
+            ("PRIME: GLOBAL NEWS TORONTO ᶠᴴᴰ", "CA| PRIME ᶠᴴᴰ ⁶⁰ᶠᵖˢ", nil, nil),
+            ("CA EN: GLOBAL NEWS BC HD", "CA| NEWS TV EN", "GlobalNewsBC1.ca", "GlobalNewsBC1.ca"),
+            ("CA EN: GLOBAL VANCOUVER", "CA| ENTERTAINMENT EN", nil, "GlobalBC.ca"),
+            ("CA: GLOBAL BC", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", "GlobalBC.ca", "GlobalBC.ca"),
+            ("CA EN: GLOBAL TORONTO HD", "CA| CANADA ᶠᴴᴰ ⁶⁰ᶠᵖˢ", "globaltoronto.ca", "globaltoronto.ca")
         ]
         let channels = rows.enumerated().map { channel("g\($0.offset)", $0.element.name, group: $0.element.group, guideID: $0.element.id) }
         let result = LiveTVGuideMatcher().matching(channels: channels, guideChannels: guide, trustsGuideIDs: true)
@@ -258,26 +258,26 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
 
     // MARK: Halifax
 
-    /// The provider's Halifax rows (snapshot 2026-11-17, names, groups and ids as exported) beside the other Atlantic and Global
+    /// Halifax rows beside the other Atlantic and Global
     /// stations of the same guide. Every row with an id of its own reads that station; the two Global rows with no id stay
     /// unmatched rather than borrowing Global Halifax, whose schedule is a different channel's.
     func testEveryHalifaxRowReadsItsOwnStation() {
         let guide: [String: [String]] = [
             "CBHT.ca": ["CA EN: CBC HALIFAX HD"], "ctvhalifax.ca": ["CA EN: CTV HALIFAX"],
-            "CJCH.ca": ["CA EN: CTV ATLENTIC (ATV MONCTON)"], "ASN.ca": ["CA EN: CTV2 ATLANTIC HD"],
-            "CIHF.ca": ["CA EN: GLOBAL HALIFAX SD"], "CBAT.ca": ["CA EN: CBC FREDERICTON (HD)"],
-            "CBCT.ca": ["CA EN: CBC CHARLOTTETOWN (HD)"], "CBNT.ca": ["CA EN: CBC ST JOHN'S (HD)"],
+            "CJCH.ca": ["CA EN: CTV WINNEPEG (CKY WINNIPEG)"], "ASN.ca": ["CA EN: CTV2 ATLANTIC HD"],
+            "CIHF.ca": ["CA EN: GLOBAL HALIFAX SD"], "CBAT.ca": ["CA: CBC FREDERICTON (HD)"],
+            "CBCT.ca": ["CA: CBC CHARLOTTETOWN (HD)"], "CBNT.ca": ["CA: CBC ST JOHN'S (HD)"],
             "CIII.ca": ["CA EN: GLOBAL TORONTO HD"], "globaltoronto.ca": ["CA EN: GLOBAL TORONTO HD"],
             "GlobalBC.ca": ["CA: GLOBAL BC"], "globalnewsbc1.ca": ["CA: GLOBAL NEWS"], "CTVNC.ca": ["CA EN: CTV NEWS CHANNEL"]
         ]
         let rows: [(name: String, group: String, id: String?, expected: String?)] = [
-            ("CA EN: CBC HALIFAX HD", "CA| KIDS EN", "CBHT.ca", "CBHT.ca"),
-            ("CA EN: CTV HALIFAX", "CA| GENERAL EN", "ctvhalifax.ca", "ctvhalifax.ca"),
-            ("CA EN: CTV ATLENTIC (ATV MONCTON)", "CA| GENERAL EN", "CJCH.ca", "CJCH.ca"),
-            ("CA EN: CTV2 ATLANTIC HD", "CA| GENERAL EN", "ASN.ca", "ASN.ca"),
-            ("CA EN: GLOBAL HALIFAX SD", "CA| GENERAL EN", "CIHF.ca", "CIHF.ca"),
-            ("CA EN: GLOBAL MARITIMES HD", "CA| NEWS EN", nil, nil),
-            ("CA EN: GLOBAL NEWS HALIFAX HD", "CA| NEWS EN", nil, nil)
+            ("CA EN: CBC HALIFAX HD", "CA| KIDS TV EN", "CBHT.ca", "CBHT.ca"),
+            ("CA EN: CTV HALIFAX", "CA| ENTERTAINMENT EN", "ctvhalifax.ca", "ctvhalifax.ca"),
+            ("CA EN: CTV WINNEPEG (CKY WINNIPEG)", "CA| ENTERTAINMENT EN", "CJCH.ca", "CJCH.ca"),
+            ("CA EN: CTV2 ATLANTIC HD", "CA| ENTERTAINMENT EN", "ASN.ca", "ASN.ca"),
+            ("CA EN: GLOBAL HALIFAX SD", "CA| ENTERTAINMENT EN", "CIHF.ca", "CIHF.ca"),
+            ("CA EN: GLOBAL MARITIMES HD", "CA| NEWS TV EN", nil, nil),
+            ("CA EN: GLOBAL NEWS HALIFAX HD", "CA| NEWS TV EN", nil, nil)
         ]
         let channels = rows.enumerated().map { channel("h\($0.offset)", $0.element.name, group: $0.element.group, guideID: $0.element.id) }
         let result = LiveTVGuideMatcher().matching(channels: channels, guideChannels: guide, trustsGuideIDs: true)
@@ -296,26 +296,26 @@ final class LiveTVGuideMatchRound3Tests: XCTestCase {
     /// names (`TS` named after hundreds of channels, `HBO.us` also named `HBO WEST HD`), only an id with the one name.
     func testOnlyAStationWithOneProviderNameIsReadByIt() {
         let guide: [String: [String]] = [
-            "TS": ["NL: Een ᴿᴬᵂ ◉", "CA EN: CNN HD", "US: NBC NEWS NOW", "UK: LFC TV"],
+            "TS": ["NL: Canvas ᴿᴬᵂ ◉", "CA EN: CNN HD", "US: NBC NEWS NOW", "UK: LFC TV"],
             "HBO.us": ["US: HBO HD", "US: HBO WEST HD", "US: HBO EAST"],
-            "skyaction.uk": ["UK: SKY CINEMA ACTION HEVC 4K"]
+            "skyaction.uk": ["UK: SKY CINEMA ACTION HEVC FHD"]
         ]
-        XCTAssertNil(station(for: channel("a", "CA EN: CNN HD", group: "CA| NEWS EN"), in: guide), "a catch-all id")
-        XCTAssertNil(station(for: channel("b", "PRIME: NBC NEWS NOW ᴿᴬᵂ", group: "US| PRIME ᴿᴬᵂ"), in: guide))
-        XCTAssertNil(station(for: channel("c", "AT&T: HBO WEST ᴿᴬᵂ", group: "US| AT&T ᴿᴬᵂ"), in: guide), "the Pacific row is not HBO East")
-        XCTAssertEqual(station(for: channel("d", "UK: SKY CINEMA ACTION HD ◉", group: "UK| SKY CINEMA"), in: guide), "skyaction.uk")
+        XCTAssertNil(station(for: channel("a", "CA EN: CNN HD", group: "CA| NEWS TV EN"), in: guide), "a catch-all id")
+        XCTAssertNil(station(for: channel("b", "PRIME: NBC NEWS NOW ᶠᴴᴰ", group: "US| PRIME ᴿᴬᵂ"), in: guide))
+        XCTAssertNil(station(for: channel("c", "AT&T: HBO WEST ᶠᴴᴰ", group: "US| AT&T ᴿᴬᵂ"), in: guide), "the Pacific row is not HBO East")
+        XCTAssertEqual(station(for: channel("d", "UK: SKY CINEMA ACTION FHD ◉", group: "UK| SKY CINEMA"), in: guide), "skyaction.uk")
     }
 
     /// The one name a provider gave an id is the row that carried it, so it passes the same checks as that row's id: a time-shifted
     /// name on a base id, another number, or a sibling channel is the provider's mistake and is never read.
     func testAProviderNameItsIDContradictsIsNotRead() {
         let guide: [String: [String]] = [
-            "W.uk": ["UK: Quest Red +1 ◉"], "HistoryChannel.uk": ["UK: SKY HISTORY +1 ◉"],
+            "W.uk": ["UK: Quest Red +1 ᶠᴴᴰ ◉"], "HistoryChannel.uk": ["UK: SKY HISTORY +1 ᶠᴴᴰ ◉"],
             "SpectrumNews13.us": ["US: SPECTRUM NEWS 1 HD"], "CBHT.ca": ["CA EN: CBC HALIFAX HD"]
         ]
         XCTAssertNil(station(for: channel("a", "UK: QUEST RED +1", group: "UK| ENTERTAINMENT"), in: guide))
         XCTAssertNil(station(for: channel("b", "UK: SKY HISTORY +1", group: "UK| DOCUMENTARY"), in: guide), "the base schedule, an hour early")
         XCTAssertNil(station(for: channel("c", "US: SPECTRUM NEWS 1", group: "US| NEWS"), in: guide), "News 13 is one market of many")
-        XCTAssertEqual(station(for: channel("d", "CA: CBC HALIFAX", group: "CA| GENERAL EN"), in: guide), "CBHT.ca", "a call-sign id agrees")
+        XCTAssertEqual(station(for: channel("d", "CA: CBC HALIFAX", group: "CA| ENTERTAINMENT EN"), in: guide), "CBHT.ca", "a call-sign id agrees")
     }
 }

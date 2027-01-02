@@ -20,63 +20,63 @@ final class LiveTVGuideRowEdgeTests: XCTestCase {
 
     /// The production list with one row. The row's timeline is paged the way the list's own timeline is.
     private struct EdgeListFixture: View {
-        let programs: [LiveTVPrototypeProgram]
+        let programs: [LiveTVProgram]
         let start: Date
         let width: CGFloat
         let timelineOffset: CGFloat
         let paged: Bool
         let rtl: Bool
-        @State private var scroll = PrototypeGuideScrollController()
-        @FocusState private var focus: PrototypeBrowseFocus?
+        @State private var scroll = LiveTVGuideScrollController()
+        @FocusState private var focus: LiveTVBrowseFocus?
 
-        private let channel = LiveTVPrototypeChannel(
+        private let channel = LiveTVChannel(
             id: "station", number: 28, name: "Test station", category: "News",
             symbol: "tv", accent: 0, source: .iptv, tagline: "")
 
         var body: some View {
-            let timeline = PrototypeTimelineScroll(offset: timelineOffset)
+            let timeline = LiveTVTimelineScroll(offset: timelineOffset)
             if paged {
-                timeline.pageSeconds = PrototypeLayout.viewportSeconds(for: width)
-                timeline.pageWidth = PrototypeLayout.timelineWidth(for: width)
+                timeline.pageSeconds = LiveTVLayout.viewportSeconds(for: width)
+                timeline.pageWidth = LiveTVLayout.timelineWidth(for: width)
             }
-            let row = PrototypeGuideRow(
+            let row = LiveTVGuideRow(
                 channel: channel, programs: programs, start: start,
                 now: start.addingTimeInterval(3_600 * 2.5), width: width,
                 timeline: timeline, focus: $focus, railActive: false,
                 returnTarget: nil, favorite: false, playing: false,
                 toggleFavorite: {}, tune: {}, details: { _ in },
                 controls: {}, top: {}, goToNow: {})
-            return PrototypeNativeGuideList(
+            return LiveTVNativeGuideList(
                 rows: [.init(channelID: channel.id)], scrollController: scroll,
                 scrolled: { _, _ in }, revision: { _ in 0 },
-                timelineWidth: PrototypeLayout.timelineContentWidth(for: width),
-                pinnedWidth: PrototypeLayout.stationWidth(for: width) + PrototypeLayout.columnGap,
+                timelineWidth: LiveTVLayout.timelineContentWidth(for: width),
+                pinnedWidth: LiveTVLayout.stationWidth(for: width) + LiveTVLayout.columnGap,
                 initialTimelineOffset: timelineOffset
             ) { _ in
                 row.inPlane(.stationary).frame(maxHeight: .infinity, alignment: .top)
             } scrollingContent: { _ in
                 row.inPlane(.programmes).frame(maxHeight: .infinity, alignment: .top)
             }
-            .frame(width: width, height: PrototypeLayout.rowHeight + 2 * PrototypeLayout.smallGap + PrototypeLayout.rowGap)
+            .frame(width: width, height: LiveTVLayout.rowHeight + 2 * LiveTVLayout.smallGap + LiveTVLayout.rowGap)
             .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
         }
     }
 
-    private func program(_ id: String, _ from: TimeInterval, _ to: TimeInterval) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    private func program(_ id: String, _ from: TimeInterval, _ to: TimeInterval) -> LiveTVProgram {
+        LiveTVProgram(
             id: id, channelID: "station", title: id, subtitle: "",
             start: start.addingTimeInterval(from), end: start.addingTimeInterval(to))
     }
 
     /// Pixel alpha of the list along the middle of the row, column by column.
     private func coverage(
-        _ programs: [LiveTVPrototypeProgram], offset: CGFloat, paged: Bool, rtl: Bool
+        _ programs: [LiveTVProgram], offset: CGFloat, paged: Bool, rtl: Bool
     ) throws -> (alpha: [UInt8], height: Int) {
         let controller = UIHostingController(rootView: EdgeListFixture(
             programs: programs, start: start, width: width, timelineOffset: offset, paged: paged, rtl: rtl))
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
-        let height = PrototypeLayout.rowHeight + 2 * PrototypeLayout.smallGap + PrototypeLayout.rowGap
+        let height = LiveTVLayout.rowHeight + 2 * LiveTVLayout.smallGap + LiveTVLayout.rowGap
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: height))
         window.backgroundColor = .clear
         window.rootViewController = controller
@@ -90,9 +90,9 @@ final class LiveTVGuideRowEdgeTests: XCTestCase {
         controller.view.layoutIfNeeded()
         // The soft edges (a ramp that fades the timeline to nothing at each end) hide where a row really stops, so measure
         // the guide's one mask with the ramps off: only the trailing inset's cut remains. The ramps have their own tests.
-        let pinned = PrototypeLayout.stationWidth(for: width) + PrototypeLayout.columnGap
+        let pinned = LiveTVLayout.stationWidth(for: width) + LiveTVLayout.columnGap
         let container = try XCTUnwrap(Self.edgeContainer(in: window), "the guide's edge container")
-        container.apply(PrototypeGuideEdgeFade(), pinnedWidth: pinned, trailingInset: PrototypeLayout.cellGap,
+        container.apply(PrototypeGuideEdgeFade(), pinnedWidth: pinned, trailingInset: LiveTVLayout.cellGap,
                         isRTL: rtl, animated: false)
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
@@ -105,7 +105,7 @@ final class LiveTVGuideRowEdgeTests: XCTestCase {
         let columns = Int(width)
         func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * columns + x) * 4 + 3] }
         // The row's rows of fill: find its vertical middle in a column inside the timeline.
-        let probe = Int(PrototypeLayout.stationWidth(for: width)) + 40
+        let probe = Int(LiveTVLayout.stationWidth(for: width)) + 40
         let filled = (0..<Int(height)).filter { alpha(probe, $0) >= 4 }
         let middle = ((filled.first ?? 0) + (filled.last ?? 0)) / 2
         return ((0..<columns).map { alpha($0, middle) }, Int(height))
@@ -142,17 +142,17 @@ final class LiveTVGuideRowEdgeTests: XCTestCase {
     }
 
     private func assertEveryRowIsFlush(paged: Bool, rtl: Bool, layout: LiveTVGlassLayout) throws {
-        let viewport = PrototypeLayout.viewportSeconds(for: width)
-        let pinned = PrototypeLayout.stationWidth(for: width) + PrototypeLayout.columnGap
+        let viewport = LiveTVLayout.viewportSeconds(for: width)
+        let pinned = LiveTVLayout.stationWidth(for: width) + LiveTVLayout.columnGap
         // Left to right the station is on the left: the timeline's leading edge is at `pinned` and its trailing edge one gap in from the
         // right. Right to left the station is on the right and the directions mirror: leading at `width - pinned`, trailing at one gap.
-        let gap = PrototypeLayout.cellGap
+        let gap = LiveTVLayout.cellGap
         let leading = rtl ? width - pinned : pinned
         let trailing = rtl ? gap : width - gap
-        for windowStart: TimeInterval in [5_400, 12_600, 19_800] where windowStart + viewport <= PrototypeLayout.timelineSpanSeconds {
-            let offset = PrototypeLayout.timelineX(windowStart, for: width)
+        for windowStart: TimeInterval in [5_400, 12_600, 19_800] where windowStart + viewport <= LiveTVLayout.timelineSpanSeconds {
+            let offset = LiveTVLayout.timelineX(windowStart, for: width)
             let ws = windowStart
-            let rows: [(String, [LiveTVPrototypeProgram])] = [
+            let rows: [(String, [LiveTVProgram])] = [
                 // Cut by the leading edge: starts before the window and runs into it.
                 ("cut", [program("cut-a", ws - 1_800, ws + 1_800), program("cut-b", ws + 1_800, ws + 5_400)]),
                 // Gap at the leading edge: no listing at the window's first time.

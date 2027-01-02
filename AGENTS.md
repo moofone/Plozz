@@ -1,136 +1,87 @@
-# Agent guidance
+# Plozz
 
-Plozz welcomes agent-assisted development. Contributors are responsible for
-understanding, reviewing, and validating their changes, regardless of the tool or
-model used. An agent's confidence is not a substitute for evidence.
+## Product principles
 
-Start with [CONTRIBUTING](.github/CONTRIBUTING.md) for setup and contribution
-workflow. These instructions apply across the repository; keep machine-specific
-configuration and credentials out of committed guidance.
+1. **Performance first.** Prioritize input and playback over background work.
+   Aim for [visible feedback within 50 ms at p95](docs/performance-debugging.md#interaction-response).
+2. **Beautiful and effortless.** Let the media lead. Keep controls stable,
+   motion smooth and interruptible, and the viewer's place intact.
+3. **One product, native everywhere.** Share decisions like what to resume.
+   Adapt touch, remote focus, menus and windows to each device.
+4. **Improve by subtraction.** Find the friction in the app or development
+   process. Try the simplest change, compare before and after, and keep
+   only what demonstrably helps.
 
-## Understand the change
+## Keep changes small
 
-- Read the relevant code and module README before editing. Check the working
-  tree and preserve unrelated or uncommitted work.
-- For Discord screenshots and videos in issue reports or replies, use the
+- Start with the existing owner. Can one decision replace several fixes?
+  Before handing off, cut redundant state, wrappers and options. Keep clear
+  names, error handling and tests.
+- Default to no comments. Explain only a constraint the code can't express,
+  in three lines or fewer. Preserve legal notices and tooling directives.
+
+## Before editing
+
+- Check the working tree and leave other people's uncommitted work alone.
+- For viewer-facing work, start with the [feature map](docs/features/README.md).
+  Compare its promise to the code and running app. Correct stale guidance.
+- Read the code and its module README. [CONTRIBUTING](.github/CONTRIBUTING.md)
+  covers setup, sources and [module ownership](.github/CONTRIBUTING.md#architecture).
+- Consider every [supported source](.github/CONTRIBUTING.md#supported-sources) and
+  platform a change touches. Use `MediaProvider` above the provider layer. Say so
+  when something can't work somewhere.
+- Never hand-edit the string catalog or commit the generated Xcode project. Use the
+  [translation pipeline](docs/translations.md) and `tools/generate-project.sh`.
+- Settle design and English wording with the maintainer before translating.
+- Discord images and videos in issues: use the
   [mirrored media reader](docs/discord-bridge.md#reading-mirrored-screenshots).
-  Retrieve the original recording and choose the analysis method that best
-  fits the report and available tools. Preview frames are optional.
-- For Live TV changes, consult the [IPTV history](docs/iptv-history.md) for
-  historical context, not a specification.
-- Keep changes focused on the requested behavior. Reuse existing helpers,
-  ownership boundaries, naming, and error handling instead of creating a
-  parallel implementation. A page or rail that loads content after its header
-  follows the [page loading scaffold](docs/page-loading-scaffold.md) rather than
-  growing another fetch/placeholder path.
-- Put shared behavior in the appropriate `Feature*Core`, core, or runtime
-  module; keep the app shells thin. See the
-  [architecture map](.github/CONTRIBUTING.md#architecture).
-- Use `MediaProvider` above the provider layer. Follow the
-  [supported-source inventory](.github/CONTRIBUTING.md#supported-sources), not a
-  Jellyfin/Plex-only model. Preserve every affected source and report intentional
-  capability differences rather than silently dropping support.
-- Preserve profile, account, server-user, and parental-authorization boundaries,
-  including after asynchronous work. Reuse the existing settings models and
-  profile-scoped stores for preferences.
-- Identify affected platforms and availability gates. Shared Swift source does
-  not automatically mean identical behavior on tvOS and iOS/iPadOS.
-- Follow the existing native controls, focus behavior, accessibility, and
-  reduced-effects fallbacks. Finalize UI behavior and source copy with the
-  maintainer before starting translation work.
+
+If you catch yourself repeating an instruction, prevent the mistake in the design
+or a check instead of adding another sentence here.
+
+## Prove it
+
+- Run `tools/check.sh` before each commit. For package tests: `tools/run-tests.sh <Suite>`.
+- Choose tests by [risk](docs/testing-policy.md). A bug fix needs a test that fails
+  without the fix. Test what the app does, not its source text.
+- [Verify viewer-facing changes](.github/skills/plozz-verification/SKILL.md) on each
+  affected surface, then [show the result](docs/feature-review.md). Update the
+  [feature map](.github/skills/maintain-plozz-verification/SKILL.md) when a journey changes.
+- Measure performance work before and after with the [performance lab](docs/performance-lab.md).
+- A skipped, missing or partial run isn't a pass. Say what you didn't check.
 
 ## Hero and navigation continuity
 
-- Home and detail share one transparent-wordmark reveal: resolved logo plus a
-  short crossfade. Home's Play/Watchlist row must remain usable immediately; do
-  not gate the whole foreground on artwork.
-- A Home hero slide that is already loaded must not fade or dim when the slide
-  changes or when the page is pulled. First-load fades belong to the detail
-  stage only.
-- Reserve the slot for every asynchronously resolved hero action (for example
-  the trailer button) from the first frame so Play does not move when it lands.
-- Seed the detail stage only with landscape artwork. A portrait poster
-  stretched into the landscape hero and then replaced by the backdrop reads as
-  resizing.
-- Scope shell navigation requests to the stack that owns them. Other tabs
-  must keep their pushed pages and scroll positions.
-- Keep these invariants covered by hosted/rendered tests; see
-  [SwiftUI guidelines](docs/swiftui-guidelines.md#hero-continuity) and
-  [page loading scaffold](docs/page-loading-scaffold.md#hero-stages).
+These have regressed repeatedly. Cover changes with hosted tests.
 
-For state ownership, cancellation, lifecycle adapters, and deterministic tests,
-follow [state management](docs/state-management.md). Language, view, fixture,
-and comment conventions live in the [Swift/SwiftUI guidelines](docs/swiftui-guidelines.md);
-do not duplicate those rules here.
-
-## Build and verify
-
-Use `tools/generate-project.sh`, not bare XcodeGen. `project.yml` and
-`Package.swift` are the source of truth; do not commit the generated Xcode project.
-Use the supported toolchain and simulator runners described in
-[CONTRIBUTING](.github/CONTRIBUTING.md#building--running) and
-[CI](.github/workflows/ci.yml).
-
-Select the smallest checks that cover the actual risk using
-[the testing policy](docs/testing-policy.md). Add regression coverage for changed
-behavior, check affected platforms and providers, and expand coverage when the
-evidence requires it. Do not describe a focused run, skipped test, or missing
-result as a full pass.
-
-At each meaningful UI handoff (feature, fix or revision), run the
-[visual review workflow](docs/screenshots.md#feature-review) and **show the
-result inline**. Scope feedback rounds to what changed, include motion when
-it matters, and follow the small-change and reuse rules there. Never substitute
-another screen or present stale evidence as current.
-
-For observing real behaviour on a simulator or a physical device — log capture,
-frame recording, in-app presentation diagnostics, and which paths need a human —
-follow [agent device debugging](docs/agent-device-debugging.md). It records the
-constraints (locked devices, unavailable screen recording, ~2.4 s screenshots) and
-the rule that transient states are gated on data, never on timers.
-
-For performance work, measure the real workload before and after under comparable
-conditions. Explain CPU, memory, I/O, and cancellation tradeoffs; a benchmark must
-complete its intended work to count. Use the
-[performance lab](docs/performance-lab.md) and
-[debugging guide](docs/performance-debugging.md), not timing guesses or unbounded
-background probes.
-
-For localization, follow [source-string rules](docs/localization.md) and the
-[reviewed translation pipeline](docs/translations.md). Do not hand-edit the string
-catalog, skip independent translation review, or advance the source snapshot
-before the required checks finish.
+- Home's Play and Watchlist work immediately. Never hold them back for artwork.
+- A loaded Home hero doesn't fade or dim when the slide changes or the page moves.
+- Reserve space for buttons that arrive late, such as Trailer, so Play stays put.
+- Start a detail page with landscape art only. A stretched poster looks like resizing.
+- Navigation requests affect only their own tab. Other tabs keep their pages and scroll.
+- Drive [loading states](docs/page-loading-scaffold.md) from data, never from timers.
 
 ## Protect users and other work
 
-- Keep secrets out of code, commits, logs, fixtures, and screenshots. Use the
-  existing Keychain storage and secret-safe `PlozzLog` conventions.
-- Surface errors through the existing typed errors, logging, and UI paths.
-  Cancellation is not success; do not hide failures behind success-shaped defaults.
-- Bound temporary servers, simulators, and profiling runs. Track resources you
-  start and stop only those you own.
-- Do not work around a blocked build by deleting unrelated outputs, purging
-  shared developer caches, or resetting shared services. Preserve release evidence
-  and follow the [build-lease protocol](docs/apple-maintenance-windows.md).
-- A code change does not authorize device installation, credential/signing
-  changes, merging, or distribution. Obtain explicit authorization for those
-  actions. TestFlight/App Store delivery also requires approved notes for the
-  exact candidate; follow [release identity and delivery](docs/release-versioning.md)
-  and the existing release pipeline.
+- Keep secrets out of code, commits, logs, fixtures and screenshots. Use Keychain
+  storage and `PlozzLog`. Keep personal titles and account names out of commits
+  and public posts.
+- Keep profiles, accounts, server users and parental approval separate, including
+  after asynchronous work. Recheck before showing or writing anything.
+- Show failures through the existing error UI. Cancellation isn't success.
+- Stop only the simulators, servers and builds you started. Never clear shared
+  caches or other people's builds to unblock yourself; follow the
+  [build lease](docs/apple-maintenance-windows.md).
+- Reading logs, caches and diagnostics on a local device needs no permission.
+- A code change doesn't authorize installing on a device, changing signing, merging
+  or distributing. A device the user named this session, or one covered by private
+  machine guidance, is authorized for the whole debugging loop. TestFlight and App
+  Store releases always need explicit approval of the exact build and
+  [notes](docs/release-versioning.md).
 
-## Hand off clearly
+## Hand off
 
-Before committing issue-related work, follow the
-[commit issue-reference requirements](.github/CONTRIBUTING.md#commit-issue-references):
-the fixing commit itself must reference the issue, not a separate issue comment.
-
-Once your work is on `main`, leave no landed branch behind; see
-[branch cleanup](.github/CONTRIBUTING.md#branch-cleanup).
-
-Follow the issue and pull-request workflow in CONTRIBUTING. Explain the behavior
-changed, relevant tradeoffs, checks actually run, and remaining limitations.
-Distinguish simulator evidence from physical-device results, uploads from tester
-availability, and a suspected cause from a demonstrated fix.
-
-Keep detailed procedures in their existing documents and link to them here
-instead of duplicating them.
+- Put `Refs #N` in the fixing commit itself; see
+  [issue references](.github/CONTRIBUTING.md#commit-issue-references).
+- Say what changed for the viewer, what you ran and what remains uncertain. Separate
+  simulator from device results, and a suspected cause from a proven one.

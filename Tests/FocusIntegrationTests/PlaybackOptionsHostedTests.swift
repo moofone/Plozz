@@ -12,24 +12,27 @@ final class PlaybackOptionsHostedTests: XCTestCase {
     func testFELConversionRowUsesNativeFocusAndUpdatesSelection() async throws {
         try await withPanel { probe, _, window in
             let originalItemCount = try DetailTintFocusProbe.nativeFocusItems(in: window).count
-            probe.model.felConversion.isAvailable = true
+            probe.model.profile7.isAvailable = true
             try await self.waitUntil {
                 try DetailTintFocusProbe.nativeFocusItems(in: window).count > originalItemCount
             }
             probe.request(.row(3))
             try await self.waitUntil { probe.focus == .row(3) }
             try await Task.sleep(for: .milliseconds(350))
-            try self.assertFocusedText("P7 FEL → P8.1 conversion", in: window)
+            try self.assertFocusedText("Dolby Vision Profile 7", in: window)
             let rows = PlaybackOptionsPane.rows(
                 model: probe.model, zoom: probe.model.videoZoom,
-                actions: .init(setDolbyVisionFELConversion: { probe.model.felConversion.isEnabled = $0 }),
+                actions: .init(setDolbyVisionProfile7: { probe.model.profile7.selection = $0 }),
                 openScreen: { _ in }
             )
             let row = try XCTUnwrap(rows.first { $0.slot == 3 })
-            guard case let .toggle(isOn, flip) = row.kind else { return XCTFail("Expected a native toggle row") }
-            XCTAssertTrue(isOn)
-            flip()
-            XCTAssertFalse(probe.model.felConversion.isEnabled)
+            guard case let .choice(_, prev, next) = row.kind else { return XCTFail("Expected a mode choice") }
+            next()
+            XCTAssertEqual(probe.model.profile7.selection, .standard)
+            next()
+            XCTAssertEqual(probe.model.profile7.selection, .hdr10)
+            prev()
+            XCTAssertEqual(probe.model.profile7.selection, .standard)
             try await Task.sleep(for: .milliseconds(100))
             self.attach(window, name: "FEL conversion playback override")
         }
@@ -189,6 +192,15 @@ final class PlaybackOptionsHostedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(350))
             try self.assertFocusedText("On", in: window)
             self.attach(window, name: "Circadian On with settings")
+            probe.backRequest += 1
+            try await self.waitUntil {
+                probe.screen == .options && probe.focus == .row(PlaybackOptionsPane.circadianSlot)
+            }
+            try pressRight()
+            try await self.waitUntil {
+                probe.screen == .circadian && probe.focus == .row(PlaybackOptionsPane.circadianOnSlot)
+            }
+            try self.assertFocusedText("On", in: window)
             probe.request(.row(PlaybackOptionsPane.circadianLocationSlot))
             try await self.waitUntil { probe.focus == .row(PlaybackOptionsPane.circadianLocationSlot) }
             try pressRight()
@@ -338,16 +350,16 @@ final class PlaybackOptionsHostedTests: XCTestCase {
     ) throws {
         let frame = try XCTUnwrap(focusFrame(in: window), file: file, line: line)
         let image = DetailTransitionSnapshot.image(of: window)
-        let lines = try text(in: image)
+        let scale = image.scale
+        let crop = try XCTUnwrap(image.cgImage?.cropping(to: frame.applying(
+            CGAffineTransform(scaleX: scale, y: scale)
+        ).integral), file: file, line: line)
+        let lines = try text(in: UIImage(cgImage: crop, scale: scale, orientation: .up))
         XCTAssertLessThan(frame.height, 100, "Focus must belong to a row, not its hosting ancestor.", file: file, line: line)
         let highlights = try brightHighlights(in: image)
         XCTAssertEqual(highlights.count, 1, "Only the actual focused control may paint a highlight: \(highlights)", file: file, line: line)
-        XCTAssertTrue(lines.contains {
-            $0.text.contains(expected) && frame.contains(CGPoint(
-                x: $0.bounds.midX * window.bounds.width,
-                y: (1 - $0.bounds.midY) * window.bounds.height
-            ))
-        }, "Native highlight must enclose \(expected); found \(lines.map(\.text))", file: file, line: line)
+        XCTAssertTrue(lines.contains { $0.text.contains(expected) },
+                      "Native highlight must enclose \(expected); found \(lines.map(\.text))", file: file, line: line)
     }
 
     private func brightHighlights(in image: UIImage) throws -> [CGRect] {

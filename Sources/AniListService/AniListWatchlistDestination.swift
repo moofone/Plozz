@@ -2,20 +2,6 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// Reads AniList's Planning list and applies local watchlist changes only
-/// to absent or planning entries; playback and history have separate rules.
-///
-/// Anime-only by construction rather than by a special case: ``resolve(_:)``
-/// answers `nil` unless the title carries an AniList or MyAnimeList id, and the
-/// reconciler already treats an unresolvable target as "this destination has
-/// nothing to say about this title". So watchlisting Dune never touches AniList,
-/// and watchlisting Frieren does — without anywhere in the app having to hold an
-/// opinion about what counts as anime.
-///
-/// That only became possible once ``WatchlistExternalID`` learned the anime
-/// namespaces. The identity layer had carried AniList/MAL/AniDB ids all along;
-/// the watchlist target was dropping them on the way through, which is why this
-/// destination could not previously be written at all.
 public actor AniListWatchlistDestination:
     WatchlistDestination, WatchlistReconciliationScopedApplying {
     public nonisolated let id: WatchlistDestinationID
@@ -25,14 +11,8 @@ public actor AniListWatchlistDestination:
         } ?? "disconnected"
         return id.rawValue + "#" + identity
     }
-    /// No IMDb/TMDb/TVDb: AniList cannot look a title up by them, and offering an
-    /// identity it cannot use would only mint bindings that resolve to nothing.
-    ///
-    /// AniDB **is** accepted even though AniList's API has no AniDB lookup,
-    /// because ``AnimeIDMapper`` translates it — and that matters more than it
-    /// sounds. Jellyfin and Plex anime libraries (Shoko especially) usually tag
-    /// only AniDB, so without this the destination would decline nearly every
-    /// anime the viewer actually owns while appearing to work.
+    /// AniList cannot look up AniDB IDs directly, but AnimeIDMapper translates them for
+    /// libraries that supply no other anime ID.
     public nonisolated let capabilities = WatchlistDestinationCapabilities(
         readable: true,
         writable: true,
@@ -44,8 +24,6 @@ public actor AniListWatchlistDestination:
     private let client: AniListClient
     private let tokenStore: AniListTokenStoring
     private let activation: TrackerActivationStore
-    /// The viewer's AniList user id, needed to read or delete a list entry.
-    /// Resolved once and kept: it cannot change without the token changing too.
     private var cachedUserID: Int?
     private var cachedUserCredentialIdentity: String?
 
@@ -84,10 +62,6 @@ public actor AniListWatchlistDestination:
     public func resolve(
         _ target: WatchlistMutationTarget
     ) async throws -> WatchlistDestinationBinding? {
-        // Series only. AniList lists anime films too, but they are catalogued as
-        // their own works and a film in the viewer's library rarely carries an
-        // AniList id — so a movie reaching here is far more likely to be a
-        // mismatch than a genuine anime film.
         guard target.kind == .series else { return nil }
         guard let external = target.externalIDs.first(where: {
             capabilities.globalIdentityNamespaces.contains($0.namespace)
@@ -170,8 +144,6 @@ public actor AniListWatchlistDestination:
         } catch AppError.unauthorized {
             throw WatchlistDestinationError.authenticationRequired
         } catch AppError.rateLimited(let retryAfter) {
-            // Answering a throttle with more requests is the one response
-            // guaranteed to make it worse; this parks the whole destination.
             throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
         } catch {
             throw WatchlistDestinationError.transient
@@ -216,8 +188,6 @@ public actor AniListWatchlistDestination:
         } catch AppError.unauthorized {
             throw WatchlistDestinationError.authenticationRequired
         } catch AppError.rateLimited(let retryAfter) {
-            // Answering a throttle with more requests is the one response
-            // guaranteed to make it worse; this parks the whole destination.
             throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
         } catch {
             throw WatchlistDestinationError.transient
@@ -247,9 +217,6 @@ public actor AniListWatchlistDestination:
               ) else {
             throw WatchlistDestinationError.transient
         }
-        // English where the viewer's catalogue would use it, romaji otherwise —
-        // this is only a presentation fallback for a title the library has not
-        // matched, so the readable one wins.
         let title = media.title?.english ?? media.title?.romaji
         guard let entry = WatchlistDestinationEntry(
             kind: .series,
@@ -282,5 +249,95 @@ public actor AniListWatchlistDestination:
                 value: String(parts[2])
               ) else { return nil }
         return (kind, externalID)
+    }
+}
+
+extension AniListWatchlistDestination: DroppedShowDestination {
+    public func fetchDroppedShows() async throws -> [DroppedShowEntry] {
+        let generation = activation.profileGeneration
+        let token = try accessToken()
+        let userID = try await userID(accessToken: token)
+        guard generation == activation.profileGeneration, try accessToken() == token else {
+            throw WatchlistDestinationError.authenticationRequired
+        }
+        let entries: [AniListPlanningEntry]
+        do {
+            entries = try await client.listEntries(status: .dropped, userID: userID, accessToken: token)
+        } catch let error as WatchlistDestinationError {
+            throw error
+        } catch AppError.unauthorized {
+            throw WatchlistDestinationError.authenticationRequired
+        } catch AppError.rateLimited(let retryAfter) {
+            throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
+        } catch {
+            throw WatchlistDestinationError.transient
+        }
+        guard generation == activation.profileGeneration, try accessToken() == token else {
+            throw WatchlistDestinationError.authenticationRequired
+        }
+        return try entries.map { dropped in
+            let entry = try entry(from: dropped)
+            return DroppedShowEntry(
+                externalIDs: entry.externalIDs, title: entry.presentation?.title, year: entry.presentation?.year,
+                droppedAt: dropped.updatedAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil }
+            )
+        }
+    }
+
+    public func applyDropped(
+        _ dropped: Bool, to binding: WatchlistDestinationBinding, expectedReconciliationScope: String
+    ) async throws {
+        guard binding.destinationID == id, let parsed = Self.parse(binding.opaqueValue), parsed.kind == .series else {
+            throw WatchlistDestinationError.permanent
+        }
+        let generation = activation.profileGeneration
+        guard let tokens = tokenStore.load(), reconciliationScope == expectedReconciliationScope else {
+            throw WatchlistDestinationError.authenticationRequired
+        }
+        let validate: @Sendable () throws -> Void = { [self] in
+            try Task.checkCancellation()
+            guard activation.profileGeneration == generation, tokenStore.load() == tokens,
+                  reconciliationScope == expectedReconciliationScope else {
+                throw WatchlistDestinationError.authenticationRequired
+            }
+        }
+        do {
+            try validate()
+            let ids = try await Self.mediaIDs(for: parsed.externalID)
+            try await AniListClient.mutationGate.runUnlessCancelled { [client] in
+                let result = try await client.listTarget(
+                    mediaID: ids.anilist, malID: ids.mal, kind: nil,
+                    accessToken: tokens.accessToken, validateScope: validate
+                )
+                guard let media = result.Media else { throw WatchlistDestinationError.permanent }
+                try validate()
+                let current = try media.mediaListEntry?.observation().mutationListProgress()
+                if dropped {
+                    guard current?.status != .dropped else { return }
+                    try await client.saveMediaListEntry(
+                        mediaId: media.id, userID: result.Viewer.id, status: .dropped, progress: nil,
+                        accessToken: tokens.accessToken
+                    )
+                } else {
+                    guard let current, current.status == .dropped else { return }
+                    try await client.saveMediaListEntry(
+                        mediaId: media.id, userID: result.Viewer.id,
+                        status: (current.episodesWatched ?? 0) > 0 ? .current : .planning, progress: nil,
+                        accessToken: tokens.accessToken
+                    )
+                }
+                try validate()
+            }
+        } catch TrackerHistoryExportError.unsupported {
+            throw WatchlistDestinationError.permanent
+        } catch let error as WatchlistDestinationError {
+            throw error
+        } catch AppError.unauthorized {
+            throw WatchlistDestinationError.authenticationRequired
+        } catch AppError.rateLimited(let retryAfter) {
+            throw WatchlistDestinationError.rateLimited(retryAfter: retryAfter)
+        } catch {
+            throw WatchlistDestinationError.transient
+        }
     }
 }

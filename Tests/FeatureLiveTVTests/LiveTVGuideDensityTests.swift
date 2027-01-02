@@ -10,6 +10,7 @@ final class LiveTVGuideDensityTests: XCTestCase {
     func testDenseTitlesAreSlightlySmallerAndMayTakeTwoLines() {
         XCTAssertEqual(LiveTVGuideDensity.normal.cellFontSize(28), 28)
         XCTAssertEqual(LiveTVGuideDensity.dense.cellFontSize(28), 24)
+        XCTAssertEqual(LiveTVGuideDensity.dense.cellFontSize(LiveTVGlassLayout.uhd4K.cellFontSize), 19)
         XCTAssertEqual(LiveTVGuideDensity.normal.titleLines, 1)
         XCTAssertEqual(LiveTVGuideDensity.dense.titleLines, 2)
     }
@@ -31,6 +32,12 @@ final class LiveTVGuideDensityTests: XCTestCase {
         XCTAssertGreaterThan(wrapped.height, line * 1.5, "Dense gives a title that doesn't fit a second line")
         XCTAssertLessThanOrEqual(wrapped.height, line * 2)
         XCTAssertLessThanOrEqual(wrapped.height, LiveTVGlassLayout.hd1080.rowHeight, "Two lines fit inside a row")
+
+        let uhd = LiveTVGlassLayout.uhd4K
+        label.font = .systemFont(ofSize: LiveTVGuideDensity.dense.cellFontSize(uhd.cellFontSize), weight: .medium)
+        XCTAssertLessThanOrEqual(
+            PrototypeGuideGlassCell.titleSize(label, available: 150).height, uhd.rowHeight, "Two lines fit inside a 4K row")
+        label.font = .systemFont(ofSize: LiveTVGuideDensity.dense.cellFontSize(28), weight: .medium)
 
         label.text = "News"
         let short = PrototypeGuideGlassCell.titleSize(label, available: 200)

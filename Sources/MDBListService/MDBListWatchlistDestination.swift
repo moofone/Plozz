@@ -54,11 +54,26 @@ extension MDBListClient {
         }
         let body = Dictionary(grouping: items) { $0.kind == .movie ? "movies" : "shows" }
             .mapValues { $0.map { Item(ids: $0.ids) } }
-        let receipt: Receipt = try await post("/watchlist/items/\(included ? "add" : "remove")", body: body)
+        let receipt: Receipt
+        do {
+            receipt = try await post("/watchlist/items/\(included ? "add" : "remove")", body: body)
+        } catch {
+            for item in items {
+                await stateCache.update(kind: item.kind, tmdbID: item.ids.tmdb) { _ in nil }
+            }
+            throw error
+        }
         let count = included ? receipt.added : (receipt.removed ?? receipt.deleted)
         let existing = included ? receipt.existing ?? 0 : 0
-        guard (receipt.not_found ?? 0) == 0, (0...items.count).contains(existing),
-              count == items.count - existing else { throw MDBListCatalogError.unconfirmedWrite }
+        let confirmed = (receipt.not_found ?? 0) == 0 && (0...items.count).contains(existing)
+            && count == items.count - existing
+        for item in items {
+            await stateCache.update(kind: item.kind, tmdbID: item.ids.tmdb) { state in
+                confirmed ? .init(id: state.id, rating: state.personalRating, rating_precise: nil, watchlist: included) : nil
+            }
+        }
+        guard confirmed else { throw MDBListCatalogError.unconfirmedWrite }
+        try await validateConnection()
     }
 }
 
@@ -188,8 +203,6 @@ public actor MDBListWatchlistDestination: WatchlistBatchApplying {
                 try await client.writeWatchlist(included, items: Array(Set(items)))
                 return items.map { _ in .success(()) }
             } catch MDBListCatalogError.unconfirmedWrite {
-                // The API gives counts, not per-title failures. A retry after an
-                // interrupted removal can also report zero changes.
                 let entries = try await fetch()
                 return items.map { item in
                     entries.contains(where: item.matches) == included ? .success(()) : .failure(.unsupportedIdentity)

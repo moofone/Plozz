@@ -6,7 +6,7 @@ import SwiftUI
 
 private extension MacDiscovery {
     func allowsRequest(for item: MediaItem, scope: Audience) -> Bool {
-        guard !Task.isCancelled, audience == scope, !item.isPersonalVideo, seer.isConfigured else { return false }
+        guard !Task.isCancelled, audience == scope, !item.isPersonalVideo, seer.hasRequestDestination else { return false }
         guard let account = item.sourceAccountID else { return permits(scope) }
         guard scope.accounts.contains(account), let owner = root?.source(account), owner.authorized else { return false }
         return owner.discoveryScope.allows(accountID: account, libraryID: item.libraryID)
@@ -16,9 +16,11 @@ private extension MacDiscovery {
 @MainActor @Observable
 final class MacRequestState {
     private(set) var status = SeasonRequestState()
+    fileprivate var attempt = UUID()
     private(set) var refreshing = false
     private(set) var submitting = false
     private(set) var refreshFailed = false
+    private(set) var hasProvisionalMovieRequest = false
     private(set) var message: LocalizedStringResource?
     private(set) var failure: LocalizedStringResource?
     private var refreshID = UUID()
@@ -34,13 +36,20 @@ final class MacRequestState {
         message = nil
     }
 
+    func coverage(for item: MediaItem, scope: MacDiscovery.Audience, children: [MediaItem]) -> MediaRequestAvailability? {
+        guard requestScope == scope, itemKey == SeasonRequestState.itemKey(for: item) else { return nil }
+        return status.availability?.markingPresentInLibrary(children.compactMap(\.seasonNumber))
+    }
+
     func refresh(_ item: MediaItem, discovery: MacDiscovery, scope: MacDiscovery.Audience) async {
         guard discovery.allowsRequest(for: item, scope: scope) else { return }
         let key = SeasonRequestState.itemKey(for: item)
         if requestScope != scope || itemKey != key {
             requestScope = scope
             itemKey = key
-            status.reset()
+            status = SeasonRequestState(availability: discovery.seasonCoverage[.init(scope: scope, itemKey: key)])
+            refreshFailed = false
+            hasProvisionalMovieRequest = false
             clearEpisodes()
             dismissFeedback()
         }
@@ -50,8 +59,12 @@ final class MacRequestState {
         defer { if refreshID == token { refreshing = false } }
         let result = await discovery.seer.requestAvailability(for: item)
         guard discovery.allowsRequest(for: item, scope: scope), token == refreshID else { return }
+        if submitting && hasProvisionalMovieRequest && result?.status.isRequestable != false { return }
         refreshFailed = result == nil
-        if let result { status.apply(result) }
+        if let result {
+            status.apply(result)
+            hasProvisionalMovieRequest = false
+        }
     }
 
     func clearEpisodes() {
@@ -96,11 +109,10 @@ final class MacRequestState {
         episodeRevision = revision
     }
 
-    // Local content excludes a season from bulk requests. Only a matching roster
-    // can establish missing episodes for a single-season request.
     func canRequestGaps(in row: SeriesDownloadSeason, discovery: MacDiscovery) -> Bool {
         row.hasLibraryContent && row.requestState?.isRequestable == true && row.id == episodeSeasonID
-            && discovery.root?.revision == episodeRevision && episodeList?.coverage?.hasGapsOtherThanUnaired == true
+            && discovery.root?.revision == episodeRevision
+            && (row.requestState?.hasConfirmedGaps == true || episodeList?.coverage?.hasGapsOtherThanUnaired == true)
     }
 
     func submit(_ item: MediaItem, seasons: [Int]?, children: [MediaItem] = [],
@@ -115,7 +127,7 @@ final class MacRequestState {
             guard let seasons, !seasons.isEmpty else { return }
             if !Set(seasons).isSubset(of: eligible.requestableSeasonNumbers) {
                 guard seasons.count == 1, let row = eligible.rows.first(where: { $0.number == seasons.first }),
-                      canRequestGaps(in: row, discovery: discovery) else { return }
+                      row.canRequest || canRequestGaps(in: row, discovery: discovery) else { return }
             }
         } else {
             guard item.kind == .movie, seasons == nil, !item.hasPlayableLibraryTarget(), availability.status.isRequestable else { return }
@@ -138,7 +150,13 @@ final class MacRequestState {
         switch outcome {
         case .success(let value):
             if let seasons { status.accept(seasons) }
-            else { status.apply(.init(status: value)) }
+            else {
+                hasProvisionalMovieRequest = value == .pending
+                status.apply(.init(status: value))
+                if hasProvisionalMovieRequest {
+                    await refresh(item, discovery: discovery, scope: scope)
+                }
+            }
         case .failure(.alreadyRequested):
             failure = SeerRequestFailure.alreadyRequested.userMessage
             await refresh(item, discovery: discovery, scope: scope)
@@ -148,15 +166,10 @@ final class MacRequestState {
     }
 }
 
-struct MacRequestAction: View {
-    let discovery: MacDiscovery
-    let item: MediaItem
-    // Only discovery has no library catalog. An empty, loaded catalog is still a library detail.
-    let children: [MediaItem]?
-    var episodes: MacSeriesEpisodes?
-    @State private var state = MacRequestState()
-    @State private var attempt = UUID()
-    @State private var showRequests = false
+struct MacRequestStatusCheck: ViewModifier {
+    let state: MacRequestState
+    let discovery: MacDiscovery?
+    let item: MediaItem?
 
     private struct Refresh: Equatable {
         let scope: MacDiscovery.Audience
@@ -164,17 +177,57 @@ struct MacRequestAction: View {
         let attempt: UUID
     }
 
+    func body(content: Content) -> some View {
+        let key = item.flatMap { item in
+            discovery?.audience.map { Refresh(scope: $0, itemKey: SeasonRequestState.itemKey(for: item), attempt: state.attempt) }
+        }
+        content.task(id: key) {
+            guard let key, let discovery, let item, discovery.seer.hasRequestIdentity(for: item) else { return }
+            await state.refresh(item, discovery: discovery, scope: key.scope)
+        }
+    }
+}
+
+struct MacRequestAction: View {
+    let discovery: MacDiscovery
+    let item: MediaItem
+    let children: [MediaItem]?
+    var episodes: MacSeriesEpisodes?
+    var pageState: MacRequestState?
+    var onLibraryMatch: ((MediaItem) -> Void)?
+    @State private var ownState = MacRequestState()
+    @State private var showRequests = false
+
+    private var state: MacRequestState { pageState ?? ownState }
+
+    private var libraryLookup: MacHeroLibraryRequest? {
+        guard onLibraryMatch != nil, !state.refreshing, !showRequests, let coverage = state.status.availability,
+              coverage.status.reportsLibraryCopy || (item.kind == .series && coverage.hasNothingLeftToRequest(verifiedSeasons: []))
+        else { return nil }
+        return MacHeroLibraryRequest(item, in: discovery.root)
+    }
+
     var body: some View {
         let seer = discovery.seer
-        if let scope = discovery.audience, !item.isPersonalVideo, seer.isConfigured {
+        if let scope = discovery.audience, !item.isPersonalVideo, seer.hasRequestDestination {
             let account = seer.profileConnections.offersChoice ? nil : seer.requestAccountName
             let key = SeasonRequestState.itemKey(for: item)
+            let coverageKey = MacDiscovery.SeasonCoverageKey(scope: scope, itemKey: key)
+            let seasonCoverage = episodes == nil ? nil : children.flatMap {
+                state.coverage(for: item, scope: scope, children: $0)
+            }
             HStack {
                 if item.kind == .series {
-                    MacSeasonRequestButton(state: state, children: children, refresh: refresh) {
+                    MacSeasonRequestButton(
+                        state: state, inLibrary: episodes != nil,
+                        coverage: episodes == nil ? state.status.availability
+                            : seasonCoverage ?? discovery.seasonCoverage[coverageKey],
+                        refresh: refresh
+                    ) {
                         if discovery.allowsRequest(for: item, scope: scope) { showRequests = true }
                     }
-                        .disabled(state.submitting || state.refreshing || seer.requestPickerID != nil)
+                    .disabled(state.submitting || seer.requestPickerID != nil
+                              || (episodes == nil ? state.refreshing : children == nil))
                 } else {
                     MacRequestForm(state: state, discovery: discovery, scope: scope, item: item, children: []) { request in
                         if state.refreshFailed {
@@ -184,6 +237,8 @@ struct MacRequestAction: View {
                             if availability.status.isRequestable {
                                 Button("Request Movie", systemImage: "plus.circle") { request(nil) }
                                 if let account { Text("Requests as \(account).").foregroundStyle(.secondary) }
+                            } else if availability.status.reportsLibraryCopy {
+                                Text("No matching title in your libraries.")
                             } else {
                                 Text(movieStatus(availability))
                             }
@@ -195,14 +250,20 @@ struct MacRequestAction: View {
                         }
                     }.disabled(state.refreshing)
                 }
-                if children == nil, state.refreshing || state.submitting {
+                if episodes == nil, state.refreshing || state.submitting {
                     ProgressView().controlSize(.small)
                 }
             }
-            .task(id: Refresh(scope: scope, itemKey: key, attempt: attempt)) {
-                await state.refresh(item, discovery: discovery, scope: scope)
+            .modifier(MacRequestStatusCheck(state: state, discovery: discovery, item: pageState == nil ? item : nil))
+            .task(id: libraryLookup) {
+                guard let onLibraryMatch, let lookup = libraryLookup, let root = discovery.root,
+                      let copy = await lookup.resolve(in: root), discovery.permits(scope), libraryLookup == lookup else { return }
+                onLibraryMatch(copy)
             }
             .onChange(of: key) { showRequests = false }
+            .onChange(of: seasonCoverage, initial: true) { _, coverage in
+                if let coverage { discovery.seasonCoverage[coverageKey] = coverage }
+            }
             .sheet(isPresented: $showRequests) {
                 MacRequestForm(state: state, discovery: discovery, scope: scope, item: item, children: children ?? []) { request in
                     MacSeasonRequestSheet(
@@ -214,9 +275,10 @@ struct MacRequestAction: View {
         }
     }
 
-    private func refresh() { attempt = UUID() }
+    private func refresh() { state.attempt = UUID() }
 
     private func movieStatus(_ status: MediaRequestAvailability) -> LocalizedStringResource {
+        if state.hasProvisionalMovieRequest { return HeroCTA.requested.requestStatusTitle }
         var updated = item
         updated.availability = status.status
         updated.downloadProgress = status.downloadProgress
@@ -225,8 +287,6 @@ struct MacRequestAction: View {
     }
 }
 
-// Present confirmation, destination choices and failures from the window that
-// initiated the request (the movie page or the series sheet).
 private struct MacRequestForm<Content: View>: View {
     let state: MacRequestState
     let discovery: MacDiscovery
@@ -329,24 +389,39 @@ struct MacRequestDestination: ViewModifier {
 
 private struct MacSeasonRequestButton: View {
     let state: MacRequestState
-    let children: [MediaItem]?
+    let inLibrary: Bool
+    let coverage: MediaRequestAvailability?
     let refresh: () -> Void
     let open: () -> Void
 
     var body: some View {
         if state.refreshFailed {
             button(title: Text("Retry Seasons"), symbol: "arrow.clockwise", progress: nil)
-        } else if let coverage = state.status.availability?.markingPresentInLibrary((children ?? []).compactMap(\.seasonNumber)) {
+        } else if let coverage {
             let presentation = SeasonRequestPresentation(availability: coverage, isSubmitting: state.submitting)
-            if coverage.hasSeasonRequestContent || coverage.hasDownloadActivity || coverage.downloadProgress != nil
-                || (children != nil && !coverage.canonicalNumberedSeasons.isEmpty && !presentation.allSeasonsAvailable) {
-                let canRequest = !coverage.requestableMissingSeasonNumbers.isEmpty
-                let downloading = !coverage.hasSeasonRequestContent && (coverage.hasDownloadActivity || coverage.downloadProgress != nil)
-                let title = children != nil && canRequest ? Text("Request Seasons")
-                    : downloading ? Text("Downloading") : Text(presentation.title)
-                button(title: title, symbol: canRequest ? "plus.circle" : presentation.systemImage, progress: coverage.downloadProgress)
-            } else if children == nil {
-                MacSeriesRequestStatus(availability: coverage)
+            if inLibrary, coverage.hasNothingLeftToRequest(verifiedSeasons: []) {
+                EmptyView()
+            } else if inLibrary {
+                if !presentation.hasFailures, !coverage.requestableSeasonNumbers.isEmpty {
+                    button(title: Text("Request Seasons"), symbol: "plus.circle", progress: coverage.downloadProgress)
+                } else if !presentation.hasFailures, !presentation.allActiveRequestsAwaitRelease,
+                          !presentation.allActiveRequestsAwaitApproval,
+                          presentation.hasActiveRequests || coverage.hasDownloadActivity ||
+                            coverage.status == .pending || coverage.status == .processing {
+                    button(title: Text("Requested"), symbol: "clock", progress: coverage.downloadProgress)
+                } else {
+                    button(title: Text(presentation.title), symbol: presentation.systemImage, progress: coverage.downloadProgress)
+                }
+            } else if coverage.hasSeasonRequestContent || coverage.hasDownloadActivity || coverage.downloadProgress != nil {
+                let title = coverage.hasSeasonRequestContent ? Text(presentation.title) : Text("Downloading")
+                let symbol = coverage.requestableMissingSeasonNumbers.isEmpty ? presentation.systemImage : "plus.circle"
+                button(title: title, symbol: symbol, progress: coverage.downloadProgress)
+            } else {
+                if coverage.status.reportsLibraryCopy || presentation.allSeasonsAvailable {
+                    Text("No matching title in your libraries.")
+                } else {
+                    MacSeriesRequestStatus(availability: coverage)
+                }
                 Button("Refresh Status", systemImage: "arrow.clockwise", action: refresh)
                     .labelStyle(.iconOnly).help("Refresh Status")
             }
@@ -366,11 +441,14 @@ private struct MacSeasonRequestButton: View {
         }
         .accessibilityHint("View season statuses or request missing seasons")
         .accessibilityIdentifier("detail-season-requests")
-        if children != nil {
-            button.buttonStyle(MacSeasonActionStyle())
+        if inLibrary {
+            button.labelStyle(.iconOnly)
+                .modifier(MacHeroButton(.icon))
                 .accessibilityLabel("Season Requests")
                 .accessibilityValue(progress.map { Text("Server download: \($0, format: .percent.precision(.fractionLength(0)))") } ?? title)
                 .help(title)
+                .padding(.trailing, MacHeroButton.spacing)
+                .transition(.opacity)
         } else {
             button
         }
@@ -385,7 +463,9 @@ private struct MacSeriesRequestStatus: View {
             Text("Available on Server")
         } else if availability.status == .partiallyAvailable {
             Text("Partially Available on Server")
-        } else if availability.status == .pending || availability.status == .processing {
+        } else if availability.status == .pending {
+            Text(HeroCTA.awaitingApproval.requestStatusTitle)
+        } else if availability.status == .processing {
             Text("Requested")
         } else {
             Text("Season information is unavailable.")
@@ -413,33 +493,22 @@ private struct MacSeasonRequestSheet: View {
                                             requestAvailability: state.status.availability)
         let selected = seasons.rows.first { $0.id == selection }
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                if selected != nil {
-                    Button("Back", systemImage: "chevron.backward") {
-                        selection = nil
-                        retry = nil
-                        state.clearEpisodes()
-                    }
-                    .labelStyle(.iconOnly).help("Back")
-                    .accessibilityIdentifier("requests-back")
-                }
-                (selected?.macTitle ?? Text("Requests"))
-                    .font(.title2.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
-                Spacer()
+            MacSheetHeader(title: selected?.macTitle ?? Text("Requests"), back: selected == nil ? nil : back) {
                 if state.refreshing || state.submitting {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel(state.submitting ? Text("Requesting…") : Text("Refreshing…"))
                 }
-                Button("Refresh Status", systemImage: "arrow.clockwise") {
+                Button {
                     if selected != nil { retry = UUID() }
                     refresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
                 }
-                .labelStyle(.iconOnly).help("Refresh Status")
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("Refresh Status").help("Refresh Status")
                 .disabled(state.refreshing)
                 .accessibilityIdentifier("requests-refresh")
-                Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            .controlSize(.large).buttonBorderShape(.capsule)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if state.refreshFailed {
@@ -471,6 +540,12 @@ private struct MacSeasonRequestSheet: View {
         .tint(palette.accent)
         .onChange(of: discovery.root?.revision) { dismiss() }
         .onChange(of: discovery.audience) { if discovery.audience != scope { dismiss() } }
+    }
+
+    private func back() {
+        selection = nil
+        retry = nil
+        state.clearEpisodes()
     }
 
     @ViewBuilder
@@ -583,7 +658,8 @@ private struct MacRequestEpisodeRow: View {
                 } else {
                     let still = row.metadata?.stillURL.map { [ArtworkReference.remote($0)] } ?? []
                     MacPosterArtwork(candidates: spoilers.isEnabled && spoilers.mode == .placeholder ? [] : still,
-                                     maxPixels: 220, blurred: spoilers.isEnabled, cornerRadius: 6, glyphSize: 16)
+                                     maxPixels: 220, blurred: spoilers.isEnabled, cornerRadius: 6, glyphSize: 16,
+                                     missingFromLibrary: true)
                 }
             }
             .frame(width: 88, height: 50)

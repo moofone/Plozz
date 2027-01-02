@@ -1,25 +1,8 @@
 import Foundation
 import AetherEngine
 
-/// Positive-only compatibility entry point. Parsing and demuxing belong to
-/// AetherEngine; the adapter owns only its stricter HTTP transport.
-public enum PlozzigenHDR10PlusProbe {
-    public static func probe(url: URL) async -> Bool? {
-        let limits = HDR10PlusProbeLimits()
-        let budget = HDR10PlusProbeBudget(limits: limits)
-        let source = HDR10PlusHTTPRangeSource(url: url, budget: budget)
-        let probe = await PlozzigenStreamProbeExecutor.runDetailProbe(
-            reader: HDR10PlusAVIOReader(source: source, budget: budget),
-            requirements: .hdr10Plus,
-            limits: limits,
-            budget: budget
-        )
-        return probe?.carriesHDR10PlusMetadata == true ? true : nil
-    }
-}
-
-/// A one-shot, bounded HTTP reader. Cursor access is confined to the native
-/// probe queue; cancellation only touches the thread-safe budget and source.
+/// Only the native probe queue may access the cursor. Cancellation may touch only the thread-safe
+/// budget and source.
 final class HDR10PlusAVIOReader: IOReader, @unchecked Sendable {
     let source: any HDR10PlusRangeSource
     let budget: HDR10PlusProbeBudget
@@ -37,8 +20,8 @@ final class HDR10PlusAVIOReader: IOReader, @unchecked Sendable {
         guard let data = source.read(at: position, count: min(Int(size), budget.limits.rangeBytes)),
               data.count <= Int(size), budget.isActive
         else {
-            // Demuxers may recover from a failed read using buffered packets.
-            // Invalid HTTP must invalidate the entire result, not just this read.
+            // Demuxers can recover from read errors using buffered packets, so an
+            // invalid HTTP response must invalidate the entire probe.
             budget.cancel()
             return -1
         }

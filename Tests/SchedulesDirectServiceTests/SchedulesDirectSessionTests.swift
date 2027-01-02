@@ -1,5 +1,6 @@
 import XCTest
 import CoreModels
+import CoreNetworking
 @testable import SchedulesDirectService
 
 final class SchedulesDirectSessionTests: XCTestCase {
@@ -160,5 +161,24 @@ final class SchedulesDirectSessionTests: XCTestCase {
         }
         XCTAssertTrue(refused)
         XCTAssertLessThanOrEqual(fixture.http.requestCount, 20)
+    }
+
+    func testFailedAccountSwitchPreservesPreviousAccountAndLogRedactsTokenHeader() async throws {
+        let fixture = SchedulesDirectFixture()
+        let service = try await signedIn(fixture)
+        fixture.http.replace("/token", "{\"code\":4003,\"message\":\"Invalid user\"}")
+        do {
+            try await service.signIn(username: "Bob", password: "wrong")
+            XCTFail("Expected failed sign-in for second account")
+        } catch SchedulesDirectError.needsAttention {}
+
+        let state = await service.state()
+        XCTAssertTrue(state.isSignedIn)
+        XCTAssertEqual(state.username, "Alice")
+
+        let redacted = PlozzLog.redact(headers: ["token": "secret-sd-token", "Token": "upper-secret", "Accept": "application/json"])
+        XCTAssertEqual(redacted["token"], "<redacted>")
+        XCTAssertEqual(redacted["Token"], "<redacted>")
+        XCTAssertEqual(redacted["Accept"], "application/json")
     }
 }

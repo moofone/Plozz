@@ -82,7 +82,6 @@ final class MacHomeShelves {
         return HomeSectionCatalog(libraries: libraries, serverRows: serverRows, recommendations: recommendations)
     }
 
-    // Layout discovery must not hold up the sidebar, hero or global history feeds.
     func loadServerRows(for root: MacLibrary) async {
         guard root.active, !Task.isCancelled else { return }
         let token = UUID()
@@ -93,7 +92,7 @@ final class MacHomeShelves {
             serverRows = []
         }
         previousRequest = request
-        let accounts = root.customRowAccounts
+        let accounts = root.serverFeedAccounts
         let owners = Set(accounts.map(\.account.id))
         serverRows.removeAll { !owners.contains($0.definition.accountID) }
         let current = { @MainActor [weak self, weak root] in
@@ -210,7 +209,6 @@ final class MacHomeShelves {
 
 extension MacLibrary {
     var serverHomeRequest: MacHomeShelves.ServerRequest {
-        // Resolved defaults are the result of this request, never a trigger for another one.
         let intent = home.visibility.intent
         let selected = (intent.rowCustomization?.availableServerRows ?? []).filter {
             intent.isHomeRowVisible(HomeRowChoice(serverRow: $0))
@@ -239,7 +237,6 @@ extension MacLibrary {
         return HomeSectionIssueResolver.resolve(
             content: content, failures: feeds.rowFailures, visibility: home.visibility, accounts: customRowAccounts
         ).filter { issue in
-            // Custom rows are independent traversals, not absent aggregator responses.
             if issue.choice.collectionSection != nil { return false }
             if case .failed = issue.reason { return true }
             if issue.choice.serverRow != nil { return !shelves.loadingServerRows }
@@ -247,18 +244,28 @@ extension MacLibrary {
         }
     }
 
-    func homePresentations(saved: [MediaItem], issues: [HomeSectionIssue]? = nil) -> [HomePresentationRow] {
+    func homePresentations(saved: [MediaItem], issues: [HomeSectionIssue]? = nil,
+                           loadingRows: Set<HomeRowKind> = []) -> [HomePresentationRow] {
         let visibility = home.visibility
         let libraries = homeLibraries
         var content = HomeContent(continueWatching: continuing, latest: recent, watchlist: saved, libraries: libraries,
                                   mergeLibraries: visibility.mergeLibrariesOnHome, librarySections: shelves.groups(for: libraries),
                                   serverRows: shelves.serverRows)
         content.sectionIssues = issues ?? homeIssues
+        let dropped = DroppedShowsModel.shared
+        if dropped.hasDroppedShows { content = content.excludingDroppedShows(dropped.isDropped) }
+        var pending = loadingRows
+        if !continuing.isEmpty { pending.remove(.continueWatching) }
+        if !recent.isEmpty { pending.remove(.recentlyAdded) }
+        if !saved.isEmpty { pending.remove(.watchlist) }
         let rows = HomeRow.rows(for: content, isLibraryVisible: visibility.isEnabled,
                                 isLibraryTileVisible: visibility.isVisibleOnHome,
-                                isGlobalRowEnabled: visibility.isGlobalRowEnabled)
-        return HomePresentationRow.resolve(rows: rows, content: content, visibility: visibility, upcoming: homeReleases,
-                                           presentation: homePresentation.settings, accounts: customRowAccounts)
+                                isGlobalRowEnabled: visibility.isGlobalRowEnabled, loadingRows: pending)
+        let releases = homeReleases
+        let resolved = HomePresentationRow.resolve(rows: rows, content: content, visibility: visibility, upcoming: releases,
+                                                   presentation: homePresentation.settings, accounts: customRowAccounts)
+        upcoming.recordPresentation(resolved, releases: releases)
+        return resolved
     }
 
     func shelfRequests(discovering: Bool) -> [MacHomeShelves.Request] {

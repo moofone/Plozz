@@ -3,8 +3,19 @@ import CoreModels
 import Foundation
 
 package extension LoadOptions {
+    mutating func applyDolbyVision(_ mode: DolbyVisionProfile7Mode?, convertHDR10Plus: Bool) {
+        preferDualLayerDolbyVision = false
+        foldsDolbyVisionFEL = mode == .felCurves && AetherEngine.OptionalComponent.dolbyVisionFelCurves.isBuiltIn
+        switch mode {
+        case .felCurves: dolbyVisionHandling = foldsDolbyVisionFEL ? .profile7KnownLayers : .profile7MELOnly
+        case .standard: dolbyVisionHandling = .automatic
+        case .hdr10: dolbyVisionHandling = .baseLayerOnlyForProfile7
+        case nil: dolbyVisionHandling = .profile7MELOnly
+        }
+        convertsHDR10PlusToDolbyVision = convertHDR10Plus && !isLive && audioBitstreamPassthroughCodecs.isEmpty
+    }
+
     mutating func applyReadAhead(_ preference: PlaybackReadAhead) {
-        // Explicit presets use four-second segments. The engine enforces its free-space budget.
         switch preference {
         case .automatic: forwardBufferSegments = nil
         case .oneMinute: forwardBufferSegments = 15
@@ -25,17 +36,24 @@ package extension LoadOptions {
               let video = metadata.video, let codec = DecoderTracks.videoCodec(video.codec),
               codec == .h264 || codec == .hevc else { return }
 
-        // Long HEVC keyframe intervals can outlast the startup watchdog even with shorter cuts.
         if codec == .hevc { progressiveSegmentDelivery = true }
         guard !isLive, !sequentialOrigin, request.sourceProvider != .iptv, !request.usesUnidentifiedDiscTimeline,
               !request.item.isTrailer, !request.item.isYouTubeTrailer else { return }
 
-        // Aether bounds only a resumed open, not subsequent range requests.
         boundsResumedHeadFetch = true
-        // Only Automatic scales its segment count to preserve the buffer duration.
-        if forwardBufferSegments == nil, let bitrate = video.bitrate, bitrate >= 16_000_000 {
+        let hasLargeSegments = if let bitrate = video.bitrate {
+            bitrate >= 16_000_000
+        } else {
+            Self.averagesHighBitrate(bytes: metadata.fileSizeBytes, runtime: request.item.runtime)
+        }
+        if forwardBufferSegments == nil, hasLargeSegments {
             vodSegmentDuration = 1
         }
+    }
+
+    private static func averagesHighBitrate(bytes: Int64?, runtime: TimeInterval?) -> Bool {
+        guard let bytes, let runtime, runtime.isFinite, runtime > 0 else { return false }
+        return Double(bytes) * 8 / runtime >= 40_000_000
     }
 
     mutating func applyUpscaling(_ selection: PlaybackVideoUpscaling) {

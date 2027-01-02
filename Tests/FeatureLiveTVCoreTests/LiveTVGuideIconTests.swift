@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreModels
 import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
@@ -99,6 +100,23 @@ final class LiveTVGuideIconTests: XCTestCase {
         )
     }
 
+    func testAGuideIconKeepsTheChannelsReplayAndProviderNumber() throws {
+        let row = LiveTVChannel(
+            id: "app", number: 7, name: "Channel", category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+            replayAvailability: try XCTUnwrap(LiveTVReplayAvailability(retentionDays: 3)), providerNumber: "7.1"
+        )
+        let icon = try XCTUnwrap(URL(string: "https://img.example/g.png"))
+        let guide = LiveTVGuideImport(
+            programs: [], matchedChannelCount: 1, guideChannelCount: 1, programCount: 0,
+            coverageStart: nil, coverageEnd: nil,
+            matches: ["app": LiveTVGuideMatch(guideChannelID: "g", method: .exactID)], guideIcons: ["g": icon]
+        )
+        let result = try XCTUnwrap(LiveTVGuideMatcher.channels([row], withGuideIconsFrom: { _ in guide }).first)
+        XCTAssertEqual(result.guideLogoURL, icon)
+        XCTAssertEqual(result.replayAvailability, row.replayAvailability)
+        XCTAssertEqual(result.providerNumber, "7.1")
+    }
+
     // MARK: Cache
 
     func testGuideIconsSurviveCacheRoundTripAndReopen() async throws {
@@ -143,11 +161,11 @@ final class LiveTVGuideIconTests: XCTestCase {
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
         XCTAssertNotNil(object.removeValue(forKey: "guideLogoURL"))
         let old = try JSONDecoder().decode(
-            LiveTVPrototypeChannel.self, from: JSONSerialization.data(withJSONObject: object)
+            LiveTVChannel.self, from: JSONSerialization.data(withJSONObject: object)
         )
         XCTAssertNil(old.guideLogoURL)
         XCTAssertEqual(old.id, "app")
-        let current = try JSONDecoder().decode(LiveTVPrototypeChannel.self, from: JSONEncoder().encode(value))
+        let current = try JSONDecoder().decode(LiveTVChannel.self, from: JSONEncoder().encode(value))
         XCTAssertEqual(current.guideLogoURL, value.guideLogoURL)
     }
 
@@ -197,12 +215,12 @@ final class LiveTVGuideIconTests: XCTestCase {
             "DupOne.ca@Art": btIcon,
             "DupTwo.ca@Art": f1Icon
         ]
-        let rows: [LiveTVPrototypeChannel] = [
-            LiveTVPrototypeChannel(id: "bt", number: 1, name: "CA EN: BT HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
-            LiveTVPrototypeChannel(id: "f1", number: 2, name: "TV: F1 ᴿᴬᵂ", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "code-ca", number: 3, name: "CA EN: CA", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
-            LiveTVPrototypeChannel(id: "code-hd", number: 4, name: "CA EN: HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
-            LiveTVPrototypeChannel(id: "dup-fx", number: 5, name: "CA EN: FX HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"])
+        let rows: [LiveTVChannel] = [
+            LiveTVChannel(id: "bt", number: 1, name: "CA EN: BT HD", category: "CA| VARIETY EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| VARIETY EN"]),
+            LiveTVChannel(id: "f1", number: 2, name: "TV: F1 ᴿᴬᵂ", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "code-ca", number: 3, name: "CA EN: CA", category: "CA| VARIETY EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| VARIETY EN"]),
+            LiveTVChannel(id: "code-hd", number: 4, name: "CA EN: HD", category: "CA| VARIETY EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| VARIETY EN"]),
+            LiveTVChannel(id: "dup-fx", number: 5, name: "CA EN: FX HD", category: "CA| VARIETY EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| VARIETY EN"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertEqual(matched["bt"], btIcon)
@@ -229,8 +247,8 @@ final class LiveTVGuideIconTests: XCTestCase {
             "ZorroTwo.us@SD": domesticIcon
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "one", number: 1, name: "US: Zorro One HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "two", number: 2, name: "US: Zorro Two HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+            LiveTVChannel(id: "one", number: 1, name: "US: Zorro One HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "two", number: 2, name: "US: Zorro Two HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertEqual(matched["one"], exportIcon, "HQ country resolves even when globalTitles has two URLs")
@@ -251,8 +269,8 @@ final class LiveTVGuideIconTests: XCTestCase {
             "Ambiguous.us@SD": sdIcon
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "quasar", number: 1, name: "US: Different Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "quasartv.us", country: "US"),
-            LiveTVPrototypeChannel(id: "ambig", number: 2, name: "US: Other Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "Ambiguous.us", country: "US")
+            LiveTVChannel(id: "quasar", number: 1, name: "US: Different Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "quasartv.us", country: "US"),
+            LiveTVChannel(id: "ambig", number: 2, name: "US: Other Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "Ambiguous.us", country: "US")
         ]
         XCTAssertNil(LiveTVGuideMatcher().matching(channels: rows, guideChannels: names, trustsGuideIDs: true).assignments["quasar"],
                      "programmes are never inferred from @Art")
@@ -281,9 +299,9 @@ final class LiveTVGuideIconTests: XCTestCase {
             "Zed.ca@SD": shortIcon
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "velvet", number: 1, name: "AT&T: VELVET TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "cobalt", number: 2, name: "US: COBALT TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "zed", number: 3, name: "US: ZED", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+            LiveTVChannel(id: "velvet", number: 1, name: "AT&T: VELVET TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "cobalt", number: 2, name: "US: COBALT TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "zed", number: 3, name: "US: ZED", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertEqual(matched["velvet"], oneIcon)
@@ -299,7 +317,7 @@ final class LiveTVGuideIconTests: XCTestCase {
         let foreignNow = try XCTUnwrap(URL(string: "https://img.example/now.png"))
         let foreignHarbor = try XCTUnwrap(URL(string: "https://img.example/harbor.png"))
         let names: [String: [String]] = [
-            "AdultBox.ca@SD": ["Hard"],
+            "AdultBox.ca@SD": ["Bold"],
             "OneWell.ca@SD": ["One TV"],
             "NowAsia.hk@SD": ["Now TV"],
             "HarborCinema.ca@SD": ["Harbor Cinema"]
@@ -311,10 +329,10 @@ final class LiveTVGuideIconTests: XCTestCase {
             "HarborCinema.ca@SD": foreignHarbor
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "hard", number: 1, name: "24/7: HARD", category: "US| 24/7 COMEDY", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| 24/7 COMEDY"]),
-            LiveTVPrototypeChannel(id: "one", number: 2, name: "AT&T: ONE TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "now", number: 3, name: "AT&T: NOW TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
-            LiveTVPrototypeChannel(id: "harbor", number: 4, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+            LiveTVChannel(id: "hard", number: 1, name: "24/7: BOLD", category: "US| 24/7 COMEDY", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| 24/7 COMEDY"]),
+            LiveTVChannel(id: "one", number: 2, name: "AT&T: ONE TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "now", number: 3, name: "AT&T: NOW TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVChannel(id: "harbor", number: 4, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertNil(matched["hard"], "4-char single word must not cross-match a foreign station")
@@ -338,8 +356,8 @@ final class LiveTVGuideIconTests: XCTestCase {
             "HarborCinema.ca@SD": foreignHarbor
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "flare", number: 1, name: "RK: FLARE TV", category: "US| ROKU", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| ROKU"]),
-            LiveTVPrototypeChannel(id: "harbor", number: 2, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+            LiveTVChannel(id: "flare", number: 1, name: "RK: FLARE TV", category: "US| ROKU", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| ROKU"]),
+            LiveTVChannel(id: "harbor", number: 2, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertNil(matched["flare"], "must not cross-match foreign Flare TV when US already has Flare TV sub-brands")
@@ -357,8 +375,8 @@ final class LiveTVGuideIconTests: XCTestCase {
             "Beacon4.uk@SD": try XCTUnwrap(URL(string: "https://img.example/beacon4.png"))
         ]
         let rows = [
-            LiveTVPrototypeChannel(id: "regional-plus1", number: 1, name: "UK: BEACON 4 SOUTH & EAST +1", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"]),
-            LiveTVPrototypeChannel(id: "regional-base", number: 2, name: "UK: BEACON 4 SOUTH & EAST", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"])
+            LiveTVChannel(id: "regional-plus1", number: 1, name: "UK: BEACON 4 SOUTH & EAST +1", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"]),
+            LiveTVChannel(id: "regional-base", number: 2, name: "UK: BEACON 4 SOUTH & EAST", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"])
         ]
         let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
         XCTAssertEqual(matched["regional-plus1"], plus1Icon)
@@ -380,8 +398,8 @@ final class LiveTVGuideIconTests: XCTestCase {
 
     private func channel(
         id: String, guideID: String?, logoURL: URL? = nil, guideLogoURL: URL? = nil
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 1, name: id, category: "Test", symbol: "tv.fill", accent: 0,
             source: .iptv, tagline: "Test", logoURL: logoURL,
             streamURL: URL(string: "https://example.com/live.m3u8"), guideID: guideID,

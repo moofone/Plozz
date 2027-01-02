@@ -13,15 +13,10 @@ public protocol LiveTVLineupStoring: Sendable {
     func save(inventory: LiveTVLineupInventory) throws
 }
 
-/// One profile's lineup and the last inventory of the provider's list, in `UserDefaults` under the profile's namespace like the
-/// other Live TV preferences. Device-local. An unreadable stored value is reported and never overwritten.
 public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
     static let baseKey = "com.plozz.liveTV.lineup"
-    /// Posted after a lineup is saved, so another editor of the same profile's lineup (Settings, the guide) can reload it. The
-    /// `userInfo` names the store (`storeKey`), never the lineup itself.
     public static let didSave = Notification.Name("com.plozz.liveTV.lineup.didSave")
     public static let storeKey = "store"
-    /// Identifies this profile's lineup in `didSave`.
     public var identity: String { lineupKey }
     private let defaults: UserDefaults
     private let lineupKey: String
@@ -34,14 +29,16 @@ public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
         inventoryKey = SettingsKey.scoped(Self.baseKey + ".inventory", namespace: namespace)
     }
 
+    public static func purge(namespace: String?, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: SettingsKey.scoped(baseKey, namespace: namespace))
+        defaults.removeObject(forKey: SettingsKey.scoped(baseKey + ".inventory", namespace: namespace))
+    }
+
     public func load() throws -> (lineup: LiveTVLineup, inventory: LiveTVLineupInventory)? {
         lock.lock()
         defer { lock.unlock() }
-        // The inventory is a cache of the provider's list: an unreadable one is only a missing one.
         let inventory = (defaults.data(forKey: inventoryKey)).flatMap { try? JSONDecoder().decode(LiveTVLineupInventory.self, from: $0) }
         guard let stored = defaults.object(forKey: lineupKey) else {
-            // Never applied: the standard lineup, still counted from the list the guide last loaded (Settings opens the
-            // sheet before any Apply, and must show the countries and counts the guide's sheet would).
             return inventory.map { (LiveTVLineup.standard, $0) }
         }
         guard let data = stored as? Data, let lineup = try? JSONDecoder().decode(LiveTVLineup.self, from: data) else {
@@ -73,9 +70,8 @@ public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
     }
 }
 
-/// The chips of one sheet section.
 public struct LiveTVLineupChip: Equatable, Identifiable, Sendable {
-    public enum Kind: Equatable, Sendable { case place, group, adult }
+    public enum Kind: Equatable, Sendable { case everyPlace, place, group, adult }
     public let id: String
     public let kind: Kind
     public let title: String
@@ -95,17 +91,14 @@ public enum LiveTVLineupKeep: String, CaseIterable, Sendable {
     case favouritesAndRecents, liveEvents, searchLeftOut
 }
 
-/// My Channels: the saved lineup, the sheet's draft of it, and the inventory the sheet counts from.
-/// Nothing changes until `apply()`; `discard()` (Back) drops the draft.
 @MainActor @Observable
 public final class LiveTVLineupState {
     public private(set) var applied: LiveTVLineup
     public private(set) var inventory: LiveTVLineupInventory
     public private(set) var draft: LiveTVLineup
-    /// Channels the lineup left out of the last import, by name, for Search.
     public private(set) var leftOut: [LiveTVLeftOutChannel] = []
-    /// Set when the saved lineup could not be read or written; the standard lineup stays in force and is not saved over it.
     public private(set) var storeFailed = false
+    @ObservationIgnored public var adultAccess: @MainActor () -> LiveTVAdultAccess? = { nil }
     @ObservationIgnored private let store: (any LiveTVLineupStoring)?
     @ObservationIgnored private var lowercasedLeftOut: [String] = []
 
@@ -131,12 +124,10 @@ public final class LiveTVLineupState {
     }
 
     #if DEBUG
-    /// `-PlozzLiveTVDebugCountryPrefixes CA,US` loads only those countries (the earlier design-test filter, now a lineup).
     private static var debugOverride: LiveTVLineup? {
         debugLineup(from: UserDefaults.standard.string(forKey: "PlozzLiveTVDebugCountryPrefixes") ?? "")
     }
 
-    /// The lineup of a comma-separated country list; "UK" is the United Kingdom (ISO "GB").
     nonisolated static func debugLineup(from raw: String) -> LiveTVLineup? {
         let codes = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
             .filter { !$0.isEmpty }.map { $0 == "UK" ? "GB" : $0 }
@@ -144,10 +135,8 @@ public final class LiveTVLineupState {
     }
     #endif
 
-    // MARK: The sheet
-
     public var hasChanges: Bool { draft != applied }
-    public var draftCount: Int { inventory.keptCount(by: draft) }
+    public var draftCount: Int { inventory.keptCount(by: allowed(draft)) }
     public var totalCount: Int { inventory.total }
 
     public func beginEditing() { draft = applied }
@@ -155,6 +144,12 @@ public final class LiveTVLineupState {
 
     public func togglePlace(_ id: String) {
         if draft.placeIDs.contains(id) { draft.placeIDs.remove(id) } else { draft.placeIDs.insert(id) }
+        draft.includesEveryPlace = draft.placeIDs.isEmpty
+    }
+
+    public func selectEveryPlace() {
+        draft.placeIDs = []
+        draft.includesEveryPlace = true
     }
 
     public func toggleGroup(_ id: String) {
@@ -177,9 +172,6 @@ public final class LiveTVLineupState {
         }
     }
 
-    /// The sections for a search text, as the mockup's `lineupLayout`: countries and regions sorted by count, then (without a
-    /// search) the groups without a country, then Adult. Adult is shown but cannot be switched on: no Parental PIN prompt is
-    /// wired into this page yet, and Adult stays off (see `isAdultAvailable`).
     public func sections(query: String = "", locale: Locale = .current) -> [LiveTVLineupSection] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         func matches(_ title: String) -> Bool { needle.isEmpty || title.lowercased().contains(needle) }
@@ -187,6 +179,12 @@ public final class LiveTVLineupState {
             .filter { matches($0.title) }
             .sorted { ($0.count, $1.title) > ($1.count, $0.title) }
             .map { LiveTVLineupChip(id: $0.code, kind: .place, title: $0.title, count: $0.count, isOn: draft.placeIDs.contains($0.code)) }
+        let placedCount = inventory.codeCounts.values.reduce(0, +) + inventory.regionCounts.values.reduce(0, +)
+        let everyPlace = needle.isEmpty && placedCount > 0 ? [
+            LiveTVLineupChip(
+                id: "every-place", kind: .everyPlace, title: Self.displayString("All countries", locale: locale),
+                count: placedCount, isOn: draft.includesEveryPlace)
+        ] : []
         let regions = LiveTVLineupPlace.regions.compactMap { region -> LiveTVLineupChip? in
             let count = inventory.count(ofRegion: region)
             guard count > 0, matches(region.title) else { return nil }
@@ -196,30 +194,53 @@ public final class LiveTVLineupState {
             let title = $0.id.isEmpty ? Self.displayString("Everything Else", locale: locale) : $0.title
             return LiveTVLineupChip(id: $0.id, kind: .group, title: title, count: $0.count, isOn: draft.keepsGroup($0.id))
         } : []
-        let adult = needle.isEmpty && inventory.adultCount > 0 ? [
-            LiveTVLineupChip(id: "adult", kind: .adult, title: "Adult", count: inventory.adultCount, isOn: draft.includesAdult)
+        let access = adultAccess()
+        let adult = needle.isEmpty && inventory.adultCount > 0 && access != nil && access?.status != .kidsProfile ? [
+            LiveTVLineupChip(id: "adult", kind: .adult, title: "Adult", count: inventory.adultCount, isOn: isAdultOn)
         ] : []
         return [
-            LiveTVLineupSection(kind: .countries, title: "Countries", chips: countries),
+            LiveTVLineupSection(kind: .countries, title: "Countries", chips: everyPlace + countries),
             LiveTVLineupSection(kind: .regions, title: "Regions", chips: regions),
             LiveTVLineupSection(kind: .withoutCountry, title: "Without a Country", chips: groups),
             LiveTVLineupSection(kind: .adult, title: "Adult", chips: adult)
         ].filter { !$0.chips.isEmpty }
     }
 
-    /// Adult can be listed but not turned on until a Parental PIN prompt guards it.
-    public var isAdultAvailable: Bool { false }
+    public var isAdultOn: Bool { allowed(draft).includesAdult }
+
+    public func turnOnAdult(parentalPIN pin: String) -> Bool {
+        guard let approval = adultAccess()?.approval(parentalPIN: pin) else { return false }
+        draft.includesAdult = true
+        draft.adultApproval = approval
+        return true
+    }
+
+    public var loadedLineup: LiveTVLineup { allowed(applied) }
+
+    private func allowed(_ lineup: LiveTVLineup) -> LiveTVLineup {
+        lineup.includesAdult || lineup.adultApproval != nil ? lineup.allowing(adultAccess()) : lineup
+    }
+
+    public func removeLapsedAdult() {
+        guard let access = adultAccess() else { return }
+        let lineup = applied.allowing(access)
+        guard lineup != applied else { return }
+        do { try store?.save(lineup: lineup) } catch { storeFailed = true }
+        draft = draft.allowing(access)
+        applied = lineup
+    }
 
     public func toggle(_ chip: LiveTVLineupChip) {
         switch chip.kind {
+        case .everyPlace: selectEveryPlace()
         case .place: togglePlace(chip.id)
         case .group: toggleGroup(chip.id)
-        case .adult: break
+        case .adult:
+            draft.includesAdult = false
+            draft.adultApproval = nil
         }
     }
 
-    /// Re-reads the saved lineup after another editor saved it (`LiveTVLineupStore.didSave` for `storeIdentity`). An unedited draft
-    /// follows it. Returns whether the applied lineup changed (a new import is then due).
     public func reloadSaved() -> Bool {
         guard let store, let stored = try? store.load() else { return false }
         if stored.inventory != .empty, stored.inventory != inventory { inventory = stored.inventory }
@@ -229,12 +250,12 @@ public final class LiveTVLineupState {
         return true
     }
 
-    /// The saved lineup's identity in `LiveTVLineupStore.didSave`, or nil without a store.
     public var storeIdentity: String? { (store as? LiveTVLineupStore)?.identity }
 
-    /// Saves the draft. Returns whether the lineup changed (a new import is then due). A failed save changes nothing.
     @discardableResult
     public func apply() -> Bool {
+        if applied.includesAdult || draft.includesAdult, adultAccess() == nil { return false }
+        draft = allowed(draft)
         guard draft != applied else { return false }
         if let store {
             do { try store.save(lineup: draft) } catch {
@@ -246,17 +267,13 @@ public final class LiveTVLineupState {
         return true
     }
 
-    // MARK: The import
-
-    /// Records what the last import found. Counts every row of the provider's list, loaded or not.
     public func record(inventory: LiveTVLineupInventory, leftOut: [LiveTVLeftOutChannel]) {
         self.inventory = inventory
         self.leftOut = leftOut
         lowercasedLeftOut = leftOut.map { $0.name.lowercased() }
-        try? store?.save(inventory: inventory)
+        if inventory != .empty { try? store?.save(inventory: inventory) }
     }
 
-    /// Left-out channels whose name contains the text (name index only; at most `limit`).
     public func leftOutChannels(matching query: String, limit: Int = 30) -> [LiveTVLeftOutChannel] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard applied.searchesLeftOut, needle.count >= 2 else { return [] }
@@ -268,7 +285,6 @@ public final class LiveTVLineupState {
         return found
     }
 
-    /// A saved Smart Guide whose country is no longer in the lineup, as the mockup words it.
     public func missingCountryNotice(forTagIDs tagIDs: [String]) -> String? {
         missingCountryNoticeResource(forTagIDs: tagIDs).map { Self.displayString($0, locale: .current) }
     }

@@ -34,9 +34,6 @@ settings:
     # when set (mirrors the CURRENT_PROJECT_VERSION bake). Kept OUT of git — the
     # DSN is supplied via the untracked .env.fastlane / environment, never here.
     PLOZZ_SENTRY_DSN: ""
-    # CloudKit container for local builds signed with another team (e.g. iCloud.com.moofone.Plozz with
-    # App/Resources/Plozz.personal.entitlements). Empty: the shipping iCloud.com.thatcube.Plozz.
-    PLOZZ_CLOUD_CONTAINER: ""
     # Release channel this binary was built for ("testflight" / "production").
     # Empty for local/device builds, which fall back to runtime detection.
     # tools/generate-project.sh bakes the PLOZZ_RELEASE_CHANNEL env var here; the
@@ -45,6 +42,8 @@ settings:
     # (a receipt is only written after a purchase) — so a TestFlight build could
     # read as production and silently default crash reporting OFF.
     PLOZZ_RELEASE_CHANNEL: ""
+    # Optional custom CloudKit container identifier for local builds signed with another team.
+    PLOZZ_CLOUD_CONTAINER: ""
     # Stable id of the release-notes catalog entry shipped in a TestFlight/App
     # Store binary. Local builds leave it empty and never show update notes.
     PLOZZ_RELEASE_ID: ""
@@ -84,13 +83,24 @@ targets:
   PlozzMac:
     type: application
     platform: macOS
+    postBuildScripts:
+      - &releaseStrings
+        name: Compile Release app localizations
+        script: |
+          if [ "$CONFIGURATION" = Release ]; then
+            python3 "$SRCROOT/tools/compile-localizations.py" app
+          fi
+        basedOnDependencyAnalysis: false
     deploymentTarget: "15.0"
     sources:
       - path: App/PlozzMac
+        excludes:
+          - Info.plist
       - path: App/Shared/PlozzVideoIntents.swift
       - path: App/Shared/MediaVoiceIntents.swift
       - path: App/Shared/AudioSchemas.swift
-      - path: App/Resources/ReleaseNotes.json
+      - path: ${PLOZZ_MAC_NOTES_PATH}
+      - path: App/Resources/CommunityAssets.xcassets
       - path: Sources/CoreUI/Resources/BrandAssets.xcassets
       - path: Sources/CoreUI/Resources/ProviderAssets.xcassets
       - path: Sources/CoreUI/Resources/RatingAssets.xcassets
@@ -108,6 +118,7 @@ targets:
         PlozzReleaseChannel: "$(PLOZZ_RELEASE_CHANNEL)"
         PlozzReleaseID: "$(PLOZZ_RELEASE_ID)"
         PlozzReleaseVersion: "$(PLOZZ_RELEASE_VERSION)"
+        PlozzInsightsPolicyReady: true
         PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
         LSApplicationCategoryType: public.app-category.entertainment
         MDBListDeviceClientID: "$(MDBLIST_DEVICE_CLIENT_ID)"
@@ -127,10 +138,12 @@ targets:
         LastFmSharedSecret: "$(LASTFM_SHARED_SECRET)"
         OMDBAPIKey: "$(OMDB_API_KEY)"
         TVDBAPIKey: "$(TVDB_API_KEY)"
+        FanartAPIKey: "$(FANART_API_KEY)"
         TMDBBearerToken: "$(TMDB_BEARER_TOKEN)"
         TMDBProxyBaseURL: "$(TMDB_PROXY_BASE_URL)"
         NSLocalNetworkUsageDescription: "Plozz uses your local network to connect to your media server or network shares and to find nearby devices for setup."
         NSBonjourServices:
+          - _jellyfin._tcp
           - _emby._tcp
           - _smb._tcp
           - _nfs._tcp
@@ -145,7 +158,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(PLOZZ_MAC_APP_ID)"
         CODE_SIGN_ENTITLEMENTS: App/PlozzMac/PlozzMac.entitlements
-        PRODUCT_NAME: PlozzMac
+        PRODUCT_NAME: Plozz
+        PRODUCT_MODULE_NAME: PlozzMac
+        STRINGS_FILE_OUTPUT_ENCODING: binary
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: ""
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
@@ -153,6 +168,9 @@ targets:
         ENABLE_USER_SELECTED_FILES: readonly
         ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
         ENABLE_INCOMING_NETWORK_CONNECTIONS: YES
+      configs: &appLocalizationSettings
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Localizable.xcstrings"
     configFiles:
       Debug: Config/Secrets.xcconfig
       Release: Config/Secrets.xcconfig
@@ -177,6 +195,7 @@ targets:
       - path: Tests/DownloadPresentationSupport
       - path: Tests/FeatureHomeCoreTests/DiscoverBrowseModelTests.swift
       - path: Tests/AppRuntimeTests/DiscoverRuntimeTests.swift
+      - path: Tests/AppRuntimeTests/SeerCredentialSyncTests.swift
       - path: Tests/SeerServiceTests/SeerRecordingHTTPClient.swift
       - path: Tests/SeerServiceTests/SeerAccountConnectionsTests.swift
       - path: Tests/SeerServiceTests/SeerBrowseTests.swift
@@ -241,7 +260,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz.MacTests
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: ""
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PlozzMac.app/Contents/MacOS/PlozzMac"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Plozz.app/Contents/MacOS/Plozz"
         OTHER_LDFLAGS: "$(inherited) -framework AetherEngine"
         BUNDLE_LOADER: "$(TEST_HOST)"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"
@@ -256,6 +275,7 @@ targets:
         script: '"$SRCROOT/tools/prepare-frame-ass-engine.sh" --verify-only'
         basedOnDependencyAnalysis: false
     postBuildScripts:
+      - *releaseStrings
       - name: Embed disc runtime
         script: python3 "$SRCROOT/tools/embed-disc-runtime.py"
         basedOnDependencyAnalysis: false
@@ -297,15 +317,15 @@ targets:
         # How Siri and VoiceOver say and hear the name. Without these, Siri does not
         # recognise "Plozz" (it hears "plus") and no App Shortcut phrase can match.
         # tvOS refuses to install a bundle with more than 3 alternative names.
-        CFBundleSpokenName: Plause
+        CFBundleSpokenName: Plahz
         INAlternativeAppNames:
-          # One per way people say the vowel: "plaw", "ploh", "plah".
-          - INAlternativeAppName: Plause
-            INAlternativeAppNamePronunciationHint: plawz
-          - INAlternativeAppName: Plohz
-            INAlternativeAppNamePronunciationHint: plohz
-          - INAlternativeAppName: Plahz
+          # The right way, rhyming with "Oz", then what it is often heard as.
+          - INAlternativeAppName: Ploz
             INAlternativeAppNamePronunciationHint: plahz
+          - INAlternativeAppName: Pluhz
+            INAlternativeAppNamePronunciationHint: pluhz
+          - INAlternativeAppName: Plooz
+            INAlternativeAppNamePronunciationHint: plooz
         # tvOS expects image-stack names here. actool's alternate-icon setting
         # emits the dictionary used by iOS, which Apple rejects on tvOS.
         CFBundleIcons:
@@ -330,11 +350,12 @@ targets:
         # Plozz only uses standard/exempt encryption (HTTPS/TLS, SMB) and no
         # custom cryptography, so it qualifies for the exemption (value NO).
         ITSAppUsesNonExemptEncryption: false
+        PlozzCloudContainer: "$(PLOZZ_CLOUD_CONTAINER)"
         # Opt-in crash-reporting DSN, read at runtime by CrashReporting. Resolves
         # from the PLOZZ_SENTRY_DSN build setting (empty unless baked in), so
         # builds without a DSN never send anything.
+        PlozzInsightsPolicyReady: true
         PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
-        PlozzCloudContainer: "$(PLOZZ_CLOUD_CONTAINER)"
         # Build-time release channel, authoritative over receipt sniffing. Empty
         # for local builds, which fall back to runtime detection.
         PlozzReleaseChannel: "$(PLOZZ_RELEASE_CHANNEL)"
@@ -419,6 +440,7 @@ targets:
         # default (e.g. a contributor without the key), which disables the TVDB tier
         # and leaves the keyless providers powering enrichment. Attribution required.
         TVDBAPIKey: "$(TVDB_API_KEY)"
+        FanartAPIKey: "$(FANART_API_KEY)"
         OpenSubtitlesAPIKey: "$(OPENSUBTITLES_API_KEY)"
         # Public client ID for secretless PKCE/device-code OAuth.
         # Config/Secrets.local.xcconfig supplies the registration-specific value.
@@ -430,8 +452,6 @@ targets:
         # from MAL_CLIENT_ID build setting (gitignored Config/Secrets.local.xcconfig).
         # Empty by default, which disables MAL sync.
         MALClientID: "$(MAL_CLIENT_ID)"
-        OMDBAPIKey: "$(OMDB_API_KEY)"
-        TMDBBearerToken: "$(TMDB_BEARER_TOKEN)"
         # Simkl client ID for watch tracking. Register at simkl.com/apps.
         # No client secret: Simkl's rules forbid embedding one in code that ships
         # to a device, and the PIN flow Plozz uses never needs it.
@@ -513,6 +533,7 @@ targets:
         # display-mode switch), so the linker's default `-dead_strip_dylibs`
         # otherwise drops it and the selector is unrecognized at runtime (crash).
         OTHER_LDFLAGS: "-Wl,-needed_framework,AVKit"
+      configs: *appLocalizationSettings
     configFiles:
       Debug: Config/Secrets.xcconfig
       Release: Config/Secrets.xcconfig
@@ -561,6 +582,7 @@ targets:
     type: application
     platform: iOS
     postBuildScripts:
+      - *releaseStrings
       - name: Embed disc runtime
         script: python3 "$SRCROOT/tools/embed-disc-runtime.py"
         basedOnDependencyAnalysis: false
@@ -587,20 +609,21 @@ targets:
         # How Siri and VoiceOver say and hear the name. Without these, Siri does not
         # recognise "Plozz" (it hears "plus") and no App Shortcut phrase can match.
         # tvOS refuses to install a bundle with more than 3 alternative names.
-        CFBundleSpokenName: Plause
+        CFBundleSpokenName: Plahz
         INAlternativeAppNames:
-          # One per way people say the vowel: "plaw", "ploh", "plah".
-          - INAlternativeAppName: Plause
-            INAlternativeAppNamePronunciationHint: plawz
-          - INAlternativeAppName: Plohz
-            INAlternativeAppNamePronunciationHint: plohz
-          - INAlternativeAppName: Plahz
+          # The right way, rhyming with "Oz", then what it is often heard as.
+          - INAlternativeAppName: Ploz
             INAlternativeAppNamePronunciationHint: plahz
+          - INAlternativeAppName: Pluhz
+            INAlternativeAppNamePronunciationHint: pluhz
+          - INAlternativeAppName: Plooz
+            INAlternativeAppNamePronunciationHint: plooz
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
-        PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
         PlozzCloudContainer: "$(PLOZZ_CLOUD_CONTAINER)"
+        PlozzInsightsPolicyReady: true
+        PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
         PlozzReleaseChannel: "$(PLOZZ_RELEASE_CHANNEL)"
         PlozzReleaseID: "$(PLOZZ_RELEASE_ID)"
         PlozzReleaseVersion: "$(PLOZZ_RELEASE_VERSION)"
@@ -613,6 +636,9 @@ targets:
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default Configuration
+            UIWindowSceneSessionRoleExternalDisplayNonInteractive:
+              - UISceneConfigurationName: Plozz Video
+                UISceneDelegateClassName: PlozzExternalDisplaySceneDelegate
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneClassName: CPTemplateApplicationScene
                 UISceneConfigurationName: Plozz CarPlay
@@ -684,6 +710,7 @@ targets:
         # the Apple TV looked fine — roughly half of a mainstream library rendered
         # blank with no error anywhere.
         TVDBAPIKey: "$(TVDB_API_KEY)"
+        FanartAPIKey: "$(FANART_API_KEY)"
         OpenSubtitlesAPIKey: "$(OPENSUBTITLES_API_KEY)"
         LastFmAPIKey: "$(LASTFM_API_KEY)"
         LastFmSharedSecret: "$(LASTFM_SHARED_SECRET)"
@@ -723,6 +750,7 @@ targets:
         # Keep the static Shortcuts inventory aligned with the mobile music runtime.
         PLOZZ_MUSIC_INTENTS_testflight: PLOZZ_MUSIC_INTENTS
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(PLOZZ_MUSIC_INTENTS_$(PLOZZ_RELEASE_CHANNEL))"
+      configs: *appLocalizationSettings
     configFiles:
       Debug: Config/Secrets.xcconfig
       Release: Config/Secrets.xcconfig
@@ -749,11 +777,15 @@ targets:
           - "*.entitlements"
       - path: Sources/CoreModels/HomeWidgetSnapshot.swift
       - path: Sources/SharedRendering/ReleaseDayMark.swift
-      - path: App/Resources/Localizable.xcstrings
       - path: App/Privacy/Widgets/PrivacyInfo.xcprivacy
         buildPhase: resources
+    postBuildScripts: &widgetLocalization
+      - name: Compile widget localizations
+        script: python3 "$SRCROOT/tools/compile-localizations.py" widget
+        basedOnDependencyAnalysis: false
     settings:
       base:
+        SWIFT_EMIT_LOC_STRINGS: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz${PLOZZ_ID_SUFFIX}.Widgets
         PRODUCT_NAME: PlozzWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -770,8 +802,10 @@ targets:
     platform: macOS
     deploymentTarget: "15.0"
     sources: *homeWidgetSources
+    postBuildScripts: *widgetLocalization
     settings:
       base:
+        SWIFT_EMIT_LOC_STRINGS: YES
         PRODUCT_BUNDLE_IDENTIFIER: "$(PLOZZ_MAC_APP_ID).Widgets"
         TARGETED_DEVICE_FAMILY: ""
         INFOPLIST_FILE: Widgets/Info.plist
@@ -791,6 +825,8 @@ targets:
         basedOnDependencyAnalysis: false
     sources:
       - path: Tests/FocusHost
+      - path: Tests/SubtitlePresentationSupport/Fixtures/active-picture.webm
+        buildPhase: resources
       - path: App/Resources/HDMITests
         type: folder
         buildPhase: resources
@@ -821,7 +857,8 @@ targets:
       - path: App/Resources/ReleaseNotes.json
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz.FocusHost
+        # The suffix lets two builds sit side by side for a comparison; normally empty.
+        PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz.FocusHost$(PLOZZ_BENCHMARK_SUFFIX)
         # Match the bundle suffix used by XCTest hitch collection; validate with the fixture's positive control.
         EXECUTABLE_NAME: FocusHost
         GENERATE_INFOPLIST_FILE: YES
@@ -876,6 +913,7 @@ targets:
       properties:
         NSLocalNetworkUsageDescription: "The live onboarding test discovers the selected media server on your local network."
         NSBonjourServices:
+          - _jellyfin._tcp
           - _emby._tcp
           - ${PLOZZ_PAIRING_SERVICE_TYPE}
         NSMotionUsageDescription: "Plozz uses device motion to follow your phone's landscape direction during playback."
@@ -939,8 +977,10 @@ targets:
       - path: Tests/CoreUITests/DetailHeaderMetadataRowTests.swift
       - path: Tests/CoreUITests/EdgeFadeMaskTests.swift
       - path: Tests/CoreUITests/PlozzStartupLogoTests.swift
+      - path: Tests/CoreUITests/NowPlayingSessionTests.swift
       - path: Tests/EnginePlozzigenTests/SpatialAudioLayoutPreferenceTests.swift
       - path: Tests/FeaturePlaybackTests/NativePlaybackLifecycleTests.swift
+      - path: Tests/FeaturePlaybackTests/LiveChannelExternalPlaybackPolicyTests.swift
       - path: Tests/FeaturePlaybackTests/PlayerVideoZoomTests.swift
       - path: Tests/FeaturePlaybackTests/PlayerViewModelEOFTests.swift
       - path: Tests/FeaturePlaybackTests/VideoNowPlayingCoordinatorTests.swift
@@ -950,7 +990,7 @@ targets:
       - path: Tests/FeaturePlaybackTests/SubtitleTrackControllerTests.swift
       - path: Tests/CoreModelsTests/SeriesTrackPreferenceStoreTests.swift
       - path: Tests/FeatureLiveTVCoreTests/LiveTVPlaybackCoordinatorTests.swift
-      - path: Tests/FeatureLiveTVTests/LiveTVGuideRowLayoutTests.swift
+      - path: Tests/FeatureLiveTVTests/UpstreamiOS/LiveTVGuideRowLayoutTests+iOS.swift
       - path: Tests/CoreModelsTests/SettingsHydrationTests.swift
       - path: Tests/CoreModelsTests/DiscPlaybackTests.swift
       - path: Tests/CoreModelsTests/PlaybackOrientationSettingsTests.swift
@@ -1026,6 +1066,7 @@ targets:
       - path: Sources
         includes:
           - "**/TrackerConnectedStatus.swift"
+          - "**/PersonalRatingMenu.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz.MacOffscreenTests
@@ -1103,6 +1144,7 @@ targets:
     platform: tvOS
     sources:
       - path: Tests/HomeRemoteTests
+      - path: Tests/FocusHost/LibraryScrollBenchmarkPhase.swift
       - path: Tests/TrackingPresentationSupport/TrackerHistoryImportInteractionTests.swift
       - path: Tests/HomePresentationSupport/DetailSelectionInteractionTests.swift
       - path: Tests/HomePresentationSupport/ContentRefreshReturnInteractionTests.swift
@@ -1138,6 +1180,7 @@ targets:
       - path: Tests/FeaturePlaybackTests/ContinueWatchingSelectionTests.swift
       - path: Tests/CoreUITests/DetailInformationPreviewTests.swift
       - path: Tests/CoreUITests/ChannelLogoArtworkTests.swift
+      - path: Tests/CoreUITests/SyntheticLogo.swift
       - path: Tests/EnginePlozzigenTests/SpatialAudioLayoutPreferenceTests.swift
       - path: Tests/HomePresentationSupport
         excludes: ["ContentRefreshReturnFixture.swift", "ContentRefreshReturnInteractionTests.swift", "DetailSelectionFixture.swift", "DetailSelectionInteractionTests.swift"]
@@ -1344,19 +1387,3 @@ schemes:
         PlozziOS: all
     run:
       config: Debug
-  Plozz Live TV Prototype:
-    build:
-      targets:
-        Plozz: all
-    run:
-      config: Debug
-      commandLineArguments:
-        --live-tv-prototype: true
-  PlozziOS Live TV Prototype:
-    build:
-      targets:
-        PlozziOS: all
-    run:
-      config: Debug
-      commandLineArguments:
-        --live-tv-prototype: true

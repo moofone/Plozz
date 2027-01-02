@@ -198,8 +198,14 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(400))
         let image = DetailTransitionSnapshot.image(of: window)
         let request = textRequest()
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        let visible = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let pixels = try XCTUnwrap(image.cgImage)
+        try VNImageRequestHandler(cgImage: pixels).perform([request])
+        let focusedRow = try XCTUnwrap(focusFrame(in: window))
+            .applying(CGAffineTransform(scaleX: image.scale, y: image.scale)).integral
+        let focusedText = textRequest()
+        try VNImageRequestHandler(cgImage: XCTUnwrap(pixels.cropping(to: focusedRow))).perform([focusedText])
+        let visible = ((request.results ?? []) + (focusedText.results ?? []))
+            .compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
         for fact in ["Extended", "4K", "42 GB", "English", "+1", "HEVC", "TrueHD", "80 Mbps", "2h", "GROUP.mkv"] {
             XCTAssertTrue(visible.localizedCaseInsensitiveContains(fact), "Missing detail version fact \(fact): \(visible)")
         }
@@ -274,7 +280,6 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
         let crop = focusedFrame.applying(CGAffineTransform(scaleX: image.scale, y: image.scale)).integral
         let focusedPixels = try XCTUnwrap(pixels.cropping(to: crop))
         let focusedText = textRequest()
-        // The full-frame OCR pass can miss small format text; keep the same pixels and scope a second pass.
         try VNImageRequestHandler(cgImage: focusedPixels).perform([focusedText])
         let visibleText = ((text.results ?? []) + (focusedText.results ?? []))
             .compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
@@ -323,7 +328,6 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
         var minX = width, maxX = -1, minY = height, maxY = -1
-        // The fixture is black outside the glass; ignore its faint outer shadow.
         for y in 0..<height {
             for x in 0..<width {
                 let index = (y * width + x) * 4

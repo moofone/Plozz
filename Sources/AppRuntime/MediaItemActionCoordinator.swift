@@ -1,18 +1,7 @@
 import Foundation
 import CoreModels
 import CoreNetworking
-import SeerService
 
-/// App-level handler behind every card's press-and-hold menu.
-///
-/// It is the one place that knows how to turn a `MediaItem` (tagged with its
-/// owning `sourceAccountID`) back into a concrete provider, perform the chosen
-/// action against the server, and tell visible screens to refresh. Cards reach
-/// it through the SwiftUI environment (`\.mediaItemActionHandler`) so no closure
-/// has to be threaded through every row and grid.
-///
-/// Resolution is always live through injected app-runtime seams so account and
-/// profile changes are picked up without rebuilding the handler.
 @MainActor
 public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryRemovalSyncHandling {
     private let providerResolver: (String?) -> (any MediaProvider)?
@@ -26,16 +15,18 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
     private let primaryAccountID: () -> String?
     private let crossServerWatchSyncEnabled: () -> Bool
     private let trackerOnlyWatchHistory: () -> Bool
+    private let trackerHistory: () -> TrackerWatchHistory?
+    private let activeNamespace: () -> String?
+    private let refreshGeneration: (String, String?) -> Int?
     private let scopedHistoryOutbox: (String?) -> HistoryRemovalSyncHandling.Destination?
 
     public func historyRemovalDestination(namespace: String?) -> HistoryRemovalSyncHandling.Destination? {
         crossServerWatchSyncEnabled() && !trackerOnlyWatchHistory() ? scopedHistoryOutbox(namespace) : nil
     }
     private let enqueueWatchMutation: (WatchMutation) -> Void
-    private let trackerHistoryEdit: (MediaItem, Bool, Date) -> TrackerHistoryEdit?
+    private let trackerHistoryEdits: (MediaItem, Bool, Date) -> [TrackerHistoryEdit]
     private let universalWatchlistEnabled: () -> Bool
     private let watchlistMembership: (MediaItem) -> Bool
-    /// A cheap value that changes whenever anything membership depends on changes.
     private let watchlistMembershipRevision: () -> UInt64
     private let performUniversalWatchlist:
         @MainActor (Bool, MediaItem) async -> Bool
@@ -50,81 +41,25 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
     private let rehydratePersistedArtworkItems:
         ([MediaItem]) -> [MediaItem]
     private let seedLegacyUniversalWatchlist: ([MediaItem]) async -> Void
-    /// Current offline state for an item, or `nil` on a surface without download
-    /// capability. Injected as a closure so AppRuntime needn't depend on
-    /// MediaDownloads — and so tvOS, which has no downloads, simply omits it.
-    /// Cached provider CAPABILITIES per account id.
-    ///
-    /// Building a menu needs only three `is` checks, but `providerResolver`
-    /// constructs a live provider — which reads the Keychain, JSON-decodes the
-    /// persisted account list, and loads credential-journal state. SwiftUI calls
-    /// `actions(for:)` from every card's `body`, so during a scroll that ran per
-    /// card per frame: a Time Profiler capture on iPad put
-    /// `MediaItemActionCoordinator.actions(for:context:)` in 27% of all samples,
-    /// with `AccountPersisting.token(for:)` alone at 24.6%.
-    ///
-    /// Capabilities are a property of the account's provider TYPE, so they can't
-    /// change without the account set changing — `invalidateCapabilityCache()`
-    /// covers that.
     private var capabilityCache: [String: ProviderCapabilities] = [:]
 
-    /// Cached watchlist MEMBERSHIP per item, for the same reason as the capability
-    /// cache above and on exactly the same hot path.
-    ///
-    /// Answering "is this watchlisted" resolves the item's universal identity, which
-    /// walks the identity index's transitive component graph and builds alias
-    /// evidence. That is fine once per item; it is not fine per card per frame, which
-    /// is what `actions(for:)` runs at. Measured on the Apple TV before this cache:
-    /// sustained 200–500 ms main-thread stalls on an idle Home with the view body
-    /// re-evaluating 1–6 times a second.
-    ///
-    /// Keyed by the item's own coordinates — cheap and stable — and thrown away
-    /// wholesale whenever the identity index, the alias ledger or the watchlist
-    /// changes, so a heart can never be answered from a stale world.
+    /// Card rendering asks every frame. Cache by cheap item coordinates to avoid walking the
+    /// alias graph, but invalidate on index, alias or watchlist changes.
     private var membershipCache: [String: Bool] = [:]
     private var membershipRevision: UInt64?
     private var watchlistChangeObserver: (any NSObjectProtocol)?
 
-    /// The watchlist state the viewer has most recently ASKED for, per title,
-    /// while the durable write catches up.
-    ///
-    /// The button has to answer the moment it is pressed, and the truth it would
-    /// otherwise read cannot: `performUniversalWatchlist` awaits the alias ledger,
-    /// which is an actor hop and a durable write, and only then announces. Brandon
-    /// measured the gap at 2-3 seconds — the toast said "Removed" while the button
-    /// still read Added.
-    ///
-    /// So membership answers from intent while one is recorded. This is not the
-    /// button lying: a press the app has accepted and is committed to completing
-    /// is part of the state, and the write below is what makes it true. The intent
-    /// is dropped the moment the durable read agrees, and reverted if the write
-    /// fails, so the two can never end up disagreeing silently.
     private var watchlistIntents: [String: Bool] = [:]
     private var watchlistFailureFeedback: [String: @MainActor () -> Void] = [:]
 
-    /// Titles with a write in flight. One writer per title, so a burst of presses
-    /// cannot interleave: without this, two taps race two `resolveOrCreate` +
-    /// write sequences that can land out of order and leave the durable state on
-    /// the LOSING press. The writer re-reads ``watchlistIntents`` after each pass
-    /// and keeps going until it has written what the viewer last asked for.
+    /// Serialize writes per title and reread intent after each await so rapid presses cannot
+    /// commit out of order.
     private var watchlistWriters: Set<String> = []
 
-    /// Watchlist notifications this coordinator is itself about to cause.
-    ///
-    /// A successful local write posts `universalWatchlistDidChange`, and the
-    /// observer below answers that by discarding the whole membership memo. For
-    /// a change we made ourselves that is pure waste — we already patched the one
-    /// entry that moved — and it is expensive waste, because every remaining entry
-    /// then has to be resolved again from cold while the viewer waits for the
-    /// button to move. Our own echo is counted here and skipped; a change from
-    /// anywhere else still discards the memo, which is what that observer is for.
+    /// A successful local write posts one change before returning. Skip only that echo because
+    /// we patch its cache entry; external changes invalidate the whole cache.
     private var expectedSelfWatchlistNotifications = 0
 
-    /// The key both the read and the write use to talk about one title. Shared
-    /// deliberately: the last three watchlist defects were all one truth reached
-    /// by two paths that derived their key differently.
-    /// How long a written-and-confirmed intent may outlive a durable read that
-    /// still disagrees with it, before the read wins anyway.
     private static let watchlistIntentGrace: TimeInterval = 5
 
     private static func membershipKey(_ item: MediaItem) -> String {
@@ -140,7 +75,7 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
     private let downloadState: (MediaItem) -> MediaItemDownloadState??
     private let performDownloadAction: (MediaItemAction, MediaItem) -> Void
     private let makeActionConfirmation: @MainActor () -> (@MainActor () -> Void)
-    /// Acknowledge the press now; invoke the returned feedback only if saving fails.
+    private let droppedShows: DroppedShowsModel?
     private let makeWatchlistFailureFeedback: @MainActor () -> (@MainActor () -> Void)
 
     public init(
@@ -154,9 +89,12 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         primaryAccountID: @escaping () -> String?,
         crossServerWatchSyncEnabled: @escaping () -> Bool,
         trackerOnlyWatchHistory: @escaping () -> Bool = { false },
+        trackerHistory: @escaping () -> TrackerWatchHistory? = { nil },
+        activeNamespace: @escaping () -> String? = { nil },
+        refreshGeneration: @escaping (String, String?) -> Int? = { _, _ in 0 },
         scopedHistoryOutbox: @escaping (String?) -> HistoryRemovalSyncHandling.Destination? = { _ in nil },
         enqueueWatchMutation: @escaping (WatchMutation) -> Void,
-        trackerHistoryEdit: @escaping (MediaItem, Bool, Date) -> TrackerHistoryEdit? = { _, _, _ in nil },
+        trackerHistoryEdits: @escaping (MediaItem, Bool, Date) -> [TrackerHistoryEdit] = { _, _, _ in [] },
         universalWatchlistEnabled: @escaping () -> Bool = { false },
         watchlistMembership: @escaping (MediaItem) -> Bool = { _ in false },
         watchlistMembershipRevision: @escaping () -> UInt64 = { 0 },
@@ -183,9 +121,11 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         downloadState: @escaping (MediaItem) -> MediaItemDownloadState?? = { _ in nil },
         performDownloadAction: @escaping (MediaItemAction, MediaItem) -> Void = { _, _ in },
         makeActionConfirmation: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
-        makeWatchlistFailureFeedback: @escaping @MainActor () -> (@MainActor () -> Void) = { {} }
+        makeWatchlistFailureFeedback: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
+        droppedShows: DroppedShowsModel? = nil
     ) {
         self.providerResolver = providerResolver
+        self.droppedShows = droppedShows
         self.makeActionConfirmation = makeActionConfirmation
         self.makeWatchlistFailureFeedback = makeWatchlistFailureFeedback
         self.providerCapabilityResolver = providerCapabilityResolver
@@ -193,9 +133,12 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         self.primaryAccountID = primaryAccountID
         self.crossServerWatchSyncEnabled = crossServerWatchSyncEnabled
         self.trackerOnlyWatchHistory = trackerOnlyWatchHistory
+        self.trackerHistory = trackerHistory
+        self.activeNamespace = activeNamespace
+        self.refreshGeneration = refreshGeneration
         self.scopedHistoryOutbox = scopedHistoryOutbox
         self.enqueueWatchMutation = enqueueWatchMutation
-        self.trackerHistoryEdit = trackerHistoryEdit
+        self.trackerHistoryEdits = trackerHistoryEdits
         self.universalWatchlistEnabled = universalWatchlistEnabled
         self.watchlistMembership = watchlistMembership
         self.watchlistMembershipRevision = watchlistMembershipRevision
@@ -214,15 +157,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         self.seedLegacyUniversalWatchlist = seedLegacyUniversalWatchlist
         self.downloadState = downloadState
         self.performDownloadAction = performDownloadAction
-        // Every membership memo drops together, or none of them mean anything.
-        //
-        // `announceUniversalWatchlistDidChange` invalidates the process-wide
-        // membership set, but this per-item memo is keyed on the same O(1) count
-        // revision and so is blind to exactly the changes that set was: a removal
-        // of a title whose presence came from a destination's own list, or a
-        // remote sync that adds and drops the same number of titles. A local
-        // toggle clears it outright below; this covers every OTHER way the
-        // watchlist moves.
         watchlistChangeObserver = NotificationCenter.default.addObserver(
             forName: .universalWatchlistDidChange,
             object: nil,
@@ -230,7 +164,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                // Our own write, already accounted for entry by entry.
                 if self.expectedSelfWatchlistNotifications > 0 {
                     self.expectedSelfWatchlistNotifications -= 1
                     return
@@ -247,19 +180,8 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         }
     }
 
-    /// Tell the watchlist controls to re-ask, and nothing else to do any work.
-    ///
-    /// The coordinator is not `@Observable` — deliberately, since `actions(for:)`
-    /// runs from view bodies and mutates the memo above — so changing intent moves
-    /// nothing on its own and the surfaces need telling.
-    ///
-    /// This deliberately does NOT raise `universalWatchlistDidChange`. Doing that
-    /// was the first attempt and it made the very thing it was fixing worse: that
-    /// notification runs Home's full identity re-resolve and a content-store save
-    /// on the main thread, so the frame carrying the button's new state couldn't
-    /// be drawn until it finished. Nothing durable has changed at this point
-    /// anyway — a press has been accepted, which is exactly what the cheap
-    /// notification means.
+    /// Intent changes refresh controls only. A durable change notification makes Home resolve
+    /// every identity before the button can redraw.
     private func announceWatchlistIntentChanged() {
         NotificationCenter.default.post(
             name: .watchlistIntentDidChange,
@@ -268,16 +190,10 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
     }
 
     public func actions(for item: MediaItem, context: MediaItemActionContext) -> [MediaItemAction] {
-        // A not-in-library discovery (Seerr) title has a synthetic `seer:<tmdbId>`
-        // id that isn't addressable on any provider, so watch-state / watchlist /
-        // refresh actions would silently fail — offer none (the discovery detail
-        // page surfaces a Request affordance instead). This deliberately excludes
-        // *owned* featured titles (available/partiallyAvailable), which resolve to a
-        // real library copy via the identity index and keep their working actions.
+        // Synthetic discovery IDs cannot address server actions. Keep actions for owned
+        // titles that resolve to a library copy.
         let sources = additionalSources(item)
         let isExternalDiscovery = TitleClassifier.isDiscoveryRouting(item, identitySources: sources)
-        // An unaired episode exists on no server, so every action here — watch
-        // state, watchlist, refresh, download — would silently fail.
         guard !item.isUpcomingUnaired else { return [] }
         let capabilities = isExternalDiscovery
             ? ProviderCapabilities(
@@ -285,22 +201,32 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
                 supportsWatchlist: false,
                 supportsMetadataRefresh: false
             )
-            : capabilities(for: item)
+            : capabilities(for: item.sourceAccountID)
         let universalEnabled = universalWatchlistEnabled()
+        let trackerOnly = trackerOnlyWatchHistory()
+        let history = trackerOnly && !isExternalDiscovery ? trackerHistory() : nil
         let actions = MediaItemActionCatalog.actions(
             for: item,
-            supportsWatchState: capabilities.supportsWatchState,
+            supportsWatchState: capabilities.supportsWatchState || history?.enabled == true,
             supportsWatchlist: universalEnabled
                 ? false
                 : capabilities.supportsWatchlist,
             isWatchlisted: universalEnabled
                 ? cachedWatchlistMembership(item)
                 : nil,
-            supportsMetadataRefresh: capabilities.supportsMetadataRefresh,
+            supportsMetadataRefresh: !isExternalDiscovery && refreshTarget(item, sources: sources) != nil,
             downloadState: isExternalDiscovery ? nil : downloadState(item),
+            isDropped: droppedShows?.isDropped(item),
+            trackerHistory: history,
             context: context
         )
-        return trackerOnlyWatchHistory() ? actions.filter { MediaItemActionCatalog.supportsTrackerOnlyAction($0, item: item) } : actions
+        guard trackerOnly else { return actions }
+        return actions.filter { action in
+            if action == .removeFromContinueWatching {
+                return context.isWatchHistoryRow && history?.canDismiss(item) == true
+            }
+            return MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item, history: history, context: context)
+        }
     }
 
     public func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction? {
@@ -309,17 +235,54 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
                 .first { $0 == .addToWatchlist || $0 == .removeFromWatchlist }
         }
         guard !item.isUpcomingUnaired else { return nil }
-        // Plozz-owned membership is independent of provider ownership, watch-state,
-        // refresh and download capabilities. Those require identity graph lookups.
         return MediaItemActionCatalog.watchlistAction(
             for: item, supportsWatchlist: false, isWatchlisted: cachedWatchlistMembership(item)
         )
     }
 
     public func perform(_ action: MediaItemAction, on item: MediaItem, context: MediaItemActionContext) {
+        if trackerOnlyWatchHistory(), action == .markUnwatched {
+            var target = item
+            if item.kind == .season { target.isPlayed = true }
+            guard actions(for: target, context: context).contains(action),
+                  let history = trackerHistory(), let source = provider(for: item),
+                  source.trackerWatchHistory === history else { return }
+            let namespace = activeNamespace()
+            guard let remove = history.unwatchAction(for: item, seasonEpisodes: context.seasonEpisodes, validate: {
+                guard self.trackerOnlyWatchHistory(), self.trackerHistory() === history,
+                      self.activeNamespace() == namespace, self.provider(for: item)?.session == source.session else {
+                    throw AppError.accessRestricted
+                }
+            }) else { return }
+            let confirm = makeActionConfirmation()
+            Task {
+                do {
+                    try await remove()
+                    confirm()
+                } catch {
+                    PlozzLog.app.error("Could not remove all matching tracker watches")
+                }
+            }
+            return
+        }
+        if trackerOnlyWatchHistory(), action == .removeFromContinueWatching {
+            guard context.isWatchHistoryRow, actions(for: item, context: context).contains(action),
+                  let history = provider(for: item)?.trackerWatchHistory else { return }
+            Task {
+                guard self.trackerOnlyWatchHistory(), self.provider(for: item)?.trackerWatchHistory === history else { return }
+                do {
+                    try await history.dismiss(item)
+                } catch {
+                    PlozzLog.app.error("Could not remove tracker playback from Continue Watching")
+                    history.requestRefresh()
+                }
+            }
+            return
+        }
         guard !trackerOnlyWatchHistory() || MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item) else { return }
         switch action {
         case .markWatched, .markUnwatched, .markWatchedUpToHere:
+            if action != .markUnwatched { droppedShows?.noteEpisodeWatched(item) }
             performWatchState(action, on: item, context: context)
         case .addToWatchlist, .removeFromWatchlist:
             performWatchlist(adding: action == .addToWatchlist, on: item)
@@ -327,10 +290,13 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
             performRefresh(on: item)
         case .removeFromContinueWatching:
             performRemoveFromContinueWatching(on: item)
+        case .dropShow, .undropShow:
+            guard actions(for: item, context: context).contains(action),
+                  droppedShows?.setDropped(action == .dropShow, for: item) != nil else { return }
+            makeActionConfirmation()()
         case .startDownload, .pauseDownload, .resumeDownload, .removeDownload:
             performDownloadAction(action, item)
         case .goToSeason, .goToMovie, .goToEpisode, .browseFiles:
-            // Navigation is handled in the view layer, never here.
             break
         }
     }
@@ -338,6 +304,38 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
     // MARK: - Watched state
 
     private func performWatchState(_ action: MediaItemAction, on item: MediaItem, context: MediaItemActionContext) {
+        if trackerOnlyWatchHistory(), action == .markWatchedUpToHere || item.kind == .season || item.kind == .series {
+            guard let account = item.sourceAccountID ?? primaryAccountID(),
+                  let destination = scopedHistoryOutbox(activeNamespace()),
+                  let provider = providerResolver(account) else {
+                PlozzLog.app.error("Tracker episode selection unavailable")
+                return
+            }
+            let confirm = makeActionConfirmation()
+            Task {
+                do {
+                    let validate = {
+                        try Task.checkCancellation()
+                        guard self.trackerOnlyWatchHistory(), let current = self.scopedHistoryOutbox(self.activeNamespace()),
+                              current.scope == destination.scope, current.outbox === destination.outbox,
+                              self.providerResolver(account)?.session == provider.session else {
+                            throw AppError.accessRestricted
+                        }
+                    }
+                    try await WatchMutationFactory.markTrackerEpisodes(
+                        item: item, context: context, accountID: account, provider: provider,
+                        destination: destination, trackerEdits: trackerHistoryEdits, validate: validate
+                    )
+                    try validate()
+                    confirm()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    PlozzLog.app.error("Could not mark tracker episodes watched")
+                }
+            }
+            return
+        }
         switch action {
         case .markWatched, .markUnwatched:
             performPlayedToggle(played: action == .markWatched, on: item, action: action)
@@ -348,13 +346,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         }
     }
 
-    /// Marks a whole title played/unplayed across **every** server that holds it,
-    /// durably. The optimistic `MediaItemMutation` flips the badge immediately; the
-    /// real fan-out is delegated to the ``WatchMutationOutbox`` so the write survives
-    /// an asleep server, an offline app, or a kill mid-write, and is mirrored to
-    /// Trakt (write-if-missing, never delete) when marking watched. No brittle
-    /// revert-on-all-fail: a queued write retries until it lands ("fail toward
-    /// writing").
     private func performPlayedToggle(played: Bool, on item: MediaItem, action: MediaItemAction) {
         guard var mutation = WatchMutationFactory.playedToggle(
             item: item,
@@ -364,7 +355,7 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
             crossServerSync: crossServerWatchSyncEnabled()
         ) else { return }
 
-        mutation.trackerEdit = trackerHistoryEdit(item, played, mutation.capturedAt)
+        mutation.trackerEdits = trackerHistoryEdits(item, played, mutation.capturedAt)
         if trackerOnlyWatchHistory() {
             mutation.discardSourceDelivery()
             enqueueWatchMutation(mutation)
@@ -372,11 +363,8 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         }
         var ids = Set(mutation.targets.map(\.itemID))
         ids.insert(item.id)
-        // Account-scope the optimistic post to the exact (account,item) copies the
-        // fan-out targeted (the origin is always among them), mirroring
-        // `AppState.publishOptimisticWatchState`. Without this the bare `itemID` set
-        // would false-match an unrelated title that happens to share a Plex
-        // ratingKey on another server, flipping the wrong card's watched badge.
+        // Plex rating keys can coincide across servers. Scope optimistic updates to the
+        // exact account and item pairs targeted by the write.
         let scoped = Set(mutation.targets.map(\.id))
         MediaItemMutation(
             itemIDs: ids,
@@ -391,16 +379,8 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         enqueueWatchMutation(mutation)
     }
 
-    /// Dismisses the title from watch history without marking it watched.
-    ///
-    /// The optimistic post carries `resumePosition: 0`, which every surface already
-    /// reads as "no longer in progress" — the card leaves the row at once and its
-    /// progress bar goes, with no refetch and no focus change. The durable write
-    /// then goes through the same outbox as every other watch action, so it
-    /// survives an asleep server or a kill mid-write.
-    ///
-    /// `played` is deliberately left `nil`: the viewer said take it off the row,
-    /// which is not a claim about having seen it.
+    /// Dismissal clears progress with zero but leaves played unset. Removing a card says
+    /// nothing about whether the viewer watched it.
     private func performRemoveFromContinueWatching(on item: MediaItem) {
         guard let mutation = WatchMutationFactory.removeFromContinueWatching(
             item: item,
@@ -423,10 +403,8 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         enqueueWatchMutation(mutation)
     }
 
-    /// "Mark watched up to here" stays scoped to the primary server: the preceding
-    /// siblings are this server's episode ids, which don't map 1:1 onto another
-    /// server's library, so fanning them out isn't meaningful. Best-effort per
-    /// item so one unreachable episode doesn't abort the rest.
+    /// Sibling episode IDs belong to this server and cannot be replayed against another
+    /// server's library.
     private func performMarkUpToHere(on item: MediaItem, context: MediaItemActionContext) {
         guard let provider = provider(for: item), let watch = provider as? WatchStateProviding else { return }
         let confirm = makeActionConfirmation()
@@ -454,49 +432,22 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
 
     // MARK: - Watchlist
 
-    /// Adds or removes the item from the watchlist. The optimistic `favorite`
-    /// mutation flips the badge / Home row immediately; the write then fans out
-    /// across **every** account that holds this (possibly merged) title and can
-    /// express a watchlist, so a save lands on both the user's Jellyfin Favorites
-    /// and their Plex Watchlist when a title exists on both servers.
-    ///
-    /// Each server is written with the item **retargeted to that server's own id**
-    /// (`selectingSource`): a favorite write is addressed by `item.id`, which is
-    /// the *primary* server's local id (a Jellyfin item id or Plex ratingKey). Sent
-    /// unchanged to another server it would hit a wrong / nonexistent id and the
-    /// save would silently miss. The target set unions the card's own `sources`
-    /// with the live identity index — the same source of truth the mark-watched
-    /// fan-out uses — so a title only one server surfaced still saves everywhere.
     private func performWatchlist(adding: Bool, on item: MediaItem) {
         let reportFailure = makeWatchlistFailureFeedback()
         if universalWatchlistEnabled() {
             let performUniversalWatchlist = self.performUniversalWatchlist
             let presentFeedback = self.presentUniversalWatchlistFeedback
             let beginFanOut = self.beginUniversalWatchlistFanOut
-            // Confirm FIRST, then do the work.
-            //
-            // The ledger write posts `.universalWatchlistDidChange` before it
-            // returns, and every surface holding a watchlist rebuilds off that. The
-            // toast used to be raised after all of it, so it was set and expired
-            // while the main thread was still busy and no frame was ever drawn with
-            // it on screen — a single press appeared to do nothing, and only a
-            // second press within the display window (which resets the timer) made
-            // one visible. Acknowledging the press before the storm is also simply
-            // what the viewer expects: the confirmation belongs to the tap.
+            // Acknowledge before the ledger write. The resulting Home rebuild can block
+            // the main thread long enough for the toast to expire unseen.
             let feedback = Self.universalWatchlistFeedback(adding: adding)
             presentFeedback(feedback.icon, feedback.text)
 
-            // Record the intent BEFORE any await, and tell the world at once, so
-            // the press is on screen this frame instead of after the ledger write.
             let key = Self.membershipKey(item)
             watchlistIntents[key] = adding
             watchlistFailureFeedback[key] = reportFailure
             announceWatchlistIntentChanged()
 
-            // One writer per title. A second press while a write is in flight only
-            // updates the intent above; the running writer picks it up when it
-            // comes back round. That is what makes the button survive spamming —
-            // presses can't each spawn a racing write and land out of order.
             guard !watchlistWriters.contains(key) else { return }
             watchlistWriters.insert(key)
 
@@ -506,20 +457,10 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
                     self.watchlistFailureFeedback[key] = nil
                     self.announceWatchlistIntentChanged()
                 }
-                // Keep writing until what's on disk is what the viewer last asked
-                // for. Re-read each pass: they may have pressed again mid-write.
                 while let desired = self.watchlistIntents[key] {
-                    // A successful write posts exactly one notification; claim it
-                    // before it can be delivered.
                     self.expectedSelfWatchlistNotifications += 1
                     guard await performUniversalWatchlist(desired, item) else {
-                        // It failed, so nothing was posted — give the claim back
-                        // rather than swallow someone else's change later.
                         self.expectedSelfWatchlistNotifications -= 1
-                        // Take the acknowledgement back rather than leaving a
-                        // confirmation standing for something that did not happen,
-                        // and drop the intent so the button falls back to the truth
-                        // instead of showing a state we failed to reach.
                         self.watchlistIntents[key] = nil
                         presentFeedback(
                             "exclamationmark.triangle.fill",
@@ -528,40 +469,21 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
                         self.watchlistFailureFeedback.removeValue(forKey: key)?()
                         return
                     }
-                    // Patch the one title that changed; do NOT throw the memo away.
-                    //
-                    // Discarding it made the press expensive in proportion to how
-                    // much was on screen. Every entry had to be resolved again from
-                    // cold on the next body pass, and resolving one is the identity
-                    // graph walk this memo exists to avoid — on a series page, with
-                    // a hero and a full episode rail asking `actions(for:)`, that is
-                    // dozens of walks standing between the press and the frame that
-                    // would show its result. It was worst on the FIRST press, when
-                    // nothing was warm yet, which is exactly the shape Brandon saw:
-                    // five to ten seconds cold, quick every time after.
-                    //
-                    // Adopting the new revision alongside the patch is the point: the
-                    // count moved, so the next read would otherwise treat every entry
-                    // as stale and discard them all anyway. One local toggle changes
-                    // one title, and we know which and what to, so the rest of the
-                    // memo is still true.
+                    // Advance the revision with the patched entry or the next
+                    // card read will invalidate the entire cache.
                     self.membershipRevision = self.watchlistMembershipRevision()
                     self.membershipCache[key] = desired
                     beginFanOut(desired, item)
 
-                    // Pressed again while that was in flight? Write the new answer.
                     guard self.watchlistIntents[key] == desired else { continue }
                     self.watchlistFailureFeedback[key] = nil
-                    // Hand back to the durable read once it agrees.
                     if self.watchlistMembership(item) == desired {
                         self.watchlistIntents[key] = nil
                         return
                     }
-                    // It doesn't agree, even though the write succeeded. Keep
-                    // showing what we actually wrote — but only briefly. Holding
-                    // it indefinitely would be the stuck override this design
-                    // exists to avoid, so let the read win shortly and converge
-                    // on one answer either way.
+                    // Bound the optimistic override so a lagging read cannot
+                    // leave the control permanently detached from durable
+                    // state.
                     Task { @MainActor in
                         try? await Task.sleep(
                             for: .seconds(Self.watchlistIntentGrace)
@@ -579,12 +501,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         let targets = watchlistTargets(for: item)
         guard !targets.isEmpty else { return }
 
-        // Account-scope the optimistic post to this card's real copies so a Plex
-        // ratingKey shared with an unrelated title on another server can't flip the
-        // wrong card's favorite badge. Derived from the same unioned source set the
-        // fan-out writes to, plus the card's own (account,item) self-key so a
-        // single-source card (empty `sources`) is still scoped rather than falling
-        // back to a collision-prone bare id. Empty only for an untagged item.
         var scoped = Set(unionedSourceRefs(for: item).map(\.id))
         if let account = item.sourceAccountID { scoped.insert("\(account):\(item.id)") }
         MediaItemMutation(itemIDs: [item.id], scopedItemIDs: scoped, favorite: adding).post()
@@ -603,7 +519,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
                 }
 
             }
-            // If every provider failed, revert the optimistic change.
             if !anySucceeded {
                 MediaItemMutation(itemIDs: [item.id], scopedItemIDs: scoped, favorite: !adding).post()
                 reportFailure()
@@ -634,37 +549,20 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         )
     }
 
-    /// Every distinct copy of this title paired with the item retargeted to that
-    /// copy's own id. One target per distinct **(account, item)** — favouriting is a
-    /// per-item operation on both Jellyfin and Plex, so a title a single server
-    /// holds twice (e.g. the same movie in two libraries, folded into one card by a
-    /// shared external id) must have BOTH copies written, while genuinely distinct
-    /// servers are each written once.
+    /// Favorites address server-local item IDs. Retarget every copy, including separate
+    /// libraries on the same account that share an external ID.
     private func watchlistTargets(for item: MediaItem) -> [(provider: any WatchlistProviding, item: MediaItem)] {
         let refs = unionedSourceRefs(for: item)
         guard !refs.isEmpty else {
-            // Untagged single-account item: write to the primary as-is.
             let provider = providerResolver(item.sourceAccountID) as? WatchlistProviding
             return provider.map { [(provider: $0, item: item)] } ?? []
         }
         return refs.compactMap { ref in
             guard let provider = providerResolver(ref.accountID) as? WatchlistProviding else { return nil }
-            // The primary's own ref already points at `item.id`, so `selectingSource`
-            // is a no-op there and repoints only the alternate copies.
             return (provider: provider, item: item.selectingSource(ref))
         }
     }
 
-    /// The per-copy references for a (possibly merged) title, one per distinct
-    /// **(account, item)**: the card's own `sources` first, then any additional
-    /// copy the live identity index knows that the card didn't already carry.
-    /// Empty only for an untagged single-account item.
-    ///
-    /// Deduped by the full `(account, item)` ref id — NOT by account — because
-    /// favouriting is per-item: a single server can hold the same title twice
-    /// (two libraries → two item ids folded into one card) and each copy needs its
-    /// own write, so collapsing to one-per-account would silently leave the second
-    /// copy un-favourited.
     private func unionedSourceRefs(for item: MediaItem) -> [MediaSourceRef] {
         var refs = item.sources
         var seen = Set(refs.map(\.id))
@@ -677,37 +575,65 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
 
     // MARK: - Refresh metadata
 
-    /// Fire-and-forget server-side metadata refresh. Never blocks the UI and
-    /// posts no optimistic mutation (nothing changes client-side until the next
-    /// fetch); a failure is logged only.
+    private struct RefreshTarget: Equatable {
+        let account: String
+        let id: String
+        let library: String?
+        let generation: Int
+    }
+
+    private func refreshTarget(_ item: MediaItem, sources: [MediaSourceRef]) -> RefreshTarget? {
+        func target(_ account: String, _ id: String, _ library: String?) -> RefreshTarget? {
+            guard !id.isEmpty, capabilities(for: account).supportsMetadataRefresh,
+                  let generation = refreshGeneration(account, library) else { return nil }
+            return RefreshTarget(account: account, id: id, library: library, generation: generation)
+        }
+        if item.locallyValidatedPlayableSource {
+            guard let account = item.sourceAccountID ?? primaryAccountID() else { return nil }
+            return target(account, item.id, item.libraryID)
+        }
+        guard item.hasPlayableLibraryTarget(additionalSources: sources) else { return nil }
+        for source in sources where source.kind == item.kind {
+            if let result = target(source.accountID, source.itemID, source.libraryID) { return result }
+        }
+        return nil
+    }
+
     private func performRefresh(on item: MediaItem) {
-        guard let refresher = provider(for: item) as? MetadataRefreshing else { return }
-        let itemID = item.id
-        Task {
+        guard let target = refreshTarget(item, sources: additionalSources(item)),
+              let refresher = providerResolver(target.account) as? MetadataRefreshing else { return }
+        let namespace = activeNamespace()
+        let session = refresher.session
+        Task { [weak self] in
+            guard let self, self.refreshGeneration(target.account, target.library) == target.generation else { return }
             do {
-                try await refresher.refreshMetadata(itemID: itemID)
+                let current = try await refresher.refreshMetadata(itemID: target.id)
+                guard self.refreshGeneration(target.account, current.libraryID ?? target.library) == target.generation,
+                      self.activeNamespace() == namespace, self.providerResolver(target.account)?.session == session,
+                      self.refreshTarget(item, sources: self.additionalSources(item)) == target,
+                      current.kind == item.kind, current.locallyValidatedPlayableSource else { return }
+                var scoped: Set<String> = ["\(target.account):\(target.id)"]
+                if let account = item.sourceAccountID { scoped.insert("\(account):\(item.id)") }
+                let tagged = current.taggingSource(target.account)
+                RefreshedArtwork.shared.refresh(item, from: tagged)
+                MediaItemMutation(itemIDs: [item.id, target.id], scopedItemIDs: scoped,
+                                  refreshedMetadata: tagged).post()
             } catch {
-                PlozzLog.app.error("Refresh metadata failed for item \(itemID)")
+                PlozzLog.app.error("Refresh metadata failed for item \(item.id)")
             }
         }
     }
 
     // MARK: - Provider resolution
 
-    /// The provider that owns `item`, by its tagged account; falls back to the
-    /// primary provider for untagged (single-account) items.
     private func provider(for item: MediaItem) -> (any MediaProvider)? {
         providerResolver(item.sourceAccountID)
     }
 
-    /// Capabilities for the item's owning account, resolving the provider at most
-    /// once per account rather than once per menu build.
-    private func capabilities(for item: MediaItem) -> ProviderCapabilities {
-        // Untagged items fall back to the primary provider; key them separately so
-        // they don't collide with a real account id.
-        let key = item.sourceAccountID ?? "\u{0}primary"
+    private func capabilities(for account: String?) -> ProviderCapabilities {
+        let key = account ?? "\u{0}primary"
         if let cached = capabilityCache[key] { return cached }
-        guard let value = providerCapabilityResolver(item.sourceAccountID) else {
+        guard let value = providerCapabilityResolver(account) else {
             return ProviderCapabilities(
                 supportsWatchState: false,
                 supportsWatchlist: false,
@@ -723,24 +649,14 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         return resolved
     }
 
-    /// Drop cached capabilities. Called when the account set changes (sign-in/out,
-    /// profile switch) so a new or removed account is re-evaluated.
     public func invalidateAccountCaches() {
         capabilityCache.removeAll()
         membershipCache.removeAll()
         membershipRevision = nil
     }
 
-    /// Watchlist membership for `item`, resolved once per world rather than once per
-    /// card body. See `membershipCache`.
     private func cachedWatchlistMembership(_ item: MediaItem) -> Bool {
-        // The item's own coordinates, not its identity: deriving the identity is the
-        // expensive thing being avoided. Two rows showing the same title on the same
-        // server share a key and an answer, which is correct — they are one copy.
         let key = Self.membershipKey(item)
-        // An accepted press outranks the durable read until that read catches up.
-        // Checked before the revision bookkeeping so the answer is stable across
-        // the several world changes one write kicks off.
         if let intent = watchlistIntents[key] { return intent }
         let revision = watchlistMembershipRevision()
         if membershipRevision != revision {

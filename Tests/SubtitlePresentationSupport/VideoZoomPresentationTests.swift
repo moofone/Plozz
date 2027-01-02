@@ -67,6 +67,10 @@ final class VideoZoomPresentationTests: XCTestCase {
             engine.hasPresentedVideoFrame && self.presentationView(for: surface)?.videoRect != nil
         }
         let viewport = try XCTUnwrap(presentationView(for: surface))
+        func hasCaptionSurface(_ view: UIView) -> Bool {
+            view is SubtitleDisplayClockView || view.subviews.contains(where: hasCaptionSurface)
+        }
+        XCTAssertFalse(hasCaptionSurface(host.view))
         let picture = viewport.convert(try XCTUnwrap(viewport.videoRect), to: window)
         XCTAssertEqual(picture.minX, window.bounds.maxX - 32 - 320, accuracy: 1)
         XCTAssertEqual(picture.minY, 32, accuracy: 1)
@@ -77,6 +81,7 @@ final class VideoZoomPresentationTests: XCTestCase {
             guard let full = self.presentationView(for: surface), let picture = full.videoRect else { return false }
             return abs(full.bounds.height - window.bounds.height) < 1
                 && abs(picture.height - full.bounds.height * 1.5) < 1
+                && hasCaptionSurface(host.view)
         }
     }
 
@@ -135,7 +140,6 @@ final class VideoZoomPresentationTests: XCTestCase {
             XCTAssertEqual(peak, 0.44, accuracy: 0.04,
                            "The outline must be 20% dimmer than its previous 55% opacity.")
             XCTAssertGreaterThan(peak, 0)
-            // Snapshot scaling can distribute an edge pixel across two samples.
             XCTAssertEqual(border.reduce(0, +) / peak, Float(borderPixels), accuracy: 0.25,
                            "Integrated stroke coverage must equal two physical pixels plus one point.")
             XCTAssertLessThan(abs(border[borderPixels]), 0.08)
@@ -214,7 +218,6 @@ final class VideoZoomPresentationTests: XCTestCase {
         surface.backgroundColor = .blue
         let glow = VideoAudioGlowState()
         if !reduceMotion {
-            // A decoded palette makes the first part of the ramp measurable in the 8-bit window snapshot.
             glow.updatePalette(Array(repeating: SIMD4<Float>(0.6, 0.8, 1, 0.9), count: 3))
         }
         func fixture(_ active: Bool, glowID: Int = 0) -> some View {
@@ -434,7 +437,6 @@ final class VideoZoomPresentationTests: XCTestCase {
         format.scale = 1
         let renderer = UIGraphicsImageRenderer(bounds: host.bounds, format: format)
         let context = CIContext()
-        // Pillarbox, letterbox, then both (e.g. encoded bars inside an already fitted frame).
         for (dx, dy): (CGFloat, CGFloat) in [(12, 0), (0, 60), (12, 60)] {
             let picture = host.bounds.insetBy(dx: dx, dy: dy)
             lighting.update(in: host, picture: picture, engine: engine)
@@ -859,7 +861,6 @@ final class VideoZoomPresentationTests: XCTestCase {
         await engine.seek(to: 2)
         _ = try await waitForPicture(engine: engine, cropped: true)
         engine.pause()
-        // Consume the final displayed frame before checking paused evidence lifetime.
         _ = await engine.sampleActivePicture()
         try await Task.sleep(for: .milliseconds(600))
         let paused = await engine.sampleActivePicture()
@@ -1012,6 +1013,45 @@ final class VideoZoomPresentationTests: XCTestCase {
                 activity.add(evidence)
             }
         }
+    }
+
+    func testLocalMatroskaApertureAcrossZoomAndReload() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PLOZZ_CROP_MKV"] else {
+            throw XCTSkip("Supply a private cropped MKV with square pixels.")
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let engine = try PlozzigenVideoEngine()
+        engine.configureLiveOutput(.init(isAudible: false, sharesAudioSession: true, suppressesDisplayMatching: true))
+        let view = VideoPresentationView(frame: host.view.bounds)
+        host.view.addSubview(view)
+        view.attach(engine)
+        defer { view.removeFromSuperview(); engine.stop(); window.isHidden = true; window.rootViewController = nil }
+        let item = MediaItem(id: "crop", title: "Fixture", kind: .movie)
+        await engine.load(request: .init(item: item, streamURL: URL(fileURLWithPath: path)), startPosition: 0)
+        try await waitUntil(timeout: 30) { engine.isPlaybackPositionReady }
+        let area = try XCTUnwrap(engine.videoAperture)
+        let facts = try XCTUnwrap(engine.probedSourceFacts)
+        let width = CGFloat(try XCTUnwrap(facts.videoWidth)), height = CGFloat(try XCTUnwrap(facts.videoHeight))
+        let aspect = width * area.width / (height * area.height)
+        for mode in [PlayerVideoZoom.Mode.fit, .picture] {
+            view.update(zoom: .init(mode: mode))
+            try await Task.sleep(for: .milliseconds(750))
+            let rect = try XCTUnwrap(view.videoRect)
+            let output = engine.makeVideoOutputView()
+            XCTAssertEqual(rect.width / rect.height, aspect, accuracy: 0.001)
+            XCTAssertEqual(output.bounds.width / output.bounds.height, try XCTUnwrap(engine.croppedSurfaceAspectRatio),
+                           accuracy: 0.001)
+            XCTAssertEqual(output.frame.width, rect.width, accuracy: 1)
+            XCTAssertEqual(output.frame.height, rect.height, accuracy: 1)
+            print("MKV \(mode) display=\(rect) area=\(area) transform=\(output.layer.sublayerTransform.m11) route=\(String(describing: engine.diagnosticRoute))")
+        }
+        engine.stop()
+        XCTAssertNil(engine.videoAperture)
     }
 
     func testLocalSDRActivePictureSceneReproduction() async throws {
@@ -1332,7 +1372,6 @@ final class VideoZoomPresentationTests: XCTestCase {
             previous?.makeKeyAndVisible()
         }
         let url = try XCTUnwrap(SubtitleHDRPreview.assetURL)
-        // Exercise both native conversion policies on the same authored HDR frame.
         for range in [SourceDynamicRange.hdr10, .dolbyVision] {
             let engine = NativeVideoEngine(startsMuted: true)
             let analyzer = PlozzigenNativePictureAnalyzer()

@@ -16,8 +16,6 @@ extension MacLibrary {
     }
 }
 
-/// One unlocked activation. Neither an outgoing sheet nor a switch back to the same
-/// profile can authorize an operation against a replacement library.
 @MainActor
 final class MacDiscovery {
     struct Configuration {
@@ -39,6 +37,12 @@ final class MacDiscovery {
         let accounts: Set<String>
     }
 
+    struct SeasonCoverageKey: Hashable {
+        let scope: Audience
+        let itemKey: String
+    }
+
+    var seasonCoverage: [SeasonCoverageKey: MediaRequestAvailability] = [:]
     private weak var session: MacSession?
     private let connections: any SeerAccountConnectionStoring
     private(set) weak var root: MacLibrary?
@@ -63,6 +67,11 @@ final class MacDiscovery {
         seer.needsAdminConfirmation && (session?.roster.count ?? 0) > 1
     }
 
+    var mediaRequestServers: MediaRequestServers? {
+        guard authorized, let root, let profile = session?.activeProfile else { return nil }
+        return MediaRequestServers(profile: profile, accounts: root.customRowAccounts)
+    }
+
     var releaseRequests: MacHomeReleaseRequests? {
         guard seer.isConfigured, let server = seer.savedBaseURLString, let scope = audience else { return nil }
         let identity = seer.requestIdentity
@@ -85,6 +94,7 @@ final class MacDiscovery {
         self.root = root
         connections = configuration.connections
         seer = configuration.makeService()
+        seer.onConnectionsChanged = { [weak session] in session?.cloud.schedulePublish() }
         seer.configureProfiles(store: configuration.connections, profiles: session.roster, current: { profile })
         seer.refusesAdminRequests = { [weak self] in self?.authorized != true }
         configureAuthentication()
@@ -100,6 +110,7 @@ final class MacDiscovery {
         return DiscoverRuntime.makeModel(
             namespace: root.viewer.namespace, accounts: root.customRowAccounts,
             identitySources: root.trackers?.identityIndex.identitySourcesProvider ?? { @Sendable _ in [] },
+            indexedAccountIDs: root.trackers?.identityIndex.indexedAccountIDsProvider ?? { @Sendable in [] },
             visibility: root.home.visibility, seer: seer, language: language, defaults: root.viewer.defaults,
             pendingWatchMutations: { [weak trackers = root.trackers] in await trackers?.discoveryMutations() ?? [] },
             isCurrent: { [weak self] in self?.permits(scope) == true }
@@ -111,6 +122,7 @@ final class MacDiscovery {
         return await DiscoverRuntime.resolveLibrarySources(
             items, accounts: root.customRowAccounts,
             identitySources: root.trackers?.identityIndex.identitySourcesProvider ?? { @Sendable _ in [] },
+            indexedAccountIDs: root.trackers?.identityIndex.indexedAccountIDsProvider ?? { @Sendable in [] },
             visibility: root.home.visibility, isCurrent: { [weak self] in self?.permits(scope) == true }
         )
     }
@@ -175,7 +187,7 @@ final class MacDiscovery {
                     let auth = self.seer.authentication(url)
                     let result: SeerAuthenticatedAccount
                     if plex {
-                        guard let token = owner.plexGrant?.discoverToken ?? self.session?.store?.token(for: account.id)
+                        guard let token = owner.plexGrant?.discoverToken ?? self.session?.store?.plexAccountToken(for: account.id)
                         else { throw AppError.unauthorized }
                         result = try await auth.plex(token: token)
                     } else {

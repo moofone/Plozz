@@ -4,8 +4,8 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// What the tag index adds to a catalogue build, on the provider export (`channels-ca-us-full.json`, 14,191 rows) and the same
-/// rows repeated to the mockup's 56,761-channel subscription. Skipped unless `PLOZZ_MATCH_EXPORT` is set (export it as
+/// What the tag index adds to a catalogue build, on a lineup export and the same
+/// rows repeated to a list several times as long. Skipped unless `PLOZZ_MATCH_EXPORT` is set (export it as
 /// `TEST_RUNNER_PLOZZ_MATCH_EXPORT` through `tools/run-tests.sh`). Lines `TAGINDEX …` are appended to the file named by `PLOZZ_TAG_INDEX_REPORT`.
 @MainActor
 final class LiveTVChannelTagIndexMeasurementTests: XCTestCase {
@@ -22,12 +22,12 @@ final class LiveTVChannelTagIndexMeasurementTests: XCTestCase {
         return result == KERN_SUCCESS ? Int(info.resident_size) : 0
     }
 
-    private func rows(_ path: String, repeating copies: Int) throws -> [LiveTVPrototypeChannel] {
+    private func rows(_ path: String, repeating copies: Int) throws -> [LiveTVChannel] {
         struct Row: Decodable { let name: String; let groups: [String]?; let number: Int }
         let decoded = try JSONDecoder().decode([Row].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         return (0..<copies).flatMap { copy in
             decoded.enumerated().map { index, row in
-                LiveTVPrototypeChannel(
+                LiveTVChannel(
                     id: "e\(copy)-\(index)", number: copy * 100_000 + row.number, name: row.name, category: row.groups?.first ?? "Live",
                     symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: row.groups)
             }
@@ -39,7 +39,7 @@ final class LiveTVChannelTagIndexMeasurementTests: XCTestCase {
         for copies in [1, 4] {
             let lineup = try rows(path, repeating: copies)
             // The whole background build (naming, organisation, categories, filtering, guide rows and the index), as the app runs it.
-            let model = LiveTVPrototypeModel(channels: [])
+            let model = LiveTVModel(channels: [])
             let clock = ContinuousClock()
             let whole = await clock.measure { await model.prepareCatalog(channels: lineup) }
             // The index alone, on the same named channels.

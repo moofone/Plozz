@@ -78,10 +78,9 @@ public struct OpenSubtitlesClient: Sendable {
             releaseStem = filename.map { ($0 as NSString).deletingPathExtension.lowercased() }
             movieTitles = Set([item.title, item.originalTitle].compactMap { $0 }
                 .map(MediaItemIdentity.normalizedTitle).filter { !$0.isEmpty })
-            let ids = item.providerIDs
-            func imdb(_ key: String) -> String? {
-                guard let raw = ids.first(where: { $0.key.lowercased() == key })?.value,
-                      raw.hasPrefix("tt"), let number = UInt64(raw.dropFirst(2)), number > 0 else { return nil }
+            func imdb(_ namespace: ProviderIDNamespace) -> String? {
+                guard let raw = item.canonicalIMDbID(namespace),
+                      let number = UInt64(raw.dropFirst(2)), number > 0 else { return nil }
                 return String(number)
             }
             var params: [String: String] = [:]
@@ -91,16 +90,16 @@ public struct OpenSubtitlesClient: Sendable {
                     params["season_number"] = String(season)
                     params["episode_number"] = String(episode)
                 }
-                if let id = imdb("imdb") {
+                if let id = imdb(.imdb) {
                     params["imdb_id"] = id
-                } else if let id = imdb("seriesimdb"), params["episode_number"] != nil {
+                } else if let id = imdb(.seriesImdb), params["episode_number"] != nil {
                     params["parent_imdb_id"] = id
                 } else if let series = item.parentTitle, !series.isEmpty, params["episode_number"] != nil {
                     params["query"] = series.lowercased()
                 } else {
                     params["query"] = releaseStem
                 }
-            } else if let id = imdb("imdb") {
+            } else if let id = imdb(.imdb) {
                 params["type"] = "movie"
                 params["imdb_id"] = id
             } else {
@@ -115,7 +114,6 @@ public struct OpenSubtitlesClient: Sendable {
         }
 
         func matchesRelease(_ name: String) -> Bool {
-            // A plain title or S01E01 identifies content, not a particular encode.
             guard let releaseStem,
                   releaseStem.range(of: #"(?:^|[ ._-])(?:2160p|1080[pi]|720p|576p|480p|bluray|web[.-]?dl|webrip|hdtv|dvdrip|remux)(?:$|[ ._-])"#,
                                     options: .regularExpression) != nil else { return false }
@@ -132,7 +130,6 @@ public struct OpenSubtitlesClient: Sendable {
         var seen = Set<Int>()
         return rows.flatMap { row -> [RemoteSubtitle] in
             let a = row.attributes
-            // The live API treats a title query as fuzzy, even with a movie type and year.
             if query.parameters["type"] == "movie", query.parameters["query"] != nil {
                 guard let feature = a.feature_details, let title = feature.title,
                       query.movieTitles.contains(MediaItemIdentity.normalizedTitle(title)),

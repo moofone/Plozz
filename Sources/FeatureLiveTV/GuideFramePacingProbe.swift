@@ -4,15 +4,9 @@ import FeatureLiveTVCore
 import Foundation
 import QuartzCore
 
-/// Debug-only frame pacing probe for the guide. Enabled with
-/// `defaults write com.thatcube.Plozz GuidePaceProbe -bool YES`; otherwise it never starts.
-///
-/// While the guide moves it counts display frames and the frames that arrived late (a gap of more than 1.5 refresh
-/// intervals, i.e. at least one dropped frame), and logs a `GUIDEPACE` line once a second.
 @MainActor
 final class GuideFramePacingProbe: NSObject {
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: "GuidePaceProbe") }
-    /// iPhone and iPad: the touch guide's one probe, fed by its vertical list and every row's timeline scroll.
     static let shared = GuideFramePacingProbe()
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
@@ -22,17 +16,13 @@ final class GuideFramePacingProbe: NSObject {
     private var dropped = 0
     private var worst: CFTimeInterval = 0
     private var lastMotion: CFTimeInterval = 0
-    /// The main run loop's longest busy stretch (woken to going back to sleep) since the last frame: a late frame with a short
-    /// one was not the app's main thread (render server or host), a long one was.
     private var busyObserver: CFRunLoopObserver?
     private var busyStart: CFTimeInterval = 0
     private var longestBusy: CFTimeInterval = 0
-    /// Per window: the longest main-thread busy stretch of any frame, and how many frames had one over 8 / 12 ms.
     private var maxBusy: CFTimeInterval = 0
     private var busy8 = 0
     private var busy12 = 0
 
-    /// The guide moved (scroll, focus, timeline): keeps the probe counting for the next `idleStop` seconds.
     func noteMotion() {
         guard Self.isEnabled else { return }
         lastMotion = CACurrentMediaTime()
@@ -47,8 +37,6 @@ final class GuideFramePacingProbe: NSObject {
         windowStart = lastMotion
     }
 
-    /// Seconds without motion before the probe stops. Long enough to span the pause between slow presses, so a press
-    /// is measured on a running display link (a newly added link's first ticks are irregular).
     static let idleStop: CFTimeInterval = 5
 
     func stop() {
@@ -87,12 +75,8 @@ final class GuideFramePacingProbe: NSObject {
             if gap > interval * 1.5 {
                 long += 1
                 dropped += max(1, Int((gap / interval).rounded()) - 1)
-                // Wall-clock end of the late frame, to line it up with a profiler trace.
-                // How long before this frame's start the guide last moved (scroll, card glide, focus): a late frame well after
-                // the last motion fell while the screen stood still, so it delayed a content change rather than stuttering.
                 NSLog("GUIDEPACE late gapMs=%.1f busyMs=%.1f sinceMotionMs=%.0f at=%.3f", gap * 1000, longestBusy * 1000,
                       max(0, lastTimestamp - lastMotion) * 1000, Date().timeIntervalSince1970)
-                // The named main-thread work since the previous frame (inclusive: nested spans count in each).
                 let spans = LiveTVFrameSpans.totals.filter { $0.value > 0.001 }.sorted { $0.value > $1.value }.prefix(8)
                     .map { String(format: "%@=%.1f", $0.key, $0.value * 1000) }.joined(separator: " ")
                 NSLog("GUIDEPACE spans %@", spans)
@@ -104,7 +88,6 @@ final class GuideFramePacingProbe: NSObject {
         }
         lastTimestamp = now
         LiveTVFrameSpans.reset()
-        // The busy stretch in progress (this tick runs inside it) counts towards the next frame.
         longestBusy = busyStart > 0 ? CACurrentMediaTime() - busyStart : 0
         if now - windowStart >= 1 {
             flush()

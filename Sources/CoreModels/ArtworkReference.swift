@@ -1,6 +1,5 @@
 import Foundation
 
-/// A stable, open identifier for the presentation role of an artwork candidate.
 public struct ArtworkPlacement: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
 
@@ -53,12 +52,12 @@ public struct ArtworkDimensions: Codable, Hashable, Sendable {
     }
 }
 
-/// Credential-free identity for one artwork file on a media-share account.
-///
-/// The account's credentials remain in the account store. The credential revision
-/// only prevents a reference created under retired credentials from opening a new
-/// transport session.
 public struct NetworkArtworkReference: Codable, Hashable, Sendable {
+    package static let folderCoverPrefix = "folder-"
+    package static let videoPreviewPrefix = "video-preview-"
+    package var isVideoPreview: Bool { catalogArtworkID.hasPrefix(Self.videoPreviewPrefix) }
+    package var isFolderCover: Bool { catalogArtworkID.hasPrefix(Self.folderCoverPrefix) }
+
     public let accountID: String
     public let credentialRevision: CredentialRevision
     public let catalogArtworkID: String
@@ -185,8 +184,12 @@ public enum ArtworkReference: Codable, Hashable, Sendable {
 }
 
 public extension ArtworkReference {
-    /// Stable identity suitable for UI task/cache keys. Network references deliberately
-    /// exclude their relative path so UI diagnostics and identifiers never expose it.
+    func isSameArtwork(as other: ArtworkReference) -> Bool {
+        guard case .networkFile(let file) = self, case .networkFile(let otherFile) = other else { return self == other }
+        return file.accountID == otherFile.accountID && file.credentialRevision == otherFile.credentialRevision
+            && file.catalogArtworkID == otherFile.catalogArtworkID
+    }
+
     var privacySafeIdentity: String {
         switch self {
         case .remote(let url):
@@ -197,8 +200,6 @@ public extension ArtworkReference {
     }
 }
 
-/// Ordered candidates for one placement. The first entry is the deterministic
-/// winner; later entries are local fallbacks tried before legacy remote artwork.
 public struct ArtworkSelection: Codable, Hashable, Sendable {
     public let placement: ArtworkPlacement
     public let references: [ArtworkReference]

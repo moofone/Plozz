@@ -22,13 +22,46 @@ private struct FakeDiscovery: SonosDiscovering {
     }
 }
 
+/// Finds nothing the first time, as with a speaker that is still starting up.
+private actor LateDiscovery: SonosDiscovering {
+    private var searches = 0
+    func discover(timeout: Duration) async throws -> [SonosPlayer] {
+        searches += 1
+        return searches == 1 ? [] : [livingRoom]
+    }
+}
+
 private final class FakeControl: SonosControlling, @unchecked Sendable {
     private let lock = NSLock()
     private var current: SonosLiveState
     private var writes: [SonosSetting: Int] = [:]
+    private var shouldFail = false
+    private(set) var stateReads = 0
+    private(set) var volumeReads = 0
+    private(set) var formatReads = 0
     init(_ state: SonosLiveState) { current = state }
     var written: [SonosSetting: Int] { lock.withLock { writes } }
-    func state(of player: SonosPlayer) async throws -> SonosLiveState { lock.withLock { current } }
+    func setFailing(_ failing: Bool) { lock.withLock { shouldFail = failing } }
+    func state(of player: SonosPlayer) async throws -> SonosLiveState {
+        try lock.withLock {
+            stateReads += 1
+            if shouldFail { throw SonosError.badResponse }
+            return current
+        }
+    }
+    func volume(of player: SonosPlayer) async throws -> SonosVolumeReading {
+        try lock.withLock {
+            volumeReads += 1
+            if shouldFail { throw SonosError.badResponse }
+            return SonosVolumeReading(volume: current.volume, isMuted: current.isMuted)
+        }
+    }
+    func format(of player: SonosPlayer) async -> String? {
+        lock.withLock {
+            formatReads += 1
+            return shouldFail ? nil : current.format
+        }
+    }
     func set(_ setting: SonosSetting, to value: Int, on player: SonosPlayer) async throws {
         lock.withLock { writes[setting] = value }
     }
@@ -111,14 +144,12 @@ struct SonosSettingsModelTests {
         #expect(!model.addable(in: .movies).contains(.volume))
     }
 
-    @Test func startVolumeIsCappedButTheLimitIsNot() {
+    @Test func unifiedVolumeSettingCoversFullZeroToHundredRange() {
         let (model, _, _) = makeModel()
         model.add(.volume, to: .movies)
         model.set(.volume, to: 90, in: .movies)
-        #expect(model.value(of: .volume, in: .movies) == SonosProfileApplier.startVolumeCap)
-        model.add(.volumeLimit, to: .night)
-        model.set(.volumeLimit, to: 90, in: .night)
-        #expect(model.value(of: .volumeLimit, in: .night) == 90)
+        #expect(model.value(of: .volume, in: .movies) == 90)
+        #expect(!model.addable(in: .movies).contains(.volumeLimit))
     }
 
     @Test func removeAndClear() {
@@ -178,15 +209,114 @@ struct SonosSettingsModelTests {
         #expect(model.isOffered(.surroundLevel))
     }
 
-    @Test func restoreNowPutsTheSnapshotBackAndForgetsIt() async {
+    @Test func restoreNowPutsTheSnapshotBackAndForgetsItWithoutTouchingVolume() async {
+        var profiles = SonosSoundProfiles(selectedPlayerID: "RINCON_1", selectedRoomName: "Living Room")
+        profiles.before = SonosSettingsSnapshot([.volume: 20, .subLevel: 7])
+        let (model, store, control) = makeModel(profiles: profiles)
+        await model.runSearch()
+        await model.restoreNow()
+        #expect(control.written == [.subLevel: 7], "Volume must never be restored from a stale snapshot")
+        #expect(control.written[.volume] == nil)
+        #expect(store.load().before == nil)
+        #expect(!model.restoreFailed)
+    }
+
+    @Test func restoreNowClearsVolumeOnlySnapshotWithoutWriting() async {
         var profiles = SonosSoundProfiles(selectedPlayerID: "RINCON_1", selectedRoomName: "Living Room")
         profiles.before = SonosSettingsSnapshot([.volume: 20])
         let (model, store, control) = makeModel(profiles: profiles)
         await model.runSearch()
         await model.restoreNow()
-        #expect(control.written[.volume] == 20)
+        #expect(control.written.isEmpty)
         #expect(store.load().before == nil)
         #expect(!model.restoreFailed)
+    }
+
+    /// A home with one room chosen, a profile set up, and something Plozz left changed on the speaker.
+    private func chosenRoom() -> SonosSoundProfiles {
+        var profiles = SonosSoundProfiles.default
+        profiles.selectedPlayerID = livingRoom.id
+        profiles.selectedRoomName = livingRoom.roomName
+        profiles.changes[.movies] = [SonosProfileChange(setting: .subLevel, value: 5)]
+        profiles.before = SonosSettingsSnapshot([.volume: 40, .subLevel: 7])
+        return profiles
+    }
+
+    @Test func removingTheRoomForgetsItPutsItsSoundBackAndKeepsTheProfiles() async {
+        let (model, store, control) = makeModel(profiles: chosenRoom())
+        await model.runSearch()
+        await model.removeRoom()?.value
+        #expect(!model.hasRoom)
+        #expect(model.step == .start)
+        #expect(store.load().selectedPlayerID == nil)
+        #expect(store.load().selectedRoomName == nil)
+        #expect(store.load().before == nil)
+        #expect(store.load().changes(for: .movies).count == 1)
+        #expect(control.written == [.subLevel: 7], "The volume is never put back up")
+    }
+
+    @Test func aRoomThatIsGoneCanStillBeRemoved() async {
+        let (model, store, control) = makeModel(players: [], profiles: chosenRoom())
+        await model.runSearch()
+        #expect(model.removeRoom() == nil)
+        #expect(store.load().selectedPlayerID == nil)
+        #expect(control.written.isEmpty)
+    }
+
+    @Test func choosingAnotherRoomPutsTheFirstOnesSoundBack() async {
+        let (model, store, control) = makeModel(profiles: chosenRoom())
+        await model.runSearch()
+        #expect(model.choose(livingRoom) == nil, "The same room gives nothing up")
+        #expect(store.load().before != nil)
+        await model.choose(kitchen)?.value
+        #expect(store.load().selectedPlayerID == kitchen.id)
+        #expect(store.load().before == nil)
+        #expect(control.written == [.subLevel: 7])
+        #expect(model.hasSoundProfiles)
+    }
+
+    @Test func lookingAgainKeepsTheChosenRoom() {
+        let (model, store, _) = makeModel(profiles: chosenRoom())
+        model.find()
+        model.stopSearching()
+        #expect(model.hasRoom)
+        #expect(store.load().selectedPlayerID == livingRoom.id)
+    }
+
+    @Test func restoreNowSaysWhenTheSpeakerIsNotThere() async {
+        var profiles = SonosSoundProfiles(selectedPlayerID: "RINCON_1")
+        profiles.before = SonosSettingsSnapshot([.volume: 20, .subLevel: 7])
+        let (model, store, _) = makeModel(players: [], profiles: profiles)
+        await model.restoreNow()
+        #expect(model.restoreFailed)
+        #expect(store.load().before != nil)
+    }
+
+    @Test func aRoomThatIsMissingAtFirstIsLookedForAgain() async throws {
+        let model = SonosSettingsModel(
+            discovery: LateDiscovery(), control: FakeControl(SonosLiveState(volume: 12)),
+            store: MemoryProfilesStore(SonosSoundProfiles(selectedPlayerID: "RINCON_1")),
+            disabledStore: SonosDisabledProfiles(
+                defaults: UserDefaults(suiteName: "SonosSettingsModelTests.\(UUID().uuidString)")!))
+        let polling = Task { await model.pollLive(interval: .milliseconds(5), retry: .milliseconds(5)) }
+        defer { polling.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.liveState == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.room?.id == "RINCON_1")
+        #expect(model.liveState?.volume == 12)
+    }
+
+    @Test func theSnapshotFollowsPlaybackAndTheRoom() {
+        let (model, store, _) = makeModel(profiles: SonosSoundProfiles(selectedPlayerID: "RINCON_1"))
+        var saved = store.load()
+        saved.before = SonosSettingsSnapshot([.bass: 2])
+        store.save(saved)
+        model.showsVolumeOnScreen = false
+        #expect(store.load().before?[.bass] == 2)
+        model.choose(livingRoom)
+        #expect(store.load().before?[.bass] == 2)
+        model.choose(kitchen)
+        #expect(store.load().before == nil)
     }
 
     @Test func liveReadoutComesFromTheSpeaker() async {
@@ -197,13 +327,34 @@ struct SonosSettingsModelTests {
         #expect(model.liveValue(for: .speechEnhancement) == 2)
     }
 
+    @Test func nowTabUsesLightweightVolumeAndFormatReadsAndInvalidatesAfterFailures() async {
+        let (model, _, control) = makeModel(
+            profiles: SonosSoundProfiles(selectedPlayerID: "RINCON_1"),
+            state: SonosLiveState(volume: 18, format: "Dolby Atmos")
+        )
+        model.tab = .now
+        await model.runSearch()
+        await model.refreshNowLive()
+        #expect(control.stateReads == 0)
+        #expect(control.volumeReads == 1)
+        #expect(control.formatReads == 1)
+        #expect(model.liveState?.volume == 18)
+        #expect(model.liveState?.format == "Dolby Atmos")
+
+        control.setFailing(true)
+        for _ in 0..<SonosSettingsModel.rediscoveryFailureThreshold {
+            await model.refreshNowLive()
+        }
+        #expect(model.room == nil, "consecutive failures invalidate stale DHCP room entry")
+    }
+
     @Test func settingInfoFormatsValues() {
         let sub = SonosSettingInfo.info(for: .subLevel)
         #expect(sub.numberText(3) == "+3")
         #expect(sub.numberText(-4) == "−4")
         #expect(sub.numberText(0) == "0")
         #expect(SonosSettingInfo.info(for: .nightMode).numberText(1) == nil)
-        #expect(SonosSettingInfo.info(for: .volume).options.last == SonosProfileApplier.startVolumeCap)
+        #expect(SonosSettingInfo.info(for: .volume).options.last == 100)
     }
 }
 #endif

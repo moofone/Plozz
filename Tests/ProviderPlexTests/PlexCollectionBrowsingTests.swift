@@ -166,8 +166,8 @@ final class PlexCollectionBrowsingTests: XCTestCase {
 
     func testSmartCollectionDoesNotAcceptEmptyMetadataChildrenAlias() async throws {
         let http = StubHTTPClient()
-        // A real smart collection returns HTTP 200 with zero counts through
-        // the metadata alias, even though its collection endpoint has members.
+        // Plex can return HTTP 200 and zero counts for a smart collection's metadata alias
+        // even when its collection endpoint lists members.
         http.stub(pathSuffix: "/library/metadata/13/children", json: """
         {"MediaContainer":{"size":0,"totalSize":0,"offset":0,
           "identifier":"com.plexapp.plugins.library","viewGroup":"movie"}}
@@ -185,6 +185,34 @@ final class PlexCollectionBrowsingTests: XCTestCase {
         XCTAssertEqual(page.totalCount, 588)
         XCTAssertTrue(page.hasMore)
         XCTAssertEqual(http.sentPaths, ["/library/collections/13/children"])
+    }
+
+    func testSeriesSpecialsUseOneBatchAndNeverCompleteASpecialsOnlyShow() async throws {
+        let http = StubHTTPClient()
+        http.stub(pathSuffix: "/library/collections/set/children", json: """
+        {"MediaContainer":{"size":3,"totalSize":3,"Metadata":[
+          {"ratingKey":"1","type":"show","title":"Complete","leafCount":12,"viewedLeafCount":10},
+          {"ratingKey":"2","type":"show","title":"Partial","leafCount":12,"viewedLeafCount":5},
+          {"ratingKey":"3","type":"show","title":"Specials only","leafCount":2,"viewedLeafCount":0}]}}
+        """)
+        http.stub(pathSuffix: "/library/all", json: """
+        {"MediaContainer":{"totalSize":3,"Metadata":[
+          {"ratingKey":"11","parentRatingKey":"1","type":"season","index":0},
+          {"ratingKey":"12","parentRatingKey":"2","type":"season","index":0},
+          {"ratingKey":"13","parentRatingKey":"3","type":"season","index":0}]}}
+        """)
+        http.stub(pathSuffix: "/library/metadata/11,12,13", json: """
+        {"MediaContainer":{"Metadata":[
+          {"ratingKey":"11","parentRatingKey":"1","type":"season","index":0,"leafCount":2,"viewedLeafCount":0},
+          {"ratingKey":"12","parentRatingKey":"2","type":"season","index":0,"leafCount":2,"viewedLeafCount":1},
+          {"ratingKey":"13","parentRatingKey":"3","type":"season","index":0,"leafCount":2,"viewedLeafCount":0}]}}
+        """)
+        let items = try await provider(http).collectionMembers(of: "set", page: PageRequest()).items
+        XCTAssertEqual(items.map(\.unwatchedEpisodeCount), [0, 6, 2])
+        XCTAssertEqual(items.map(\.isPlayed), [true, false, false])
+        XCTAssertEqual(items[1].playedPercentage, 0.4)
+        XCTAssertEqual(http.sentPaths.count, 3)
+        XCTAssertTrue(http.sentQueryItems[1].contains(.init(name: "season.index", value: "0")))
     }
 
     func testCollectionHydratesMissingWatchCountsWithoutReplacingMemberMetadata() async throws {
@@ -427,8 +455,8 @@ final class PlexCollectionBrowsingTests: XCTestCase {
     }
 
     func testDiscoveryRejectsNonemptyEnvelopeWhoseMetadataWasOmitted() async {
-        // Plex's documented includeElements whitelist can omit child elements
-        // while leaving the successful container and its counts intact.
+        // Plex's `includeElements` filter can omit child elements without changing the
+        // reported counts or HTTP success status.
         for json in [
             #"{"MediaContainer":{"size":2}}"#,
             #"{"MediaContainer":{"size":2,"Metadata":[]}}"#,
@@ -449,8 +477,6 @@ final class PlexCollectionBrowsingTests: XCTestCase {
 
     }
 
-    /// Models documented response customization on either discovery route, so
-    /// this regression does not depend only on matching a chosen URL.
     private struct CollectionWhitelistHTTPClient: HTTPClient {
         func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
             guard endpoint.path == "/library/sections/2/all"

@@ -114,7 +114,9 @@ struct LiveTVSourcesNavigationFixture: View {
                 loader: SourcesNavigationLoader(),
                 preferencesStore: LiveTVPreferencesStore(defaults: defaults, namespace: namespace),
                 scanCoordinator: LiveTVChannelScanCoordinator(
-                    store: LiveTVChannelHealthStore(defaults: defaults, namespace: namespace)
+                    store: LiveTVChannelHealthStore(
+                        directory: FileManager.default.temporaryDirectory, defaults: defaults, namespace: namespace
+                    )
                 ),
                 context: { LiveTVSourceApprovalContext(profiles: profiles) },
                 accountAuthorizationID: { accounts.liveTVAuthorizationID }
@@ -140,7 +142,7 @@ private struct SourcesNavigationLoader: LiveTVSourceLoading {
     }
 
     func loadGuide(
-        from url: URL, channels: [LiveTVPrototypeChannel], now: Date
+        from url: URL, channels: [LiveTVChannel], now: Date
     ) async throws -> LiveTVGuideImport {
         throw LiveTVSourceImportError.invalidGuide
     }

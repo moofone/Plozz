@@ -61,6 +61,10 @@ source tools/lib/local-build.sh
 lock_plozz_build package-tests write
 
 PARALLEL="${PLOZZ_PARALLEL:-NO}"
+# Xcode's launcher can hang before any test starts. Locally, run the built bundles directly;
+# CI keeps the xcresult.
+PLOZZ_TEST_LAUNCHER="${PLOZZ_TEST_LAUNCHER:-${CI:+xcode}}"
+PLOZZ_TEST_LAUNCHER="${PLOZZ_TEST_LAUNCHER:-direct}"
 
 # --- Lean build settings for the test build (P3) ------------------------------
 # These trim work that a simulator test build never needs: the index-while-
@@ -89,7 +93,25 @@ fi
 #   1. A locked per-worktree DerivedData dir, reused across suite selections.
 #   2. A phase-specific no-output watchdog. A timeout fails the run without
 #      deleting incremental products or retrying an expensive cold build.
-PLOZZ_DERIVED_DATA="${PLOZZ_DERIVED_DATA:-$PWD/.build/test-derived-data}"
+PLOZZ_TEST_PLATFORM="${PLOZZ_TEST_PLATFORM:-tvos}"
+PARSED_ARGS=()
+for _arg in "$@"; do
+  case "$_arg" in
+    --macos) PLOZZ_TEST_PLATFORM=macos ;;
+    --tvos) PLOZZ_TEST_PLATFORM=tvos ;;
+    *) PARSED_ARGS+=("$_arg") ;;
+  esac
+done
+if [[ "$PLOZZ_TEST_PLATFORM" != "tvos" && "$PLOZZ_TEST_PLATFORM" != "macos" ]]; then
+  echo "run-tests.sh: unsupported PLOZZ_TEST_PLATFORM=$PLOZZ_TEST_PLATFORM (expected tvos or macos)" >&2
+  exit 2
+fi
+
+if [[ "$PLOZZ_TEST_PLATFORM" == "macos" ]]; then
+  PLOZZ_DERIVED_DATA="${PLOZZ_DERIVED_DATA:-$PWD/.build/test-derived-data-macos}"
+else
+  PLOZZ_DERIVED_DATA="${PLOZZ_DERIVED_DATA:-$PWD/.build/test-derived-data}"
+fi
 PLOZZ_TEST_RESULTS_DIR="${PLOZZ_TEST_RESULTS_DIR:-$PWD/.build/test-results}"
 PLOZZ_CLONED_SOURCE_PACKAGES="${PLOZZ_CLONED_SOURCE_PACKAGES:-$PLOZZ_DERIVED_DATA/SourcePackages}"
 configure_plozz_package_resolution "$PLOZZ_CLONED_SOURCE_PACKAGES"
@@ -158,34 +180,51 @@ if [[ ${#ALL_TESTS[@]} -eq 0 ]]; then
   exit 1
 fi
 
-SCHEMES=("$@")
+SCHEMES=(${PARSED_ARGS[@]+"${PARSED_ARGS[@]}"})
 if [[ ${#SCHEMES[@]} -eq 0 ]]; then
   SCHEMES=("${ALL_TESTS[@]}")
+else
+  ALL_TESTS_CSV="$(IFS=,; echo "${ALL_TESTS[*]}")"
+  RESOLVED_SCHEMES=()
+  while IFS= read -r T; do
+    [[ -n "$T" ]] && RESOLVED_SCHEMES+=("$T")
+  done < <(python3 tools/run-test-bundles.py --resolve-targets --tests-root "$PWD/Tests" --all-targets "$ALL_TESTS_CSV" "${SCHEMES[@]}")
+  if [[ ${#RESOLVED_SCHEMES[@]} -gt 0 ]]; then
+    SCHEMES=("${RESOLVED_SCHEMES[@]}")
+  fi
 fi
 
-# --- Pick a tvOS simulator ----------------------------------------------------
-if [[ -z "${PLOZZ_SIM_ID-}" ]]; then
-  PLOZZ_SIM_ID=$(xcrun simctl list devices booted -j 2>/dev/null \
-    | python3 -c 'import json,sys
+if [[ "$PLOZZ_TEST_PLATFORM" == "macos" ]]; then
+  TEST_DESTINATION="platform=macOS,arch=arm64"
+  PRODUCTS_SUBDIR="Debug"
+  echo "Using native macOS arm64 (no simulator)"
+else
+  # --- Pick a tvOS simulator --------------------------------------------------
+  if [[ -z "${PLOZZ_SIM_ID-}" ]]; then
+    PLOZZ_SIM_ID=$(xcrun simctl list devices booted -j 2>/dev/null \
+      | python3 -c 'import json,sys
 d=json.load(sys.stdin)
 for runtime,devs in d["devices"].items():
   if "tvOS" not in runtime: continue
   for dev in devs:
     if dev.get("state")=="Booted": print(dev["udid"]); sys.exit(0)' || true)
-fi
-if [[ -z "${PLOZZ_SIM_ID-}" ]]; then
-  PLOZZ_SIM_ID=$(xcrun simctl list devices available -j \
-    | python3 -c 'import json,sys
+  fi
+  if [[ -z "${PLOZZ_SIM_ID-}" ]]; then
+    PLOZZ_SIM_ID=$(xcrun simctl list devices available -j \
+      | python3 -c 'import json,sys
 d=json.load(sys.stdin)
 for runtime,devs in d["devices"].items():
   if "tvOS" not in runtime: continue
   for dev in devs:
     if dev.get("isAvailable") and "Apple TV" in dev["name"]:
       print(dev["udid"]); sys.exit(0)')
+  fi
+  echo "Using tvOS Simulator: $PLOZZ_SIM_ID"
+  python3 tools/run-bounded.py "${PLOZZ_SIM_BOOT_TIMEOUT:-300}" "simulator startup" -- \
+    xcrun simctl bootstatus "$PLOZZ_SIM_ID" -b
+  TEST_DESTINATION="platform=tvOS Simulator,id=$PLOZZ_SIM_ID"
+  PRODUCTS_SUBDIR="Debug-appletvsimulator"
 fi
-echo "Using tvOS Simulator: $PLOZZ_SIM_ID"
-python3 tools/run-bounded.py "${PLOZZ_SIM_BOOT_TIMEOUT:-300}" "simulator startup" -- \
-  xcrun simctl bootstatus "$PLOZZ_SIM_ID" -b
 
 # --- Scheme resolution + self-heal -------------------------------------------
 list_schemes() {
@@ -303,7 +342,11 @@ cleanup_run_tests() {
 }
 trap cleanup_run_tests EXIT
 
-AVAILABLE_SCHEMES="$(list_schemes)"
+if ! AVAILABLE_SCHEMES="$(list_schemes)"; then
+  echo "run-tests.sh: FAILED — Xcode couldn't read the package:" >&2
+  xcodebuild "${PACKAGE_RESOLUTION_ARGS[@]}" -list 2>&1 | tail -8 >&2 || true
+  exit 1
+fi
 scheme_exists() { grep -qxF -- "$1" <<<"$AVAILABLE_SCHEMES"; }
 
 # Ensure `Plozz-Package` resolves; move a shadowing generated project aside if it
@@ -325,7 +368,7 @@ ensure_package_scheme() {
 }
 
 # --- Run helpers --------------------------------------------------------------
-SUMMARY_RE="Test Suite '.*\.xctest'|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)|Failing tests:|error:|XCTAssert"
+SUMMARY_RE="Test Suite '.*\.xctest'|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)|^(PASS|FAIL|SKIP) |^     [^ ^]|^Not checked|packages passed|Failing tests:|error:|XCTAssert"
 
 # A restarted bundle can print "passed" after skipping a crashed test.
 failed_bundles_from_result() {
@@ -362,7 +405,7 @@ _xcb_build_and_test() {
   fi
   plozz_run_in_host_build_slot xcodebuild build-for-testing "$@" \
     -resultBundlePath "$result_dir/Build.xcresult" \
-    -destination "platform=tvOS Simulator,id=$PLOZZ_SIM_ID" \
+    -destination "$TEST_DESTINATION" \
     -parallel-testing-enabled "$PARALLEL" \
     -derivedDataPath "$PLOZZ_DERIVED_DATA" \
     "${PACKAGE_RESOLUTION_ARGS[@]}" \
@@ -379,8 +422,16 @@ _xcb_build_and_test() {
     return 1
   fi
   touch "$result_dir/executing-tests" || return 1
+  if [[ "${PLOZZ_TEST_LAUNCHER:-xcode}" == direct ]]; then
+    bundle_args=(--platform "$PLOZZ_TEST_PLATFORM" --products "$PLOZZ_DERIVED_DATA/Build/Products/$PRODUCTS_SUBDIR" --results "$result_dir" --silence "$PLOZZ_HANG_SECS")
+    if [[ "$PLOZZ_TEST_PLATFORM" == "tvos" ]]; then
+      bundle_args+=(--simulator "$PLOZZ_SIM_ID")
+    fi
+    python3 tools/run-test-bundles.py "${bundle_args[@]}" "${SCHEMES[@]}"
+    return
+  fi
   xcodebuild test-without-building -xctestrun "${manifests[0]}" \
-    -destination "platform=tvOS Simulator,id=$PLOZZ_SIM_ID" \
+    -destination "$TEST_DESTINATION" \
     -parallel-testing-enabled "$PARALLEL" \
     -resultBundlePath "$result_dir/Test.xcresult" \
     "${test_args[@]}"
@@ -416,6 +467,8 @@ _xcb_once() {
     if [[ $phase == compile && -f "$result_dir/executing-tests" ]]; then
       phase=test
       silence_limit=$PLOZZ_HANG_SECS
+      # The bundle runner enforces its own limit for each bundle.
+      [[ "${PLOZZ_TEST_LAUNCHER:-xcode}" != direct ]] || silence_limit=86400
       last_size=-1
       stalled=0
     fi
@@ -466,6 +519,9 @@ _xcb_once() {
   wait "$tail_pid" 2>/dev/null || true
   if [[ $hung -eq 1 ]]; then
     return 124
+  fi
+  if [[ "${PLOZZ_TEST_LAUNCHER:-xcode}" == direct ]]; then
+    return "$status"
   fi
   echo "run-tests.sh: result bundle: $result_bundle"
   if [[ $reaped_after_verdict -ne 1 ]] \
@@ -549,6 +605,10 @@ fi
 # --- Retry-once for flaky suites ---------------------------------------------
 if [[ $STATUS -ne 0 ]]; then
   if [[ $STATUS -eq 124 ]]; then exit 124; fi
+  if [[ "$PLOZZ_TEST_LAUNCHER" == direct ]]; then
+    echo "FAILURE: see the errors above."
+    exit 1
+  fi
   if [[ $(reported_bundles_count "$MAIN_LOG") -lt ${EXPECTED_BUNDLES} ]]; then
     echo "FAILURE: the run did not finish every requested bundle. An isolated retry cannot complete the matrix."
     exit 1
@@ -596,4 +656,8 @@ if [[ $STATUS -ne 0 ]]; then
   echo "All previously-failing suites passed on retry."
 fi
 
-echo "All test suites passed."
+if [[ "$PLOZZ_TEST_LAUNCHER" == direct ]]; then
+  echo "No failures. Check the lines above for skipped packages."
+else
+  echo "All test suites passed."
+fi

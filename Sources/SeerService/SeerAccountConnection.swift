@@ -52,50 +52,19 @@ public struct SeerProfileConnections: Codable, Hashable, Sendable {
     public var defaultID: UUID?
     public var lastSuccessfulID: UUID?
     public var rememberLastUsed = false
-    // Older clients require this key when decoding the shared ledger.
+    // Older clients require askEachTime to decode the shared ledger.
     private var askEachTime = false
-    // A browsing default in an older ledger was never consent to skip the account picker.
+    // A saved browsing default does not authorize skipping the request account picker.
     var useDefaultForRequests: Bool?
     private var askForQuality: Bool?
     private var movieRequestMode: SeerRequestMode?
     private var tvRequestMode: SeerRequestMode?
-    // A deliberate empty list must not re-adopt a legacy household key.
+    // An empty connection list can be intentional. Without this flag, clearing it can restore
+    // the household key.
     public var configured = false
-    /// Device-local, unauthenticated setup progress; never a request destination.
     public var setupServer: SeerServerIdentity?
-    /// ``MediaRequestAudio`` raw value Request asks for by default. Kept as a
-    /// string so a format this build doesn't know never fails the whole load.
-    public var requestAudio: String?
-    /// ``MediaRequestVideo`` raw value Request asks for by default (movies, and TV fallback
-    /// when `requestTVVideo` is unset), kept as a string for the same reason.
-    public var requestVideo: String?
-    /// ``MediaRequestVideo`` raw value Request asks for by default for TV shows/episodes.
-    /// Falls back to `requestVideo` when unset so existing profiles keep their saved choice.
-    public var requestTVVideo: String?
 
     public init() {}
-
-    /// The default audio for movie requests; Best Available when unset.
-    public var requestAudioDefault: MediaRequestAudio {
-        requestAudio.flatMap(MediaRequestAudio.init(rawValue:)) ?? .bestAvailable
-    }
-
-    /// The default resolution for movie requests; Best Available when unset.
-    public var requestVideoDefault: MediaRequestVideo {
-        requestVideo.flatMap(MediaRequestVideo.init(rawValue:)) ?? .bestAvailable
-    }
-
-    /// The default resolution for TV requests; falls back to `requestVideoDefault` when unset.
-    public var requestTVVideoDefault: MediaRequestVideo {
-        requestTVVideo.flatMap(MediaRequestVideo.init(rawValue:)) ?? requestVideoDefault
-    }
-
-    public func requestVideoDefault(for kind: MediaItemKind) -> MediaRequestVideo {
-        switch kind {
-        case .episode, .series, .season: requestTVVideoDefault
-        default: requestVideoDefault
-        }
-    }
 
     public var selected: SeerAccountConnection? {
         let id = rememberLastUsed ? lastSuccessfulID ?? defaultID : defaultID
@@ -117,7 +86,6 @@ public struct SeerProfileConnections: Codable, Hashable, Sendable {
                            fixed: SeerRequestDefaults?) throws {
         guard let index = connections.firstIndex(where: { $0.id == connectionID }) else { throw AppError.notFound }
         if isTV { tvRequestMode = mode } else { movieRequestMode = mode }
-        // A server/profile ID is only meaningful within the connection that supplied it.
         if let fixed {
             if isTV { connections[index].tvRequests = fixed }
             else { connections[index].movieRequests = fixed }
@@ -148,6 +116,7 @@ public final class SeerAccountConnectionStore: SeerAccountConnectionStoring, @un
     private struct Ledger: Codable {
         var profiles: [String: SeerProfileConnections] = [:]
         var migrated = false
+        var cloudBindings: [String: Data]?
     }
 
     public init(secureStore: SecureStoring) { self.secureStore = secureStore }
@@ -199,22 +168,55 @@ public final class SeerAccountConnectionStore: SeerAccountConnectionStoring, @un
         var changed: Set<String> = []
         for (profileID, state) in values where allowedProfiles.contains(profileID) {
             guard ledger.profiles[profileID]?.configured != true else { continue }
-            guard !state.connections.isEmpty,
-                  Set(state.connections.map(\.id)).count == state.connections.count,
-                  state.connections.allSatisfy({ connection in
-                      guard SeerServerIdentity(baseURL: connection.baseURL) != nil,
-                            case let .apiKey(key, userID, _) = connection.credential else { return false }
-                      return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && userID.map { $0 > 0 } != false
-                  }) else { throw AppError.invalidResponse }
-            var imported = state
-            imported.setupServer = nil
-            imported.repairSelection()
-            imported.configured = true
-            ledger.profiles[profileID] = imported
+            ledger.profiles[profileID] = try validatedAPIKeys(state)
             changed.insert(profileID)
         }
         if !changed.isEmpty { try write(ledger) }
         return changed
+    }
+
+    private func validatedAPIKeys(_ state: SeerProfileConnections) throws -> SeerProfileConnections {
+        guard !state.connections.isEmpty,
+              Set(state.connections.map(\.id)).count == state.connections.count,
+              state.connections.allSatisfy({ connection in
+                  guard SeerServerIdentity(baseURL: connection.baseURL) != nil,
+                        case let .apiKey(key, userID, _) = connection.credential else { return false }
+                  return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && userID.map { $0 > 0 } != false
+              }) else { throw AppError.invalidResponse }
+        var imported = state
+        imported.setupServer = nil
+        imported.repairSelection()
+        imported.configured = true
+        return imported
+    }
+
+    package func cloudBindings() throws -> [String: Data] {
+        lock.lock(); defer { lock.unlock() }
+        return try read().cloudBindings ?? [:]
+    }
+
+    package func eraseAll() throws {
+        lock.lock(); defer { lock.unlock() }
+        try secureStore.removeValue(for: key)
+    }
+
+    /// Store credentials and provenance atomically so a failed Keychain write cannot leave an
+    /// imported credential open to another iCloud account.
+    package func applyCloudBindings(_ bindings: [String: Data],
+                                    replacements: [String: SeerProfileConnections] = [:]) throws {
+        lock.lock(); defer { lock.unlock() }
+        var ledger = try read()
+        for (id, state) in replacements {
+            if state.connections.isEmpty {
+                var disconnected = SeerProfileConnections()
+                disconnected.configured = true
+                ledger.profiles[id] = disconnected
+            } else {
+                ledger.profiles[id] = try validatedAPIKeys(state)
+            }
+        }
+        ledger.cloudBindings = bindings
+        try write(ledger)
     }
 
     public func importLegacyIfAbsent(_ connection: SeerConnection, profiles: [Profile]) throws {
@@ -262,7 +264,6 @@ public final class InMemorySeerAccountConnectionStore: SeerAccountConnectionStor
 
 private func legacyConnections(_ connection: SeerConnection, profile: Profile) -> SeerProfileConnections {
     var state = SeerProfileConnections()
-    // Unverified mappings stay unusable rather than becoming administrator requests.
     let identity = profile.seerrRequestIdentity
     let endpoint = SeerServerIdentity(baseURL: connection.baseURL)
     var saved = SeerAccountConnection(

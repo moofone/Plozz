@@ -43,7 +43,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         let playlist = LiveTVPlaylistSource(
             id: "source", name: "Mixed", playlistURL: URL(string: "https://fixture.test/channels.m3u")!
         )
-        let missingURL = LiveTVPrototypeChannel(
+        let missingURL = LiveTVChannel(
             id: "no-url", number: 7, name: "No URL", category: "Test", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", playlistSourceID: "source"
         )
@@ -201,7 +201,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         try coordinator.bind(profileID: "profile", sources: [source([original])])
         coordinator.start(sourceID: "source")
         await coordinator.waitUntilFinished()
-        let renamed = LiveTVPrototypeChannel(
+        let renamed = LiveTVChannel(
             id: "channel", number: 1, name: "Renamed channel", category: "Test",
             symbol: "tv", accent: 0, source: .iptv, tagline: "",
             streamURL: original.streamURL, playlistSourceID: "source"
@@ -241,7 +241,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
 
     func testRestoreAndSuccessfulRescanNeverClearManualHideFavoritesOrPlayingChannel() async throws {
         let channels = [scanChannel(id: "playing"), scanChannel(id: "hidden")]
-        let browser = LiveTVPrototypeModel(channels: channels)
+        let browser = LiveTVModel(channels: channels)
         browser.toggleFavorite("playing")
         browser.toggleFavorite("hidden")
         _ = browser.hideChannel(channels[1])
@@ -368,7 +368,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         let probe = ScanResultProbe(outcomes: [:], delay: .milliseconds(1))
         let store = ScanMemoryHealthStore()
         let coordinator = LiveTVChannelScanCoordinator(
-            store: store, probe: probe, limits: .init(concurrentChannels: 3)
+            store: store, probe: probe, limits: .init(concurrentChannels: 3), now: { Date(timeIntervalSince1970: 0) }
         )
         try coordinator.bind(profileID: "profile", sources: [try source(targets)])
         coordinator.start(sourceID: "source")
@@ -376,7 +376,25 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         let maximum = await probe.maximumActive
         XCTAssertLessThanOrEqual(maximum, 3)
         XCTAssertEqual(coordinator.progress?.completed, 1_000)
-        XCTAssertLessThanOrEqual(store.saveCount, 9)
+        XCTAssertLessThanOrEqual(store.saveCount, 3, "Each save rewrites every result, so saves go by the clock.")
+    }
+
+    /// Saving rewrites every result, seconds of work late in a large scan: while the scan runs it stays off the main thread.
+    func testARunningScanSavesOffTheMainThreadAndTheLastResultsWin() async throws {
+        let targets = try (0..<600).map { try scanTarget(id: "channel-\($0)") }
+        let store = ScanMemoryHealthStore()
+        let clock = ScanSteppingClock()
+        let coordinator = LiveTVChannelScanCoordinator(
+            store: store, probe: ScanResultProbe(outcomes: [:], delay: .milliseconds(1)),
+            limits: .init(concurrentChannels: 3), now: { clock.next() }
+        )
+        try coordinator.bind(profileID: "profile", sources: [try source(targets)])
+        coordinator.start(sourceID: "source")
+        await coordinator.waitUntilFinished()
+        XCTAssertGreaterThan(store.backgroundSaveCount, 0)
+        XCTAssertLessThanOrEqual(store.saveCount - store.backgroundSaveCount, 1, "Only the end of a scan saves at once.")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.load().count, 600, "A save still running when the scan ends doesn't replace the final one.")
     }
 
     func testStoreFailuresAreVisibleAndNeverPublishUnsavedHides() async throws {
@@ -430,22 +448,22 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
 
         let serverSource = LiveTVServerSource(id: "iptv-server", name: "IPTV", accountID: "acct-1")
         let channels = [
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-4k", number: 1, name: "CA: Sports 4K", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server",
                 tags: [.country("CA"), .k4]
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-fake-4k", number: 2, name: "CA: Movie UHD 4K", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server",
                 tags: [.country("CA"), .uhd, .k4]
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-offline", number: 3, name: "CA: BBC Canada", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server",
                 tags: [.country("CA")]
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-us", number: 4, name: "US: News", category: "USA", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server",
                 tags: [.country("US")]
@@ -534,36 +552,28 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         XCTAssertNil(offlineRow.measuredLabel)
     }
 
-    func testScanFilterOptionsDefaultToCanadaBuiltInOrSavedFilter() {
+    func testScanFilterOptionsAreTheSavedSmartGuides() {
         let channels = [
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ca-1", number: 1, name: "CA: CBC", category: "CA| General", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "srv",
                 tags: [.country("CA")]
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "us-1", number: 2, name: "US: ABC", category: "US| General", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "srv",
                 tags: [.country("US")]
             )
         ]
         let filterStore = ScanMemoryFavoriteFilterStore()
-        let model = LiveTVPrototypeModel(now: Date(), channels: channels, favoriteFilterStore: filterStore)
+        let model = LiveTVModel(now: Date(), channels: channels, favoriteFilterStore: filterStore)
 
-        // Without saved filters, a built-in "Canada" option is synthesized and selected by default.
-        let builtIn = model.scanFilterOptions()
-        XCTAssertEqual(builtIn.map(\.name), ["Canada"])
-        XCTAssertEqual(builtIn.first?.channelIDs, ["ca-1"])
-        XCTAssertEqual(LiveTVScanFilterOption.defaultSelectionID(in: builtIn), builtIn.first?.id)
+        // No country is offered on its own; without saved Smart Guides there is nothing to choose.
+        XCTAssertTrue(model.scanFilterOptions().isEmpty)
 
-        // With saved Smart Guides including one named "Canada", that saved filter is defaulted.
-        let usFilter = model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("United States")], name: "USA")
-        let caFilter = model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("Canada")], name: "Canada")
-        XCTAssertNotNil(usFilter)
-        XCTAssertNotNil(caFilter)
-        let saved = model.scanFilterOptions()
-        XCTAssertEqual(saved.map(\.name), ["USA", "Canada"])
-        XCTAssertEqual(LiveTVScanFilterOption.defaultSelectionID(in: saved), caFilter?.id)
+        XCTAssertNotNil(model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("United States")], name: "USA"))
+        XCTAssertNotNil(model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("Canada")], name: "Canada"))
+        XCTAssertEqual(model.scanFilterOptions().map(\.name), ["USA", "Canada"])
     }
 
     func testServerScanResultsPersistAcrossLineupAdditionsAndResumeSkipsAlreadyCheckedChannels() async throws {
@@ -575,11 +585,11 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
 
         let serverSource = LiveTVServerSource(id: "iptv-server", name: "IPTV", accountID: "acct-1")
         let initialChannels = [
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-1", number: 1, name: "CA: CBC", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server"
             ),
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-2", number: 2, name: "CA: CTV", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server"
             )
@@ -602,7 +612,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
 
         // Relaunch with a new channel ch-3 added to the server catalog: saved ch-1 result must survive.
         let expandedChannels = initialChannels + [
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-3", number: 3, name: "CA: Global", category: "Canada", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", playlistSourceID: "iptv-server"
             )
@@ -735,8 +745,10 @@ final class ScanMemoryHealthStore: LiveTVChannelHealthStoring, @unchecked Sendab
     private var records: [LiveTVChannelHealthRecord] = []
     private var failure = false
     private var writes = 0
+    private var backgroundWrites = 0
 
     var saveCount: Int { lock.withLock { writes } }
+    var backgroundSaveCount: Int { lock.withLock { backgroundWrites } }
     func failSaving() { lock.withLock { failure = true } }
     func load() throws -> [LiveTVChannelHealthRecord] { lock.withLock { records } }
     func save(_ records: [LiveTVChannelHealthRecord]) throws {
@@ -744,8 +756,16 @@ final class ScanMemoryHealthStore: LiveTVChannelHealthStoring, @unchecked Sendab
             if failure { throw LiveTVChannelHealthStoreError.encodingFailed }
             self.records = records
             writes += 1
+            if !Thread.isMainThread { backgroundWrites += 1 }
         }
     }
+}
+
+/// Each reading is a second later, so a scan passes its save interval.
+final class ScanSteppingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time = Date(timeIntervalSince1970: 0)
+    func next() -> Date { lock.withLock { time += 1; return time } }
 }
 
 struct ScanUnreadableHealthStore: LiveTVChannelHealthStoring {

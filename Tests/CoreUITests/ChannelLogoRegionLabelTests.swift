@@ -3,7 +3,7 @@ import UIKit
 import XCTest
 @testable import CoreUI
 
-/// The place printed under a network logo that several regional channels share (mock "Layered" column), and the owner's v2b logo size.
+/// The place printed under a network logo that several regional channels share (mock "Layered" column), and the v2b logo size.
 final class ChannelLogoRegionLabelTests: XCTestCase {
     private func layout(
         aspect: Double, inkFill: Double = 1, cell: CGSize, label: String = "Calgary"

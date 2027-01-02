@@ -156,7 +156,6 @@ final class LiveTVGuideMatcherTests: XCTestCase {
             channels: cased, guideChannels: ["premiere.uk": [], "Dave.uk": [], "dave.UK": []], trustsGuideIDs: true
         )
         XCTAssertEqual(folded["premiere.uk"]?.map(\.id), ["a"], "Case and stray spaces do not hide listings")
-        // Declared under several spellings: the channel's own comes first, then the rest.
         XCTAssertEqual(folded["Dave.uk"]?.map(\.id), ["b"])
         XCTAssertEqual(folded["dave.UK"]?.map(\.id), ["b"])
         let own = matcher.matching(
@@ -164,7 +163,6 @@ final class LiveTVGuideMatcherTests: XCTestCase {
             guideChannels: ["Dave.uk": [], "dave.UK": []], trustsGuideIDs: true
         )
         XCTAssertEqual(own.assignments["c"]?.guideChannelID, "Dave.uk")
-        // The answer for a channel does not depend on what is on screen with it.
         for copy in copies.prefix(3) {
             let alone = matcher.match(channels: [copy], guideChannels: guide, trustsGuideIDs: true)
             XCTAssertEqual(alone["premiere.uk"]?.map(\.id), [copy.id])
@@ -181,7 +179,7 @@ final class LiveTVGuideMatcherTests: XCTestCase {
 
     func testSameNamedChannelWithoutGuideIDBlocksPlaylistNameMatch() {
         let guided = channel(id: "guided", name: "ACC Network", guideID: "ACCNetwork.us@SD")
-        let unguided = LiveTVPrototypeChannel(
+        let unguided = LiveTVChannel(
             id: "unguided", number: 2, name: "ACC Network", category: "Test", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", guideID: nil
         )
@@ -388,14 +386,70 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         XCTAssertEqual(index.resolve(name: "UK: ACME ONE Yk&Li", country: "GB"), "AcmeOne.uk@YorkshireLincolnshire")
     }
 
+    func testHasPrefixConflictBinarySearchHandlesExactPrefixAndNeighbors() {
+        let keys = ["alpha", "bravo", "sparktv", "sparktvlightandlove", "zebra"]
+        XCTAssertTrue(LiveTVGuideMatcher.hasPrefixConflict(title: "sparktv", in: keys))
+        XCTAssertFalse(LiveTVGuideMatcher.hasPrefixConflict(title: "sparktvlightandlove", in: keys))
+        XCTAssertFalse(LiveTVGuideMatcher.hasPrefixConflict(title: "alpha", in: keys))
+        XCTAssertFalse(LiveTVGuideMatcher.hasPrefixConflict(title: "brav", in: ["alpha", "charlie"]))
+        XCTAssertTrue(LiveTVGuideMatcher.hasPrefixConflict(title: "brav", in: ["alpha", "bravo"]))
+        XCTAssertFalse(LiveTVGuideMatcher.hasPrefixConflict(title: "spark", in: []))
+        XCTAssertFalse(LiveTVGuideMatcher.hasPrefixConflict(title: "zebra", in: keys))
+    }
+
+    func testChannelIconsParallelChunkingMatchesPrefixConflictsAndGlobalFallback() throws {
+        let sparkUK = try XCTUnwrap(URL(string: "https://fixture.test/spark-uk.png"))
+        let sparkUSLight = try XCTUnwrap(URL(string: "https://fixture.test/spark-us-light.png"))
+        let uniqueGB = try XCTUnwrap(URL(string: "https://fixture.test/aurora-uk.png"))
+        let names: [String: [String]] = [
+            "SparkTV.uk": ["Spark TV"],
+            "SparkTVLight.us": ["Spark TV Light & Love"],
+            "AuroraCinema.uk": ["Aurora Cinema"]
+        ]
+        let icons: [String: URL] = [
+            "SparkTV.uk": sparkUK,
+            "SparkTVLight.us": sparkUSLight,
+            "AuroraCinema.uk": uniqueGB
+        ]
+        // >4,096 rows exercises the parallel Pass 1 & Pass 2 path deterministically.
+        var channels: [LiveTVChannel] = (0..<4_200).map { i in
+            LiveTVChannel(
+                id: "ch-\(i)", number: i + 1, name: "US: Unmatched Filler \(i)", category: "US",
+                symbol: "tv.fill", accent: 0, source: .iptv, tagline: "",
+                streamURL: URL(string: "https://example.com/\(i).m3u8"), country: "US", groups: ["US| General"]
+            )
+        }
+        channels.append(LiveTVChannel(
+            id: "us-spark", number: 5000, name: "US: Spark TV", category: "US",
+            symbol: "tv.fill", accent: 0, source: .iptv, tagline: "",
+            streamURL: URL(string: "https://example.com/us-spark.m3u8"), country: "US", groups: ["US| General"]
+        ))
+        channels.append(LiveTVChannel(
+            id: "us-aurora", number: 5001, name: "US: Aurora Cinema", category: "US",
+            symbol: "tv.fill", accent: 0, source: .iptv, tagline: "",
+            streamURL: URL(string: "https://example.com/us-aurora.m3u8"), country: "US", groups: ["US| General"]
+        ))
+        channels.append(LiveTVChannel(
+            id: "gb-spark", number: 5002, name: "UK: Spark TV", category: "UK",
+            symbol: "tv.fill", accent: 0, source: .iptv, tagline: "",
+            streamURL: URL(string: "https://example.com/gb-spark.m3u8"), country: "GB", groups: ["UK| General"]
+        ))
+        let result = try LiveTVGuideMatcher().channelIcons(
+            channels: channels, names: names, icons: icons, trustsGuideIDs: true
+        )
+        XCTAssertEqual(result["gb-spark"], sparkUK)
+        XCTAssertNil(result["us-spark"], "US prefix conflict (Spark TV Light & Love) blocks UK Spark TV fallback")
+        XCTAssertEqual(result["us-aurora"], uniqueGB, "Unambiguous non-conflicting global title matches")
+    }
+
     private func channel(
         id: String,
         name: String,
         guideID: String,
         streamURL: String? = nil,
         groups: [String] = []
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: id,
             number: 1,
             name: name,

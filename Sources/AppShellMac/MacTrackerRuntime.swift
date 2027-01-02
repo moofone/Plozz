@@ -8,8 +8,8 @@ import MDBListService
 import ProviderPlex
 import TrackerRuntime
 
-/// Bound to one unlocked activation, not just a profile ID. A switch back to
-/// the same profile must not make callbacks from an old window valid again.
+/// An unlocked activation, not a profile ID, owns these callbacks. Returning to the same profile
+/// must not revive an old window's work.
 @MainActor
 final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, WatchlistAccountsProviding {
     let services: TrackerServices
@@ -145,9 +145,9 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
     }
     var watchMutationServerScope: WatchMutationServerScope { .init(profile: historyProfile, accounts: accounts) }
     var trackerWatchlistDestinations: [any WatchlistDestination] { services.destinations }
+    var droppedShowDestinations: [any DroppedShowDestination] { services.droppedShowDestinations }
     var trackersAreScopedToActiveProfile: Bool { authorized }
     var activeProfileAwaitsUnlock: Bool { !authorized }
-    // Each activation constructs a registry for just that viewer.
     func ensureTrackersScopedToActiveProfile() async {}
     func scheduleCloudPublish() { cloud?.schedulePublish() }
 
@@ -158,6 +158,8 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
             current.accounts.contains($0) && ($0.providerKind != .plex || isPlexIdentityResolved($0.accountID))
         }
     }
+
+    func plexAccountToken(for accountID: String) -> String? { root?.source(accountID)?.plexAccountToken }
 
     private func hasResolvedPlexIdentity(_ id: String) -> Bool {
         guard let owner = root?.source(id), owner.authorized, owner.provider.kind == .plex else { return false }
@@ -302,10 +304,10 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
                     self.root?.revision = UUID()
                 }
             },
-            onTrackerHistoryChanged: { [weak self] in
+            onTrackerHistoryChanged: { [weak self] trackers in
                 Task { @MainActor in
                     guard let self, self.authorized else { return }
-                    self.trackerWatchHistory.requestRefresh()
+                    self.trackerWatchHistory.requestRefresh(afterWriting: trackers)
                 }
             },
             automaticRetryAllowed: { [weak self] in await self?.mayRetry == true }
@@ -328,15 +330,26 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
 
     func setPlayed(_ played: Bool, item: MediaItem) async throws {
         try await WatchMutationDeliveryAuthorization.check()
+        if trackerWatchHistory.enabled, !played {
+            guard authorized, let id = item.sourceAccountID, let source = provider(forAccountID: id),
+                  let remove = trackerWatchHistory.unwatchAction(for: item, validate: {
+                      guard self.authorized, self.provider(forAccountID: id)?.session == source.session else {
+                          throw AppError.accessRestricted
+                      }
+                  }) else { throw AppError.accessRestricted }
+            try await remove()
+            return
+        }
         let action: MediaItemAction = played ? .markWatched : .markUnwatched
         guard authorized, let id = item.sourceAccountID, provider(forAccountID: id) != nil,
-              !trackerWatchHistory.enabled || MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item),
+              !trackerWatchHistory.enabled || ([.movie, .episode].contains(item.kind) &&
+                  MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item)),
               var mutation = WatchMutationFactory.playedToggle(
                 item: item, played: played, primaryAccountID: id,
                 additionalSources: identityIndex.identitySnapshot.sourceRefs(for: item),
                 crossServerSync: playback.settings.syncWatchAcrossServers && !trackerWatchHistory.enabled
               )?.bindingServerScope(watchMutationServerScope) else { throw AppError.accessRestricted }
-        mutation.trackerEdit = services.mdbList.historyEdit(item: item, watched: played, at: mutation.capturedAt)
+        mutation.trackerEdits = services.historyEdits(item: item, watched: played, at: mutation.capturedAt)
         guard await reconciler.enqueue(reconciler.preparingSourceDelivery(mutation)) else { throw AppError.invalidResponse }
         await updateDownloads(mutation)
         await reconciler.drain()
@@ -409,8 +422,8 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
             guard let self, let owner, canReport(for: owner, scope: scope, downloaded: downloaded),
                   let identity = ReportMedia(request, progress: progress, accountID: id) else { return }
             let now = Date()
-            // A Mac player owns one immutable request. Bind before queuing so a
-            // late callback cannot change the clock evidence of an earlier event.
+            // Bind clock evidence before queuing an event so a later callback cannot
+            // change its timestamp.
             if event == .start {
                 guard started == nil else { return }
                 started = now
@@ -419,7 +432,6 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
             guard let started, media == identity else { return }
             if event == .stop { media = nil }
             if case .video(let video) = request {
-                // This callback receives clock duration, not the provider's metadata fallback.
                 duration.capture(engineDuration: progress.durationSeconds, request: video)
             }
             let trackerOnly = trackerWatchHistory.enabled
@@ -461,8 +473,6 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
                         )?.bindingServerScope(scope)
                         let admitted = mutation.map { self.reconciler.preparingSourceDelivery($0, trackerOnly: trackerOnly) }
                         if downloaded {
-                            // Offline playback has no live server session. Persist while disconnected;
-                            // ordinary foreground/connectivity retries own eventual delivery.
                             if let admitted { await reconciler.enqueue(admitted, trackerAdmissions: admissions) }
                             guard canReport(for: owner, scope: scope, downloaded: downloaded) else { return }
                             if event == .stop, authorized { await reconciler.drain() }
@@ -482,9 +492,11 @@ final class MacTrackerRuntime: TrackerHistoryHost, UniversalWatchlistHost, Watch
                         guard canReport(for: owner, scope: scope, downloaded: downloaded) else { return }
                     }
                     guard authorized else { return }
+                    if event == .stop && percent >= WatchMutationFactory.finishedThreshold {
+                        DroppedShowsModel.shared.noteEpisodeWatched(item)
+                    }
                     await TrackerActivationStore.$capturedAdmissions.withValue(admissions) {
                         if event == .stop && percent >= WatchMutationFactory.finishedThreshold {
-                            // The durable stop already owns completions; WeTrakr also closes its live session.
                             await video.endLiveWatch(item: item, progress: percent)
                         } else {
                             await video.scrobble(item: item, progress: percent, event: event)

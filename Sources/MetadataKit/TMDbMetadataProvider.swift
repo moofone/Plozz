@@ -20,20 +20,12 @@ extension TMDbAccess {
     }
 }
 
-/// TMDb-backed artwork (backdrops, posters, logos, per-episode stills) reached via
-/// the optional ``TMDbAccess`` (application token, proxy, or user-supplied token).
-///
-/// Plozz ships application authentication where configured; a proxy and BYOK are
-/// optional alternatives. JSON metadata calls go through `access`; image bytes
-/// come directly from TMDb's CDN. Other providers remain available without TMDb.
 public struct TMDbMetadataProvider: ArtworkProvider {
     public let id = "tmdb"
     private let access: TMDbAccess
     private let detailHTTP: MetadataDiscoveryHTTPClient
     private let imagesRequest: @Sendable (URL, [String: String]) async -> ImagesResponse?
 
-    /// API host: the proxy base (which forwards to TMDb, injecting the key) or
-    /// TMDb directly when a local token is configured.
     private var apiBase: String {
         let raw = access.metadataAPIBaseURL.absoluteString
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
@@ -41,8 +33,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
 
     private let imageBase = "https://image.tmdb.org/t/p"
 
-    /// Auth header for the JSON API: a v4 bearer in direct-token / user BYOK mode;
-    /// none in proxy mode (the proxy injects the key server-side).
     private var authHeaders: [String: String] {
         access.metadataAuthorizationHeaders
     }
@@ -92,7 +82,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return result
     }
 
-    /// Exact catalog evidence, not a playable server item or permission to change its numbering.
     public func episodeIdentity(seriesID: Int, season: Int, episode: Int) async throws -> MediaItem? {
         guard seriesID > 0, season >= 0, episode > 0 else { throw AppError.invalidResponse }
         guard isEnabled else { return nil }
@@ -134,7 +123,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         let tvdb_id: Int?
     }
 
-    /// Trailer links from TMDB's documented videos API; no YouTube requests or media extraction.
     public func trailerVideoIDs(for query: MetadataQuery, limit: Int = 6) async throws -> [String] {
         guard isEnabled, limit > 0,
               [.movie, .video, .series].contains(query.kind),
@@ -176,16 +164,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         }.prefix(limit).map { $0 }
     }
 
-    /// The work's original spoken language (ISO-639-1), when TMDb knows it.
-    ///
-    /// This is not a cosmetic metadata lookup. Playback's "Original" audio
-    /// preference needs a real language: deferring to the container default is
-    /// only a proxy, and real files can carry contradictory defaults. One
-    /// Futurama episode reported both Portuguese and English as default; with no
-    /// language requested, the demuxer picked the first one (Portuguese).
-    ///
-    /// A stamped TMDb id takes the exact details endpoint. Without one, the
-    /// normal title/year matcher supplies the search result's `original_language`.
     public func originalLanguage(for query: MetadataQuery) async -> String? {
         guard access.isEnabled, query.contentType != .music else { return nil }
         if let id = stampedID(for: query),
@@ -202,8 +180,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         )
     }
 
-    /// Regional release events and current watch offers for an external-title
-    /// detail page. Best-effort and empty when TMDb is unavailable.
     public func externalAvailability(
         for query: MetadataQuery,
         regionCode: String
@@ -240,9 +216,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         )
     }
 
-    /// Ordered wide-backdrop URLs (best first), up to `limit`. Retaining a *set*
-    /// (not just the single best) lets one response serve both the home hero and a
-    /// distinct detail backdrop without a second search.
     public func backdropURLs(for query: MetadataQuery, limit: Int = 4) async -> [URL] {
         guard access.isEnabled, query.contentType != .music,
               let id = await resolveID(for: query) else { return [] }
@@ -251,11 +224,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
             .compactMap { URL(string: "\(imageBase)/original\($0)") }
     }
 
-    /// Wide backdrops are the one kind this provider holds several of, and the
-    /// ranking already prefers **textless** art (`preferNeutral`) — a backdrop with
-    /// no language attached, i.e. no title burned into it, which is exactly what a
-    /// hero wants under its logo. Every other kind falls back to the protocol's
-    /// single answer.
     public func artworkURLs(
         _ kind: ArtworkKind,
         for query: MetadataQuery,
@@ -328,6 +296,24 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return URL(string: "\(imageBase)/\(size)\(path)")
     }
 
+    /// The poster without lettering of a title whose every backdrop has some. `nil` when a clean
+    /// backdrop exists, or no clean poster does.
+    func textlessPosterURL(insteadOfBackdropFor query: MetadataQuery) async -> URL? {
+        guard access.isEnabled, query.contentType != .music,
+              let id = await resolveID(for: query),
+              let images = await images(forID: id, isTV: query.isTV),
+              let path = Self.textlessPosterPath(posters: images.posters, backdrops: images.backdrops)
+        else { return nil }
+        return URL(string: "\(imageBase)/w500\(path)")
+    }
+
+    static func textlessPosterPath(posters: [Image]?, backdrops: [Image]?) -> String? {
+        func clean(_ images: [Image]?) -> [Image] {
+            (images ?? []).filter { $0.file_path?.isEmpty == false && ($0.iso_639_1 ?? "").isEmpty }
+        }
+        return clean(backdrops).isEmpty ? bestImagePath(clean(posters), preferNeutral: true) : nil
+    }
+
     static func portraitHeroPath(posters: [Image]?, backdrops: [Image]?) -> String? {
         func bestNeutral(_ images: [Image]?) -> String? {
             images?.filter {
@@ -352,15 +338,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
     }
 
     private func posterPath(for query: MetadataQuery) async -> String? {
-        // Prefer an id the item already carries, exactly as backdrop and logo do.
-        //
-        // This used to go straight to a title search, which threw away a known
-        // TMDb id and asked TMDb to re-find the title from its name and year.
-        // Those are the two things least likely to match: a library's name can
-        // carry a season suffix ("… Season 2") and its year can be the season's,
-        // not the show's, so a title TMDb knows perfectly well returned nothing
-        // and the card stayed blank. The search is still the fallback for items
-        // with no id at all.
         if let id = await resolveID(for: query) {
             if let poster = await images(forID: id, isTV: query.isTV)?.posters,
                let path = Self.rankedImagePaths(poster, preferNeutral: false, limit: 1,
@@ -374,8 +351,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return await search(query, language: query.artworkLanguage)?.poster_path
     }
 
-    /// The primary record for a title, used for the poster TMDb itself considers
-    /// canonical when the images endpoint has nothing usable.
     private func details(forID id: String, isTV: Bool, language: String) async -> SearchResult? {
         guard let url = url("/3/\(isTV ? "tv" : "movie")/\(id)", language: language) else { return nil }
         return await MetadataHTTP.get(SearchResult.self, url: url, headers: authHeaders)
@@ -387,11 +362,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return Self.bestImagePath(response?.stills, preferNeutral: true)
     }
 
-    /// Resolves a TMDb id, preferring a stamped id (`Tmdb`, or `SeriesTmdb` for
-    /// episodes/seasons) over a title search.
-    /// Billed cast, best-first, or `[]`.
-    ///
-    /// Series use aggregate credits; seasons and episodes use their own credits.
     public func cast(for query: MetadataQuery, limit: Int = 40) async -> [MediaPerson] {
         guard isEnabled, limit > 0 else { return [] }
         do {
@@ -569,7 +539,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return names.isEmpty ? nil : names
     }
 
-    /// Rich credits must not attach to a popular near-match or reinterpret a child's ID as a show's.
     private func detailID(for query: MetadataQuery) async throws -> String? {
         if let id = stampedID(for: query) { return Int(id).flatMap { $0 > 0 ? id : nil } }
         let scoped = query.seriesScoped
@@ -586,8 +555,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
               let escaped = metadataEscaped(query.title) else { return nil }
         var path = "/3/search/\(query.isTV ? "tv" : "movie")?query=\(escaped)&include_adult=false"
         if let year = query.year { path += "&\(query.isTV ? "first_air_date_year" : "year")=\(year)" }
-        // Identity can be an English release alias even when neither the localized
-        // display title nor the original-language title matches it.
         let languages = query.metadataLanguage == "en" ? ["en"] : [query.metadataLanguage, "en"]
         for language in languages {
             try Task.checkCancellation()
@@ -602,11 +569,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return nil
     }
 
-    /// The TMDB id of the one title that is exactly `query`, for a listing that gives none.
-    ///
-    /// Unlike ``bestMatch(for:among:)`` this never falls back to TMDB's popularity order: only a title whose name or
-    /// original name equals the query (or its alternate title) counts, of the same type, in the query's year or one
-    /// either side. Without a year, exactly one such title must exist.
     public func strictMatch(_ query: CatalogTitleQuery) async -> CatalogTitleMatch {
         guard isEnabled else { return .unavailable }
         let titles = [query.title, query.alternateTitle].compactMap { $0 }
@@ -614,6 +576,7 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         guard !keys.isEmpty else { return .notFound }
         var results: [SearchResult] = []
         for title in titles {
+            guard !Task.isCancelled else { return .unavailable }
             guard let escaped = title.trimmingCharacters(in: .whitespacesAndNewlines)
                     .addingPercentEncoding(withAllowedCharacters: .alphanumerics), !escaped.isEmpty,
                   let url = url("/3/search/\(query.isSeries ? "tv" : "movie")?query=\(escaped)&include_adult=false")
@@ -621,6 +584,8 @@ public struct TMDbMetadataProvider: ArtworkProvider {
             do {
                 guard let response = try await detailResponse(SearchResponse.self, url: url) else { return .unavailable }
                 results += response.results
+            } catch MetadataDiscoveryHTTPError.status(let status, _) where [400, 414, 422].contains(status) {
+                continue
             } catch {
                 return .unavailable
             }
@@ -629,7 +594,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
             ?? .notFound
     }
 
-    /// The single id that strictly matches, or nil when none or several do.
     static func strictDecision(among results: [SearchResult], keys: Set<String>, year: Int?) -> Int? {
         var exact: [Int: Int?] = [:]
         for result in results {
@@ -646,8 +610,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return nil
     }
 
-    /// ``MediaItemIdentity/normalizedTitle(_:)`` that also folds letters it keeps distinct (Maltese ħ, Polish ł,
-    /// Nordic ø, German ß), so `Qegħdin Sew` matches TMDB's `Qeghdin Sew`.
     static func strictKey(_ title: String) -> String {
         let folded = title.lowercased().map { character -> String in
             switch character {
@@ -676,11 +638,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         }
     }
 
-    /// Titles TMDb considers related, best-first.
-    ///
-    /// Prefers `/recommendations` (personalised-style, curated from user behaviour)
-    /// and falls back to `/similar` (genre/keyword overlap), which is what a title
-    /// too obscure for recommendations still has.
     public func relatedTitles(for query: MetadataQuery, limit: Int) async -> [RelatedTitle] {
         guard isEnabled, limit > 0, let id = await resolveID(for: query) else { return [] }
         let isTV = query.isTV
@@ -718,10 +675,8 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return await search(query, forceTV: forceTV)?.id.map(String.init)
     }
 
-    /// Exact TMDb id already carried by the item/query, if any.
-    ///
-    /// An episode/season's own `Tmdb` id names the child rather than the show, so
-    /// TV queries prefer `SeriesTmdb` and only trust plain `Tmdb` on a series.
+    /// An episode or season's Tmdb ID identifies the child, not the show. Use SeriesTmdb for
+    /// the parent.
     private func stampedID(
         for query: MetadataQuery,
         forceTV: Bool = false
@@ -765,18 +720,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return Self.bestMatch(for: query, among: results)
     }
 
-    /// The result that is actually the title asked for.
-    ///
-    /// TMDb ranks search results by POPULARITY, not by how well they match — so
-    /// taking the first one silently returns the most famous title containing
-    /// the words. Searching "The Circle" (2017) returns Kingsman: The Golden
-    /// Circle above it, and the page then showed one film under the other's
-    /// name. The wrong answer is worse than none here, because nothing on screen
-    /// says it was a guess.
-    ///
-    /// An exact title match wins, preferring one whose year also agrees; failing
-    /// that, TMDb's own order stands, since a title the viewer's server spells
-    /// differently is still usually the popular one.
     static func bestMatch(for query: MetadataQuery, among results: [SearchResult]) -> SearchResult? {
         let wanted = MediaItemIdentity.normalizedTitle(query.title)
         guard !wanted.isEmpty else { return results.first }
@@ -881,9 +824,8 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        // TMDb release records are civil dates. Parse in the viewer's timezone
-        // instead of treating midnight UTC as an instant (which displays the
-        // previous day in the Americas).
+        // TMDb release dates are calendar days, not instants. Parsing at midnight UTC can
+        // display the previous day west of Greenwich.
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.date(from: String(value.prefix(10)))
@@ -901,8 +843,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         }
     }
 
-    /// Builds a TMDb API URL against `apiBase`, attaching the bearer token only in
-    /// direct-token mode (the proxy injects auth itself).
     private func url(_ path: String, language: String? = nil) -> URL? {
         guard var components = URLComponents(string: apiBase + path) else { return nil }
         if let language {
@@ -919,9 +859,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         rankedImagePaths(images, preferNeutral: preferNeutral, limit: 1).first
     }
 
-    /// The usable image paths ranked best-first (neutral/preferred language first,
-    /// then by vote average), capped at `limit`. Wide heroes rank source width up
-    /// to the hero decode cap before votes; cards and posters keep their own order.
     static func rankedImagePaths(_ images: [Image]?, preferNeutral: Bool, limit: Int,
                                  preferredLanguage: String = "en", fullWidthBackdrop: Bool = false) -> [String] {
         guard let images, limit > 0 else { return [] }
@@ -963,8 +900,7 @@ public struct TMDbMetadataProvider: ArtworkProvider {
             if lr != rr { return lr < rr }
             return ($0.vote_average ?? 0) > ($1.vote_average ?? 0)
         })?.file_path else { return nil }
-        // TMDb rasterizes SVG originals at the normal CDN size. Keep one image
-        // request and the existing bitmap decoder instead of fetching variants.
+        // TMDb's CDN rasterizes SVG originals when the sized image URL requests PNG.
         return path.lowercased().hasSuffix(".svg")
             ? String(path.dropLast(4)) + ".png"
             : path
@@ -978,7 +914,6 @@ public struct TMDbMetadataProvider: ArtworkProvider {
     struct SearchResult: Decodable, Sendable {
         let id: Int?
         let poster_path: String?
-        /// Films carry `title`, series carry `name`.
         let title: String?
         let name: String?
         let release_date: String?

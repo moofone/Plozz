@@ -7,7 +7,6 @@ public enum SchedulesDirectEnvironment {
     public static let apiPath = "/20141201"
     public static var baseURL: URL { origin.appendingPathComponent("20141201") }
 
-    /// `Plozz/<version> (<platform>)`, the only User-Agent every request carries.
     public static func userAgent(version: String? = nil) -> String {
         let resolved = version
             ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -25,8 +24,6 @@ public enum SchedulesDirectEnvironment {
     }
 }
 
-/// One Schedules Direct account's connection: a single reused token, the request
-/// governor and the limiter. Every endpoint call goes through ``send``.
 actor SchedulesDirectSession {
     struct Call: Sendable {
         var method: HTTPMethod
@@ -71,15 +68,21 @@ actor SchedulesDirectSession {
         self.credentials = credentials
     }
 
-    // MARK: Token
+    func signIn(_ login: SchedulesDirectCredentials) async throws {
+        if storedToken()?.passwordHash != login.passwordHash { _ = try await requestToken(for: login, forceNew: false) }
+        credentials = login
+    }
 
-    /// Reuses the stored token until shortly before it expires. A new token is
-    /// requested only when none is valid, or explicitly (`forceNew`, "Reconnect").
+    private func storedToken() -> SchedulesDirectStoredToken? {
+        tokenStore.load(accountKey: accountKey).flatMap { $0.expires.timeIntervalSince(clock.now()) > 300 ? $0 : nil }
+    }
+
     func token(forceNew: Bool = false) async throws -> String {
-        if !forceNew, let stored = tokenStore.load(accountKey: accountKey),
-           stored.expires.timeIntervalSince(clock.now()) > 300 {
-            return stored.token
-        }
+        if !forceNew, let stored = storedToken() { return stored.token }
+        return try await requestToken(for: credentials, forceNew: forceNew)
+    }
+
+    private func requestToken(for credentials: SchedulesDirectCredentials, forceNew: Bool) async throws -> String {
         struct TokenBody: Encodable { let username: String; let password: String; let newToken: Bool? }
         let body = try JSONEncoder().encode(TokenBody(
             username: credentials.username, password: credentials.passwordHash, newToken: forceNew ? true : nil
@@ -93,7 +96,8 @@ actor SchedulesDirectSession {
         }
         let expires = response.tokenExpires.map { Date(timeIntervalSince1970: $0) }
             ?? clock.now().addingTimeInterval(24 * 3600)
-        try? tokenStore.save(SchedulesDirectStoredToken(token: token, expires: expires), accountKey: accountKey)
+        try? tokenStore.save(SchedulesDirectStoredToken(
+            token: token, expires: expires, passwordHash: credentials.passwordHash), accountKey: accountKey)
         return token
     }
 
@@ -101,21 +105,17 @@ actor SchedulesDirectSession {
         try? tokenStore.clear(accountKey: accountKey)
     }
 
-    // MARK: Requests
-
-    /// Sends one logical call, governed: ledger admission, limiter, classification of
-    /// every response, bounded retry for short back-pressure, persisted stop otherwise.
     func send(_ call: Call) async throws -> Data {
         var refreshedToken = false
         var attempt = 0
         while true {
             attempt += 1
-            try await governor.admitRequest()
             var headers = call.headers
             headers["User-Agent"] = userAgent
             headers["Accept"] = "application/json"
             if call.body != nil { headers["Content-Type"] = "application/json" }
             if call.needsToken { headers["token"] = try await token() }
+            try await governor.admitRequest()
             let endpoint = Endpoint(
                 method: call.method, path: SchedulesDirectEnvironment.apiPath + call.path, queryItems: call.query,
                 headers: headers, body: call.body, redirectPolicy: .sameOrigin,
@@ -154,7 +154,6 @@ actor SchedulesDirectSession {
         let data = try await send(call)
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch {
-            // A body we cannot interpret is treated like server trouble, never retried blindly.
             let date = await governor.recordBackPressure(serverWait: nil)
             throw SchedulesDirectError.notBefore(date)
         }
@@ -203,7 +202,6 @@ actor SchedulesDirectSession {
         if status == 429 || status == 503 { return .backPressure(headerWait) }
         let object = try? JSONSerialization.jsonObject(with: data)
         guard let object else {
-            // HTML or any non-JSON body is the load balancer or an outage talking.
             return .backPressure(headerWait)
         }
         if let dictionary = object as? [String: Any], let code = Self.intValue(dictionary["code"]), code != 0 {
@@ -237,7 +235,6 @@ actor SchedulesDirectSession {
         return nil
     }
 
-    /// `retryTime` is either seconds to wait or an ISO-8601 instant.
     static func retryTime(_ value: Any?, now: Date) -> TimeInterval? {
         if let seconds = value as? Double { return max(0, seconds) }
         if let text = value as? String {

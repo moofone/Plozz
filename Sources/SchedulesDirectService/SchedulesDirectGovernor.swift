@@ -1,6 +1,6 @@
+import CoreModels
 import Foundation
 
-/// Injectable time source so the governor and limiter are deterministic in tests.
 public struct SchedulesDirectClock: Sendable {
     public var now: @Sendable () -> Date
     public var sleep: @Sendable (TimeInterval) async throws -> Void
@@ -8,7 +8,7 @@ public struct SchedulesDirectClock: Sendable {
     public init(
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
-            try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            try await LiveTVTimer.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
         }
     ) {
         self.now = now
@@ -18,14 +18,11 @@ public struct SchedulesDirectClock: Sendable {
     public static let system = SchedulesDirectClock()
 }
 
-/// Hard request limits per account. Schedules Direct blocks the IP of clients
-/// that ignore its limits, so these are deliberately far below its own.
 public struct SchedulesDirectLimits: Sendable, Equatable {
     public var requestsPerHour = 20
     public var requestsPerDay = 100
     public var maxConcurrentRequests = 2
     public var maxAttemptsPerRequest = 3
-    /// Back-pressure waits up to this long are retried inside the same sync.
     public var maxInSyncRetryWait: TimeInterval = 60
     public var minimumSyncInterval: TimeInterval = 3600
     public var automaticSyncInterval: TimeInterval = 24 * 3600
@@ -36,7 +33,6 @@ public struct SchedulesDirectLimits: Sendable, Equatable {
     public init() {}
 }
 
-/// The persisted per-account safety state.
 struct SchedulesDirectGovernorState: Codable, Equatable, Sendable {
     var requestTimes: [Date] = []
     var notBefore: Date?
@@ -49,8 +45,6 @@ struct SchedulesDirectGovernorState: Codable, Equatable, Sendable {
     var installMinuteOfDay: Int
 }
 
-/// Per-account request ledger, back-pressure and attention gate. One instance per
-/// account per process (see ``SchedulesDirectAccounts``); state survives relaunch.
 actor SchedulesDirectGovernor {
     private static let stateFile = "governor.json"
 
@@ -76,9 +70,6 @@ actor SchedulesDirectGovernor {
 
     var snapshot: SchedulesDirectGovernorState { state }
 
-    // MARK: Admission
-
-    /// Throws unless another request may be sent now; records it in the ledger.
     func admitRequest() throws {
         let now = clock.now()
         try checkOpen(now: now)
@@ -94,7 +85,6 @@ actor SchedulesDirectGovernor {
         persist()
     }
 
-    /// Whether anything may be sent at all (attention / not-before), without spending budget.
     func checkOpen(now: Date? = nil) throws {
         let now = now ?? clock.now()
         if let attention = state.attention { throw SchedulesDirectError.needsAttention(attention) }
@@ -118,7 +108,6 @@ actor SchedulesDirectGovernor {
         persist()
     }
 
-    /// Persists a "not before" time for exhausted back-pressure; returns it.
     @discardableResult
     func recordBackPressure(serverWait: TimeInterval?) -> Date {
         let now = clock.now()
@@ -135,8 +124,6 @@ actor SchedulesDirectGovernor {
         persist()
         return date
     }
-
-    // MARK: Sync schedule
 
     func beginSync() throws {
         let now = clock.now()
@@ -159,8 +146,6 @@ actor SchedulesDirectGovernor {
         persist()
     }
 
-    /// Automatic syncs run at most daily, at a per-install minute of the day, and
-    /// never on a cold start with a fresh cache.
     func automaticSyncDue() -> Bool {
         let now = clock.now()
         guard state.attention == nil, (state.notBefore ?? .distantPast) <= now else { return false }
@@ -173,12 +158,9 @@ actor SchedulesDirectGovernor {
         let calendar = SchedulesDirectDates.utcCalendar
         let parts = calendar.dateComponents([.hour, .minute], from: now)
         let minuteOfDay = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-        // Due once the install's minute has passed, or when more than a day and a half stale.
         return minuteOfDay >= state.installMinuteOfDay || elapsed > limits.automaticSyncInterval * 1.5
     }
 
-    /// Sign-out: attention and sync record go away; the ledger and not-before stay
-    /// so signing out and in again cannot be used to dodge the limits.
     func resetForSignOut() {
         state.attention = nil
         state.lastSyncSuccess = nil
@@ -196,7 +178,6 @@ actor SchedulesDirectGovernor {
     }
 }
 
-/// Token-bucket limiter with a concurrency cap. Cancellation-safe: waiters poll.
 actor SchedulesDirectRequestLimiter {
     private let maxConcurrent: Int
     private let capacity: Double

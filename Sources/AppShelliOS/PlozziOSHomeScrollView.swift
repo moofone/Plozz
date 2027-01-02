@@ -5,8 +5,6 @@ import FeatureHomeCore
 import SwiftUI
 import UIKit
 
-/// Home and the editor have different row heights. Track the leading row, not
-/// the scroll offset, and don't invalidate Home as rows pass the viewport edge.
 @MainActor
 final class PlozziOSHomeEditViewport {
     var leadingRow: HomeRowID?
@@ -54,40 +52,16 @@ struct PlozziOSHomeRestorePosition: ViewModifier {
     }
 }
 
-enum PlozziOSHomeContentEntrance {
-    case initial, waiting, revealed
-
-    var opacity: Double { self == .waiting ? 0 : 1 }
-}
-
-struct PlozziOSObserveHomeContent: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.plozzHomeEntranceReady) private var profileEntrance
-    @Binding var entrance: PlozziOSHomeContentEntrance
-    let visibleContent: Bool?
-
-    func body(content: Content) -> some View {
-        content.onChange(of: visibleContent, initial: true) { _, hasMedia in
-            guard let hasMedia, entrance != .revealed else { return }
-            if hasMedia {
-                // The profile overlay owns the reveal; don't uncover a second fade.
-                let fades = entrance == .waiting && !reduceMotion && profileEntrance == nil
-                withAnimation(fades ? .easeOut(duration: 0.35) : nil) { entrance = .revealed }
-            } else {
-                entrance = .waiting
-            }
-        }
-    }
+extension EnvironmentValues {
+    @Entry var plozziOSHomeWindowTop: CGFloat?
 }
 
 struct PlozziOSHomeScrollView<Hero: View, Rows: View, PageActions: View>: View {
     @Environment(\.plozziOSUsesVerticalToolbar) private var usesVerticalToolbar
     @Environment(\.plozzMetrics) private var metrics
-    @State private var viewportWidth: CGFloat = 0
-    @State private var windowTop: CGFloat?
+    @Environment(\.plozziOSHomeWindowTop) private var windowTop
     let heroActive: Bool
     let showsPageActions: Bool
-    let mediaOpacity: Double
     let hero: Hero
     let rows: Rows
     let pageActions: PageActions
@@ -95,39 +69,28 @@ struct PlozziOSHomeScrollView<Hero: View, Rows: View, PageActions: View>: View {
     init(
         heroActive: Bool,
         showsPageActions: Bool = false,
-        mediaOpacity: Double = 1,
         @ViewBuilder hero: () -> Hero,
         @ViewBuilder rows: () -> Rows,
         @ViewBuilder pageActions: () -> PageActions = { EmptyView() }
     ) {
         self.heroActive = heroActive
         self.showsPageActions = showsPageActions
-        self.mediaOpacity = mediaOpacity
         self.hero = hero()
         self.rows = rows()
         self.pageActions = pageActions()
     }
 
     var body: some View {
-        if showsPageActions {
-            // Underlap the complete container inset in the hero's first layout.
-            // Only the scrolling controls need the unobstructed window inset.
-            GeometryReader { proxy in
-                styledScroll(safeAreaTop: proxy.safeAreaInsets.top)
-            }
-            .background {
-                PlozziOSWindowSafeAreaTopReader { windowTop = $0 }
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .background {
+        GeometryReader { proxy in
+            styledScroll(safeAreaTop: showsPageActions ? proxy.safeAreaInsets.top : 0)
+                .homeRailViewport(width: proxy.size.width, toolbarInset: usesVerticalToolbar ? proxy.safeAreaInsets.trailing : 0)
+        }
+        .background {
+            if showsPageActions {
                 HomeNavigationBarReturnFade().frame(width: 0, height: 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-        } else {
-            styledScroll(safeAreaTop: 0)
         }
     }
 
@@ -146,27 +109,22 @@ struct PlozziOSHomeScrollView<Hero: View, Rows: View, PageActions: View>: View {
 
     private func scrollContent(safeAreaTop: CGFloat) -> some View {
         ScrollView {
-            // Eager vertical sizing avoids estimated heights changing during scrolling.
             VStack(alignment: .leading, spacing: PlozziOSMediaRailLayout.sectionGap(metrics: metrics)) {
                 if heroActive {
-                    hero.opacity(mediaOpacity).overlay(alignment: .top) {
+                    hero.overlay(alignment: .top) {
                         if showsPageActions {
                             pageActions.padding(.top, windowTop ?? safeAreaTop)
                         }
                     }
-                    // Underlap only the artwork, not the scroll view's safe-area boundary.
                     .padding(.top, showsPageActions ? -safeAreaTop : 0)
                 } else if showsPageActions {
                     pageActions.padding(.top, (windowTop ?? safeAreaTop) - safeAreaTop)
                 }
-                rows.opacity(mediaOpacity)
+                rows
             }
             .padding(.bottom)
-            .environment(\.plozziOSHomeViewportWidth, viewportWidth)
             .plozzDesktopMediaRailLayout()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-        // Keep a native scroll boundary even when the artwork extends behind the bar.
         .ignoresSafeArea(.container, edges: heroActive && !showsPageActions ? .top : [])
         .modifier(PlozziOSReducedTransparencyScrollFade(enabled: heroActive))
         .background {
@@ -178,8 +136,13 @@ struct PlozziOSHomeScrollView<Hero: View, Rows: View, PageActions: View>: View {
     }
 }
 
-/// Compact Home has no bar items of its own. Let the native pop scrub the
-/// outgoing chrome's opacity; UIKit still owns Back, its actions and its gesture.
+extension View {
+    func homeRailViewport(width: CGFloat, toolbarInset: CGFloat, editing: Bool = false) -> some View {
+        environment(\.homeRailToolbarInset, toolbarInset)
+            .environment(\.plozziOSHomeViewportWidth, editing ? width : width + toolbarInset)
+    }
+}
+
 private struct HomeNavigationBarReturnFade: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {}
@@ -195,8 +158,6 @@ private struct HomeNavigationBarReturnFade: UIViewControllerRepresentable {
             else { return }
             let bar = navigation.navigationBar
             let previousAlpha = bar.alpha
-            // Restore the same instance and its original value on either outcome;
-            // do not set appearances, delegates, or per-tab navigation state.
             transition.animate(alongsideTransition: { _ in
                 bar.alpha = 0
             }, completion: { _ in
@@ -250,8 +211,6 @@ struct PlozziOSReducedTransparencyScrollFade: ViewModifier {
             .overlay(alignment: .top) {
                 if #available(iOS 26.0, *), enabled, !isRunningOnMac, !usesVerticalToolbar,
                    systemReduceTransparency || reduceTransparency {
-                    // Protect status text without restoring the opaque native edge
-                    // over the hero. The artwork remains untouched at scroll origin.
                     LinearGradient(
                         stops: [
                             .init(color: palette.backgroundBase, location: 0),

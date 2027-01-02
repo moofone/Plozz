@@ -3,8 +3,8 @@ import MetadataKit
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Measures team-crest coverage of the provider export's league events against live Wikidata/Commons. Skipped unless
-/// `PLOZZ_CREST_EXPORT` (the provider export JSON) and `PLOZZ_CREST_REPORT` (Markdown output path) are set, as
+/// Measures team-crest coverage of a saved lineup export's league events against live Wikidata/Commons. Skipped unless
+/// `PLOZZ_CREST_EXPORT` (the lineup export JSON) and `PLOZZ_CREST_REPORT` (Markdown output path) are set, as
 /// `TEST_RUNNER_PLOZZ_…` through `tools/run-tests.sh`. It makes real requests, paced by the directory (one per 0.4 s here).
 final class LiveTVSportsCrestCoverageReport: XCTestCase {
     private func environment(_ name: String) -> String? {

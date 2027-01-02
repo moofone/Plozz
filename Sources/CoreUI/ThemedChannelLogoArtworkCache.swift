@@ -1,8 +1,7 @@
 #if canImport(UIKit)
 import Foundation
+import UIKit
 
-/// The prepared-artwork identity a row supplies: the logo URL and the provider's dark-background flag, the same pair that
-/// keys ``PreparedChannelLogoStore``. The theme is supplied separately at lookup (the row's current dark/light).
 public struct ThemedChannelLogoIdentity: Hashable, Sendable {
     public let url: URL
     public let providerRequestsDarkBackground: Bool
@@ -13,14 +12,6 @@ public struct ThemedChannelLogoIdentity: Hashable, Sendable {
     }
 }
 
-/// Bounded in-memory cache of both theme variants of a channel logo, filled only by the explicit sync writer API below.
-///
-/// Display (``ChannelLogoArtwork`` with `preparedArtworkCache` set) calls only ``prepared(for:theme:)``: one dictionary lookup
-/// under a lock, returning a finished value or `nil`. It never decodes, analyses, hashes pixel data, reads or writes disk, fetches
-/// or starts a task, so a theme switch is just a second lookup of the pair already built.
-///
-/// Treatment precedence matches ``ChannelLogoExtractionLoader``: a plain logo is `prepare(analysis:...)` per theme; a matched network
-/// logo draws, per theme, the listed variant with the best readable share (ties keep the listed order) and never falls back to text.
 public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
     public static let shared = ThemedChannelLogoArtworkCache(capacity: 4_000)
 
@@ -33,24 +24,17 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// What a writer call did.
     public enum WriteOutcome: Equatable, Sendable {
-        /// Both variants were built (from `analysis` and prepare) and persisted.
         case built
-        /// Both variants came back from the persisted prepared store; no decode or pixel work.
         case restoredFromStore
-        /// Input was missing or undecodable; nothing was cached.
         case unavailable
     }
 
-    /// Entries kept; the oldest written are dropped first, except logos a current station mark needs (``require(_:)``), which are
-    /// never dropped, so the count can exceed `capacity` by exactly the required logos.
     public let capacity: Int
     private let lock = NSLock()
     private var pairs: [ThemedChannelLogoIdentity: Pair] = [:]
     private var insertionOrder: [ThemedChannelLogoIdentity] = []
     private var required = Set<ThemedChannelLogoIdentity>()
-    /// After a sweep that could not get under capacity (everything left is required), the count at which to sweep again.
     private var nextSweepAt = 0
     private var probes = 0
 
@@ -58,9 +42,6 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
         self.capacity = max(1, capacity)
     }
 
-    // MARK: Read (render path)
-
-    /// The finished artwork for `theme`, or `nil` on a miss. O(1), synchronous, no side effects.
     func prepared(for identity: ThemedChannelLogoIdentity, theme: ChannelLogoExtraction.Theme) -> ChannelLogoExtraction.Prepared? {
         lock.withLock { pairs[identity]?.prepared(theme: theme) }
     }
@@ -71,7 +52,6 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
 
     public var count: Int { lock.withLock { pairs.count } }
 
-    /// How many times the prepared store was probed on disk for a pair; the once-per-logo bound is tested through this.
     public var preparedStoreProbeCount: Int { lock.withLock { probes } }
 
     public func removeAll() {
@@ -82,7 +62,6 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// One logo a current station mark draws; `variants` is the matched network logo's listed variants, `nil` for a plain logo.
     public struct RequiredLogo: Sendable {
         public let identity: ThemedChannelLogoIdentity
         public let variants: [URL]?
@@ -93,55 +72,47 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// Declares logos current station marks need, in addition to those already declared (accounts accumulate until the process ends). Neither this cache nor the prepared
-    /// store's disk trim drops one of them, so a capacity can never turn a logo whose artwork is final back into a name.
     public func require(_ logos: [RequiredLogo]) {
         var keys = Set<String>()
         for logo in logos {
             for theme in [ChannelLogoExtraction.Theme.dark, .light] {
                 keys.insert(PreparedChannelLogoStore.key(
                     url: logo.identity.url, variants: logo.variants,
-                    providerRequestsDarkBackground: logo.identity.providerRequestsDarkBackground, theme: theme))
+                    providerRequestsDarkBackground: logo.identity.providerRequestsDarkBackground, theme: theme,
+                    guideSized: true))
             }
         }
         PreparedChannelLogoStore.protect(keys: keys)
         lock.withLock { required.formUnion(logos.map(\.identity)) }
     }
 
-    // MARK: Write (sync only; call off the main thread)
-
-    /// Builds and caches both themes of a plain logo. Persisted prepared values are reused first; otherwise the bytes are
-    /// analysed once and both themes derived from that one analysis, then persisted. `logoData` runs only when needed.
-    /// `knownUnprepared` skips the disk probe when the caller just found nothing persisted.
     @discardableResult
     public func store(identity: ThemedChannelLogoIdentity, knownUnprepared: Bool = false, logoData: () -> Data?) -> WriteOutcome {
         let flag = identity.providerRequestsDarkBackground
-        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: nil, providerRequestsDarkBackground: flag, theme: .dark)
-        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: nil, providerRequestsDarkBackground: flag, theme: .light)
+        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: nil, providerRequestsDarkBackground: flag, theme: .dark, guideSized: true)
+        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: nil, providerRequestsDarkBackground: flag, theme: .light, guideSized: true)
         if !knownUnprepared, let pair = restored(darkKey: darkKey, lightKey: lightKey) {
             insert(pair, for: identity)
             return .restoredFromStore
         }
         guard let data = logoData(), let analysis = ChannelLogoExtraction.analyze(data: data) else { return .unavailable }
         let pair = Pair(
-            dark: ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: flag, theme: .dark),
-            light: ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: flag, theme: .light))
+            dark: Self.guideSized(ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: flag, theme: .dark)),
+            light: Self.guideSized(ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: flag, theme: .light)))
         PreparedChannelLogoStore.write(pair.dark, key: darkKey)
         PreparedChannelLogoStore.write(pair.light, key: lightKey)
         insert(pair, for: identity)
         return .built
     }
 
-    /// Builds and caches both themes of a matched network logo whose default URL is `identity.url`. `variants` lists the variant URLs
-    /// (the default first, at most five are considered); each variant is analysed once and serves both themes.
     @discardableResult
     public func storeNetworkLogo(
         identity: ThemedChannelLogoIdentity, variants: [URL], knownUnprepared: Bool = false, variantData: (URL) -> Data?
     ) -> WriteOutcome {
         let flag = identity.providerRequestsDarkBackground
         let listed = Array(variants.prefix(5))
-        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .dark)
-        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .light)
+        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .dark, guideSized: true)
+        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .light, guideSized: true)
         if !knownUnprepared, let pair = restored(darkKey: darkKey, lightKey: lightKey) {
             insert(pair, for: identity)
             return .restoredFromStore
@@ -154,20 +125,18 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
             })
         }
         guard let dark = best(.dark), let light = best(.light) else { return .unavailable }
-        let pair = Pair(dark: dark, light: light)
+        let pair = Pair(dark: Self.guideSized(dark), light: Self.guideSized(light))
         PreparedChannelLogoStore.write(pair.dark, key: darkKey)
         PreparedChannelLogoStore.write(pair.light, key: lightKey)
         insert(pair, for: identity)
         return .built
     }
 
-    /// Restores a pair from the persisted prepared store without any recompute; `variants` is `nil` for a plain logo.
-    /// Returns `false` (caching nothing) unless both themes are stored.
     @discardableResult
     public func restoreFromStore(identity: ThemedChannelLogoIdentity, variants: [URL]? = nil) -> Bool {
         let flag = identity.providerRequestsDarkBackground
-        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .dark)
-        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .light)
+        let darkKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .dark, guideSized: true)
+        let lightKey = PreparedChannelLogoStore.key(url: identity.url, variants: variants, providerRequestsDarkBackground: flag, theme: .light, guideSized: true)
         guard let pair = restored(darkKey: darkKey, lightKey: lightKey) else { return false }
         insert(pair, for: identity)
         return true
@@ -178,6 +147,29 @@ public final class ThemedChannelLogoArtworkCache: @unchecked Sendable {
         guard let dark = PreparedChannelLogoStore.load(key: darkKey),
               let light = PreparedChannelLogoStore.load(key: lightKey) else { return nil }
         return Pair(dark: dark, light: light)
+    }
+
+    static let guidePixelBox = CGSize(width: 480, height: 240)
+
+    static func guideSized(_ prepared: ChannelLogoExtraction.Prepared) -> ChannelLogoExtraction.Prepared {
+        guard let source = prepared.image.cgImage else { return prepared }
+        let width = CGFloat(source.width), height = CGFloat(source.height)
+        let scale = min(1, guidePixelBox.width / width, guidePixelBox.height / height)
+        let size = CGSize(width: max(1, (width * scale).rounded()), height: max(1, (height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        format.preferredRange = .standard
+        let png = scale < 1
+            ? UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+                context.cgContext.interpolationQuality = .high
+                prepared.image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            : prepared.image.pngData()
+        guard let image = png.flatMap(UIImage.init(data:)) else { return prepared }
+        return ChannelLogoExtraction.Prepared(
+            image: image, aspect: prepared.aspect, isDark: prepared.isDark, isLowQuality: prepared.isLowQuality,
+            readableShare: prepared.readableShare, needsTextFallback: prepared.needsTextFallback, inkFill: prepared.inkFill)
     }
 
     private func insert(_ pair: Pair, for identity: ThemedChannelLogoIdentity) {

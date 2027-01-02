@@ -1,18 +1,9 @@
 import CoreModels
 import Foundation
 
-/// DEBUG aid for auditing tags: with the launch argument `-PlozzLiveTVMetadataAudit`, every lineup read appends one header line and
-/// one JSON line per row READ (kept or not) to `Documents/live-tv-metadata-audit.jsonl` in the app container. Each line holds the
-/// group title, name, number, the country/region the lineup read and the rule that read it, the verdict and its reason, and, for
-/// kept rows, the tags the tag index would derive. Never a URL, token or stream id: ids are not written at all, and any word that
-/// looks like a URL is replaced by `[url]`. The file stops at `byteCap` (60 MB).
-///
-/// The same read also writes the raw INPUT as a `LiveTVGuideSnapshot` (`Documents/live-tv-snapshot/`): `channels.jsonl` (every row
-/// read, before the cut) and `manifest.json`; `LiveTVGuideSnapshotWriter.writeGuide` adds `guide.jsonl` from the guide store.
 final class LiveTVLineupAudit: @unchecked Sendable {
     static let launchArgument = "-PlozzLiveTVMetadataAudit"
     static let defaultByteCap = 60 * 1_024 * 1_024
-    /// The file is emptied once per process, by the first read.
     private nonisolated(unsafe) static var truncatedThisLaunch = false
     private static let lock = NSLock()
 
@@ -27,8 +18,6 @@ final class LiveTVLineupAudit: @unchecked Sendable {
     private var channelBytes = 0
     private var channelRows = 0
     private var channelsTruncated = false
-    /// A launch-argument audit does its work after the list is published (`finishInBackground`): reading the rows costs a
-    /// copy of their fields, not the tag derivation and the encoding of every row on the mapping path.
     let defersWork: Bool
     private var pending: [PendingRow] = []
 
@@ -39,6 +28,7 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         let lineupGuideID: String?
         let lineupGuideName: String?
         let lineupIsRadio: Bool
+        let lineupIsAdult: Bool
         let lineupCountry: String?
         let lineupGroups: [String]
         let lineupEventGroups: [String]
@@ -50,6 +40,7 @@ final class LiveTVLineupAudit: @unchecked Sendable {
             lineupGuideID = row.lineupGuideID
             lineupGuideName = row.lineupGuideName
             lineupIsRadio = row.lineupIsRadio
+            lineupIsAdult = row.lineupIsAdult
             lineupCountry = row.lineupCountry
             lineupGroups = row.lineupGroups
             lineupEventGroups = row.lineupEventGroups
@@ -65,11 +56,10 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         let reason: String
     }
 
-    /// `nil` unless this is a DEBUG build launched with `-PlozzLiveTVMetadataAudit`.
     convenience init?(source: String, arguments: [String] = ProcessInfo.processInfo.arguments) {
         #if DEBUG
         guard arguments.contains(Self.launchArgument),
-              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+              let documents = LiveTVGuideSnapshot.auditDirectory else { return nil }
         self.init(
             source: source, file: documents.appendingPathComponent("live-tv-metadata-audit.jsonl"),
             snapshotDirectory: documents.appendingPathComponent(LiveTVGuideSnapshot.directoryName), launchFile: true,
@@ -151,7 +141,6 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let text = channelLines.isEmpty ? "" : channelLines.joined(separator: "\n") + "\n"
         try? text.write(to: directory.appendingPathComponent(LiveTVGuideSnapshot.channelsFileName), atomically: true, encoding: .utf8)
-        // A guide captured earlier in the launch stays in the manifest.
         LiveTVGuideSnapshotWriter.lockManifest()
         defer { LiveTVGuideSnapshotWriter.unlockManifest() }
         var manifest = LiveTVGuideSnapshotWriter.manifest(in: directory)
@@ -164,13 +153,11 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         channelLines = []
     }
 
-    /// Writes what was recorded on a utility task, so the lineup read does not wait for it.
     func finishInBackground() {
         guard defersWork else { return }
         Task.detached(priority: .utility) { self.finish() }
     }
 
-    /// Writes what was recorded; the last line says so when the cap cut it short.
     func finish() {
         let rows = pending
         pending = []
@@ -186,8 +173,6 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         lines = []
     }
 
-    // MARK: Lines
-
     private func append(_ line: String) {
         let size = line.utf8.count + 1
         guard bytes + size <= byteCap - 64 else { truncated = true; return }
@@ -201,11 +186,9 @@ final class LiveTVLineupAudit: @unchecked Sendable {
         } ?? "{}"
     }
 
-    /// The tag titles the tag index derives for the row, by section: genre, network, sport, language, country, channels (4K, Live
-    /// Events, 24/7, Radio, Pay-per-view).
     private func derivedTags(of row: some LiveTVLineupRow) -> [String: [String]] {
         let groups = row.lineupGroups
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "audit", number: 0, name: row.lineupName, category: groups.first ?? "Live", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             country: row.lineupCountry, groups: groups.isEmpty ? nil : groups, tags: IPTVChannelName.split(row.lineupName, groups: groups).tags,
             eventSlot: LiveTVEventSlotClassifier.classify(name: row.lineupName, groups: row.lineupEventGroups))
@@ -228,33 +211,28 @@ final class LiveTVLineupAudit: @unchecked Sendable {
     static func scrub(_ text: String) -> String { LiveTVGuideSnapshot.clean(text) }
 }
 
-/// Writes the guide half of the snapshot, and reads and writes its manifest.
 enum LiveTVGuideSnapshotWriter {
-    /// `Documents/live-tv-snapshot/` when the app was launched (DEBUG) with `-PlozzLiveTVMetadataAudit`.
     static func launchDirectory(arguments: [String] = processArguments) -> URL? {
         #if DEBUG
         guard arguments.contains(LiveTVLineupAudit.launchArgument) else { return nil }
         if let testingDirectory { return testingDirectory }
-        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        guard let documents = LiveTVGuideSnapshot.auditDirectory else { return nil }
         return documents.appendingPathComponent(LiveTVGuideSnapshot.directoryName)
         #else
         return nil
         #endif
     }
 
-    /// Tests only: stand-ins for the process's launch arguments and for `Documents/live-tv-snapshot/`.
     nonisolated(unsafe) static var testingArguments: [String]?
     nonisolated(unsafe) static var testingDirectory: URL?
     static var processArguments: [String] { testingArguments ?? ProcessInfo.processInfo.arguments }
 
-    /// The manifest is read, changed and written by the lineup audit and the guide capture, which can run at the same time.
     private static let manifestLock = NSLock()
     static func lockManifest() { manifestLock.lock() }
     static func unlockManifest() { manifestLock.unlock() }
 
-    /// `guide.jsonl`: the XMLTV channels and the programmes that start within 48 hours of `now` (capped at 60 MB).
     static func writeGuide(
-        guideChannels: [String: [String]], programmes: [LiveTVPrototypeProgram], now: Date, directory: URL,
+        guideChannels: [String: [String]], programmes: [LiveTVProgram], now: Date, directory: URL,
         byteCap: Int = LiveTVLineupAudit.defaultByteCap
     ) {
         let clean = LiveTVGuideSnapshot.clean
@@ -274,8 +252,6 @@ enum LiveTVGuideSnapshotWriter {
 
     private static let reimportLock = NSLock()
     private nonisolated(unsafe) static var reimportTaken = false
-    /// DEBUG, launch argument `-PlozzLiveTVForceGuideReimport`: true once per launch, so the first guide preparation drops the
-    /// saved guide's validators and downloads and re-imports the XMLTV (which writes `guide-stations.jsonl`).
     static func takesForcedReimport(arguments: [String] = processArguments) -> Bool {
         #if DEBUG
         guard arguments.contains(forcedReimportArgument) else { return false }
@@ -290,9 +266,6 @@ enum LiveTVGuideSnapshotWriter {
     }
 
     private nonisolated(unsafe) static var stationsDumped = false
-    /// DEBUG, `-PlozzLiveTVMetadataAudit` with `-PlozzLiveTVForceGuideReimport`: true until `guide-stations.jsonl` has been written
-    /// in this launch. While true, the guide index skips every shortcut that would avoid reading the XMLTV (reusing the saved guide,
-    /// a 304, an unchanged digest), so the metadata pass that writes the file really runs.
     static func stationDumpOwed(arguments: [String] = processArguments) -> Bool {
         #if DEBUG
         guard arguments.contains(LiveTVLineupAudit.launchArgument), arguments.contains(forcedReimportArgument) else { return false }
@@ -310,14 +283,10 @@ enum LiveTVGuideSnapshotWriter {
 
     private static let stationLock = NSLock()
     private nonisolated(unsafe) static var fullStationIDs = Set<String>()
-    /// The ids of the last full XMLTV read (DEBUG station dump only), folded; for the EPG probe.
     static func recordFullStationIDs(_ ids: Set<String>) { stationLock.lock(); fullStationIDs = ids; stationLock.unlock() }
     static var knowsFullXMLTV: Bool { stationLock.lock(); defer { stationLock.unlock() }; return !fullStationIDs.isEmpty }
     static func isInFullXMLTV(_ id: String) -> Bool { stationLock.lock(); defer { stationLock.unlock() }; return fullStationIDs.contains(id) }
 
-    /// `guide-stations.jsonl` (DEBUG): every `<channel>` the FULL XMLTV declares (id, display names, programmes it carries), then
-    /// the ids that have programmes but no declaration. No icons, no URLs. Written from the metadata pass at guide import,
-    /// before the importer keeps only the stations the lineup asks for.
     static func writeStations(declared: [String: [String]], undeclared: Set<String>, programmeCounts: [String: Int], directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = LiveTVGuideSnapshot.makeEncoder()
@@ -342,7 +311,6 @@ enum LiveTVGuideSnapshotWriter {
         LiveTVDiagnosticLog.notice("LIVE_TV event=guideStationsDumped declared=\(declared.count) withProgrammes=\(withProgrammes)")
     }
 
-    /// `guide.jsonl` from records already read from the guide store (`type` "channel" and "programme"), capped at 60 MB.
     static func writeGuide(
         records: [LiveTVGuideSnapshot.GuideRecord], now: Date, directory: URL, byteCap: Int = LiveTVLineupAudit.defaultByteCap
     ) {
@@ -373,7 +341,6 @@ enum LiveTVGuideSnapshotWriter {
 
     private static let captureLock = NSLock()
     private nonisolated(unsafe) static var captureRunning = false
-    /// One guide capture runs at a time; a request made while one runs is dropped (the saved guide it reads is the same).
     static func beginCapture() -> Bool {
         captureLock.lock()
         defer { captureLock.unlock() }
@@ -387,8 +354,6 @@ enum LiveTVGuideSnapshotWriter {
         captureLock.unlock()
     }
 
-    /// Reads the 48 hours from `now` out of the provider's saved guide and writes them. Nil, writing nothing, when the provider
-    /// keeps no saved guide; otherwise the records written.
     static func captureGuide(
         from provider: any ServerLiveTVProviding, now: Date, directory: URL, byteCap: Int = LiveTVLineupAudit.defaultByteCap
     ) async -> [LiveTVGuideSnapshot.GuideRecord]? {

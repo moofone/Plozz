@@ -15,10 +15,10 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        typealias Guide = PrototypeNativeGuideList<Int, Button<Text>, Text>
+        typealias Guide = LiveTVNativeGuideList<Int, Button<Text>, Text>
         let controller = Guide.Controller()
         controller.parentView = Guide(
-            rows: [.init(channelID: "channel")], scrollController: PrototypeGuideScrollController(),
+            rows: [.init(channelID: "channel")], scrollController: LiveTVGuideScrollController(),
             scrolled: { _, _ in }, revision: { _ in 0 }, leadingExit: {}, timelineWidth: 5_000, pinnedWidth: 140,
             stationaryContent: { _ in Button("Channel") {} }, scrollingContent: { _ in Text("Programme") }
         )
@@ -45,7 +45,6 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let item = try XCTUnwrap(system.focusedItem)
         XCTAssertFalse(NavigationRailEdgeCatcher.permitsNavigationFallback(from: item))
         observer.checkFocusAfterInput(before: item, wasInRail: false)
-        // A held press keeps guide focus until release, longer than the rail's 70 ms fallback.
         try await Task.sleep(for: .milliseconds(180))
         XCTAssertTrue(system.focusedItem === item)
         XCTAssertEqual(opens, 0)
@@ -84,7 +83,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let scroll = try XCTUnwrap(categoryScrollView(in: window))
         let initialFrame = try XCTUnwrap(NavigationRowFocusRequester.frame(of: initial, relativeTo: scroll))
         XCTAssertTrue(scroll.bounds.contains(CGPoint(x: initialFrame.midX, y: initialFrame.midY)))
-        XCTAssertLessThan(initialFrame.minY - scroll.bounds.minY, PrototypeLayout.controlHeight)
+        XCTAssertLessThan(initialFrame.minY - scroll.bounds.minY, LiveTVLayout.controlHeight)
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height * 3)
         XCTAssertGreaterThan(visibleCategoryFocusItems(in: window, scroll: scroll).count, 2,
                              "The initial category entry must complete before the scrolling reproduction.")
@@ -134,7 +133,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let initial = try XCTUnwrap(system.focusedItem)
         let initialFrame = try XCTUnwrap(NavigationRowFocusRequester.frame(of: initial, relativeTo: scroll))
         XCTAssertTrue(scroll.bounds.contains(CGPoint(x: initialFrame.midX, y: initialFrame.midY)))
-        XCTAssertLessThan(initialFrame.minY - scroll.bounds.minY, PrototypeLayout.controlHeight)
+        XCTAssertLessThan(initialFrame.minY - scroll.bounds.minY, LiveTVLayout.controlHeight)
         XCTAssertGreaterThan(visibleCategoryFocusItems(in: window, scroll: scroll).count, 2,
                              "The initial category entry must complete before moving focus away.")
         let otherPane = try XCTUnwrap(categoryFocusItems(in: window).first {
@@ -278,14 +277,17 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertTrue(system.focusedItem === guide)
         host.target = nil
+        state.active = false
 
         state.isRevealing = true
         state.request += 1
         if usesNativeOwner {
             let deadline = ContinuousClock.now + .seconds(2)
-            while !NativeFocusRegion.contains(system.focusedItem, in: scroll), ContinuousClock.now < deadline {
+            while (!state.active || !NativeFocusRegion.contains(system.focusedItem, in: scroll)),
+                  ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
+            XCTAssertTrue(state.active, "SwiftUI must acknowledge the native category focus before departure.")
             XCTAssertTrue(state.isRevealing)
             XCTAssertTrue(NativeFocusRegion.contains(system.focusedItem, in: scroll),
                           "The native handoff must not wait for animation completion.")
@@ -296,6 +298,8 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
             host.target = guide
             system.requestFocusUpdate(to: host)
             system.updateFocusIfNeeded()
+            try await waitForHostedLayout(window)
+            XCTAssertTrue(system.focusedItem === guide, "The guide must receive focus before reveal completion.")
             host.target = nil
             state.isRevealing = false
             try await Task.sleep(for: .milliseconds(250))
@@ -334,7 +338,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let state = CategoryFocusFixtureState()
-        state.allowsExternalFocus = true
+        state.active = true
         state.usesBrowseLayout = true
         state.direction = direction
         state.disablesAnimations = disablesAnimations
@@ -349,17 +353,20 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
             previous?.makeKeyAndVisible()
         }
         let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
-        for _ in 0..<30 where system.focusedItem == nil {
+        let entryDeadline = ContinuousClock.now + .seconds(3)
+        while state.lastFocusedControl == nil, ContinuousClock.now < entryDeadline {
             window.layoutIfNeeded()
             system.requestFocusUpdate(to: host)
             system.updateFocusIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
         }
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitForHostedLayout(window)
         let scroll = try XCTUnwrap(categoryScrollView(in: window))
         XCTAssertTrue(NativeFocusRegion.contains(system.focusedItem, in: scroll))
 
         for fraction in [0.45, 0.8, 0.6] {
+            // A deep jump recycles the old focus item before the new category receives focus.
+            state.active = false
             scroll.setContentOffset(
                 CGPoint(x: 0, y: (scroll.contentSize.height - scroll.bounds.height) * fraction),
                 animated: false
@@ -374,11 +381,23 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
             host.target = target
             system.requestFocusUpdate(to: host)
             system.updateFocusIfNeeded()
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitForHostedLayout(window)
+            let deadline = ContinuousClock.now + .seconds(3)
+            var stable = 0
+            while stable < 5, ContinuousClock.now < deadline {
+                let previous = scroll.contentOffset
+                try await Task.sleep(for: .milliseconds(20))
+                stable = !scroll.isScrollAnimating && scroll.contentOffset == previous ? stable + 1 : 0
+            }
+            XCTAssertEqual(stable, 5)
             XCTAssertTrue(system.focusedItem === target)
             let remembered = try XCTUnwrap(state.lastFocusedControl)
+            XCTAssertNotEqual(remembered, .category(nil), "The fixture must register a deep category before leaving.")
             let before = try XCTUnwrap(NavigationRowFocusRequester.frame(of: target, relativeTo: window))
             let offset = scroll.contentOffset.y
+            state.active = false
+            state.allowsExternalFocus = true
+            try await waitForHostedLayout(window)
             let guide = try XCTUnwrap(categoryFocusItems(in: window).first {
                 guard let frame = NavigationRowFocusRequester.frame(of: $0, relativeTo: window) else { return false }
                 return abs(frame.width - 300) < 1 && abs(frame.height - 100) < 1
@@ -390,24 +409,32 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
             XCTAssertTrue(system.focusedItem === guide)
             host.target = nil
             state.collapsed = true
-            try await Task.sleep(for: .milliseconds(400))
+            try await waitForHostedLayout(window)
             XCTAssertEqual(scroll.contentOffset.y, offset, accuracy: 1)
 
             state.isRevealing = true
             state.request += 1
             withAnimation(
-                disablesAnimations ? nil : PrototypeLayout.sidebarAnimation, completionCriteria: .removed
+                disablesAnimations ? nil : LiveTVLayout.sidebarAnimation, completionCriteria: .removed
             ) {
                 state.collapsed = false
+                state.active = true
             } completion: {
                 state.isRevealing = false
             }
-            try await Task.sleep(for: .milliseconds(600))
+            let returnDeadline = ContinuousClock.now + .seconds(3)
+            while (state.isRevealing || !NativeFocusRegion.contains(system.focusedItem, in: scroll)),
+                  ContinuousClock.now < returnDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(state.isRevealing)
+            try await waitForHostedLayout(window)
             let reopenedScroll = try XCTUnwrap(categoryScrollView(in: window))
             let restored = try XCTUnwrap(system.focusedItem)
             let after = try XCTUnwrap(NavigationRowFocusRequester.frame(of: restored, relativeTo: window))
             XCTAssertTrue(reopenedScroll === scroll, "Collapsing must retain the native category viewport.")
-            XCTAssertTrue(NativeFocusRegion.contains(restored, in: scroll))
+            XCTAssertTrue(NativeFocusRegion.contains(restored, in: scroll),
+                          "Expected \(remembered) at \(before), got focus at \(after).")
             XCTAssertEqual(state.lastFocusedControl, remembered)
             XCTAssertEqual(scroll.contentOffset.y, offset, accuracy: 1, "Returning must not recenter the category.")
             XCTAssertEqual(after.minY, before.minY, accuracy: 1, "The focused category must stay at the same screen height.")
@@ -457,9 +484,9 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         var direction = LayoutDirection.leftToRight
         var disablesAnimations = false
         var nativeFocusRequest: (@MainActor (UIView) -> Bool)?
-        var lastFocusedControl: PrototypeBrowseSidebar.Control?
-        let model = LiveTVPrototypeModel(channels: (0..<80).map {
-            LiveTVPrototypeChannel(
+        var lastFocusedControl: LiveTVBrowseSidebar.Control?
+        let model = LiveTVModel(channels: (0..<80).map {
+            LiveTVChannel(
                 id: "category-\($0)", number: $0, name: "Channel \($0)",
                 category: String(format: "Category %02d", $0), symbol: "tv", accent: 0,
                 source: .iptv, tagline: ""
@@ -473,15 +500,16 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         var body: some View {
             Group {
                 if state.usesBrowseLayout {
-                    let layout = PrototypePreviewLayout(
+                    let layout = LiveTVPreviewLayout(
                         size: CGSize(width: 1800, height: 960), hidesSidebar: state.collapsed
                     )
-                    PrototypeBrowseLayout(layout: layout) {
+                    LiveTVBrowseLayout(layout: layout) {
                         Color.clear.frame(height: layout.heroHeight)
                     } sidebar: {
                         sidebar
                     } guide: {
                         guide
+                            .liveTVFocusGate(state.active && !state.collapsed)
                     }
                     .frame(width: layout.contentFrame.width, height: layout.contentFrame.height)
                 } else {
@@ -503,7 +531,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         }
 
         private var sidebar: some View {
-            PrototypeBrowseSidebar(
+            LiveTVBrowseSidebar(
                 model: state.model, configuration: .empty, active: $state.active,
                 lastFocusedControl: $state.lastFocusedControl, focusRequest: 0,
                 categoryFocusRequest: state.request, restoresCategoryFocus: true,
@@ -626,7 +654,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
     }
 
     // Opening the 384-point sidebar also inserts the gap between it and the guide.
-    private var expectedGuideTravel: CGFloat { 384 + PrototypeLayout.sectionGap }
+    private var expectedGuideTravel: CGFloat { 384 + LiveTVLayout.sectionGap }
 
     private func assertMixedGuideMotion(
         direction: LayoutDirection = .leftToRight, disablesAnimations: Bool = false,
@@ -654,12 +682,10 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         XCTAssertEqual(reference.count, 3)
         for collapsed in [false, true] {
             let start = try mixedGuideTextEdges(in: window)
-            // Opening from the station wraps the focus handoff in an explicit
-            // transaction; closing relies on the layout's value animation.
             if collapsed {
                 model.collapsed = true
             } else {
-                withAnimation(disablesAnimations ? nil : PrototypeLayout.sidebarAnimation) {
+                withAnimation(disablesAnimations ? nil : LiveTVLayout.sidebarAnimation) {
                     model.collapsed = false
                 }
             }
@@ -726,7 +752,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         context.draw(cgImage, in: window.bounds)
         return try (0..<3).map { row in
             let frame = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: row, section: 0))).frame
-            let middle = Int(collection.convert(frame, to: window).midY - PrototypeLayout.rowGap / 2)
+            let middle = Int(collection.convert(frame, to: window).midY - LiveTVLayout.rowGap / 2)
             let edge = (0..<width).last { x in
                 ((middle - 15)..<(middle + 15)).filter { y in
                     let offset = (y * width + x) * 4
@@ -868,7 +894,7 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
             // Page top-centres the content. The rectangular viewport includes shadow room
             // on both sides and stays put while the sidebar inside it moves.
             let layout = fixture.model.layout(edgeProbe: true)
-            let halfWidth = layout.contentFrame.width / 2 + PrototypeLayout.inset
+            let halfWidth = layout.contentFrame.width / 2 + LiveTVLayout.inset
             let left = direction == .leftToRight
             let edge = window.bounds.midX + (left ? -halfWidth : halfWidth)
             let crop = CGRect(x: left ? edge - 16 : edge - 48, y: window.bounds.minY,
@@ -1027,11 +1053,11 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
     @Observable final class Model {
         var collapsed = true
         var sidebarActive = false
-        let sidebar = LiveTVPrototypeModel(now: Date(), scenario: .noGuide, channels: [])
+        let sidebar = LiveTVModel(now: Date(), scenario: .noGuide, channels: [])
         @ObservationIgnored weak var guide: UIView?
 
-        @MainActor func layout(edgeProbe: Bool) -> PrototypePreviewLayout {
-            PrototypePreviewLayout(
+        @MainActor func layout(edgeProbe: Bool) -> LiveTVPreviewLayout {
+            LiveTVPreviewLayout(
                 size: CGSize(width: edgeProbe ? 1792 : 1920, height: 1080), hidesSidebar: collapsed
             )
         }
@@ -1044,11 +1070,11 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
 
         var body: some View {
             let layout = model.layout(edgeProbe: edgeProbe)
-            PrototypeBrowseLayout(layout: layout) {
+            LiveTVBrowseLayout(layout: layout) {
                 Color.blue.frame(height: layout.heroHeight)
             } sidebar: {
                 if realSidebar {
-                    PrototypeBrowseSidebar(
+                    LiveTVBrowseSidebar(
                         model: model.sidebar, configuration: .empty,
                         active: Binding(get: { model.sidebarActive }, set: { model.sidebarActive = $0 }),
                         lastFocusedControl: .constant(nil),
@@ -1083,20 +1109,20 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
 
     @MainActor @Observable final class MixedGuideModel {
         var collapsed = true
-        let guide: LiveTVPrototypeModel
-        let imports = LiveTVPrototypeImportModel(configuration: .init())
+        let guide: LiveTVModel
+        let imports = LiveTVImportModel(configuration: .init())
 
         init() throws {
             let now = Date(timeIntervalSince1970: 1_800_000_000)
-            let channels = [LiveTVPrototypeSource.plozz, .iptv, .jellyfin].enumerated().map { index, source in
-                LiveTVPrototypeChannel(
+            let channels = [LiveTVSource.plozz, .iptv, .jellyfin].enumerated().map { index, source in
+                LiveTVChannel(
                     id: "mixed-\(index)", number: index, name: "MMMMMMMM", category: "Test",
                     symbol: "tv", accent: index, source: source, tagline: ""
                 )
             }
-            guide = LiveTVPrototypeModel(now: now, channels: channels)
+            guide = LiveTVModel(now: now, channels: channels)
             try guide.replacePrograms([0, 2].map { index in
-                LiveTVPrototypeProgram(
+                LiveTVProgram(
                     id: "programme-\(index)", channelID: channels[index].id, title: "MMMMMMMM", subtitle: "",
                     start: now, end: now.addingTimeInterval(21_600)
                 )
@@ -1113,15 +1139,15 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         @State private var timelineOffset: CGFloat = 0
 
         var body: some View {
-            let layout = PrototypePreviewLayout(
+            let layout = LiveTVPreviewLayout(
                 size: CGSize(width: 1920, height: 1080), hidesSidebar: model.collapsed
             )
-            PrototypeBrowseLayout(layout: layout) {
+            LiveTVBrowseLayout(layout: layout) {
                 Color.blue.frame(height: layout.heroHeight)
             } sidebar: {
                 Color.red
             } guide: {
-                PrototypeBrowser(
+                LiveTVBrowser(
                     model: model.guide, imports: model.imports, selection: selection,
                     railActive: $railActive,
                     hasFocus: $hasFocus, topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,

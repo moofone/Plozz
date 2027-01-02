@@ -1,0 +1,162 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var macHeroScroll: MacHeroScroll?
+}
+
+@MainActor final class MacHeroScroll {
+    private static let movementKey = "plozz.pageMovement"
+    fileprivate static let dissolveDuration = 0.15
+    fileprivate weak var home: NSView?
+    fileprivate weak var detail: NSView?
+    private weak var column: CALayer?
+    private weak var movingDocument: CALayer?
+    private var pending: (toDetail: Bool, offset: CGFloat, interrupted: Bool)?
+
+    fileprivate func cancel() {
+        movingDocument?.removeAnimation(forKey: Self.movementKey)
+        movingDocument = nil
+        pending = nil
+    }
+
+    fileprivate func begin(toDetail: Bool, in column: CALayer) {
+        let source = toDetail ? home : detail
+        var shift: CGFloat = 0
+        if let movingDocument, movingDocument.animation(forKey: Self.movementKey) != nil,
+           let visible = movingDocument.presentation() {
+            shift = visible.position.y - movingDocument.position.y
+        }
+        cancel()
+        guard let source, source.window != nil, let scroll = source.enclosingScrollView else { return }
+        let offset = max(0, scroll.contentView.bounds.minY - shift)
+        guard offset < source.bounds.height else { return }
+        let interrupted = abs(shift) > 0.5
+        if interrupted { column.removeAnimation(forKey: kCATransition) }
+        self.column = column
+        pending = (toDetail, offset, interrupted)
+        align()
+    }
+
+    fileprivate func align() {
+        guard let pending else { return }
+        let destination = pending.toDetail ? detail : home
+        guard let destination, destination.window != nil, destination.bounds.height > 0,
+              let scroll = destination.enclosingScrollView,
+              let layer = scroll.documentView?.layer else { return }
+        self.pending = nil
+        let offset = scroll.contentView.bounds.minY
+        let distance = offset - pending.offset
+        guard pending.interrupted || column?.animation(forKey: kCATransition) != nil,
+              offset < destination.bounds.height, abs(distance) > 0.5 else { return }
+
+        let shift = CABasicAnimation(keyPath: "position.y")
+        shift.isAdditive = true
+        shift.fromValue = distance
+        shift.toValue = 0
+        shift.fillMode = .backwards
+        shift.beginTime = pending.interrupted ? 0 : Self.dissolveDuration
+        shift.duration = 0.30
+        shift.timingFunction = CAMediaTimingFunction(controlPoints: 0.34, 0, 0.18, 1)
+        let group = CAAnimationGroup()
+        group.animations = [shift]
+        group.duration = shift.beginTime + shift.duration
+        layer.add(group, forKey: Self.movementKey)
+        movingDocument = layer
+    }
+}
+
+struct MacHeroScrollMarker: NSViewRepresentable {
+    let scroll: MacHeroScroll
+    let detail: Bool
+
+    final class Marker: NSView {
+        var input: MacHeroScrollMarker?
+
+        func attach() {
+            guard let input, window != nil else { return }
+            if input.detail { input.scroll.detail = self } else { input.scroll.home = self }
+            input.scroll.align()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attach()
+        }
+
+        override func layout() {
+            super.layout()
+            input?.scroll.align()
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) {
+        view.input = self
+        view.attach()
+    }
+}
+
+struct MacPageTransition: NSViewRepresentable {
+    let stack: UUID
+    let depth: Int
+    var sharesHomeHero = false
+    var heroScroll: MacHeroScroll?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    final class Anchor: NSView {
+        var stack: UUID?
+        var depth: Int?
+        var sharesHomeHero = false
+        weak var animatedLayer: CALayer?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        var splitView: NSSplitView? {
+            var branch: NSView = self
+            while let parent = branch.superview {
+                for sibling in parent.subviews where sibling !== branch && !sibling.isHidden {
+                    if let split = splitView(in: sibling) { return split }
+                }
+                branch = parent
+            }
+            return nil
+        }
+
+        private func splitView(in view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView { return split }
+            for child in view.subviews where !child.isHidden {
+                if let split = splitView(in: child) { return split }
+            }
+            return nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        defer { anchor.depth = depth; anchor.stack = stack; anchor.sharesHomeHero = sharesHomeHero }
+        guard let previous = anchor.depth else { return }
+        guard previous != depth || anchor.stack != stack || reduceMotion else { return }
+        guard anchor.stack == stack, !reduceMotion, !context.transaction.disablesAnimations,
+              let layer = anchor.splitView?.arrangedSubviews.last?.layer else {
+            heroScroll?.cancel()
+            anchor.animatedLayer?.removeAnimation(forKey: kCATransition)
+            anchor.animatedLayer = nil
+            return
+        }
+        anchor.animatedLayer = layer
+        let handoff = (previous == 0 && depth == 1 && sharesHomeHero)
+            || (previous == 1 && depth == 0 && anchor.sharesHomeHero)
+        let fade = CATransition()
+        fade.type = .fade
+        fade.fillMode = .backwards
+        fade.duration = handoff ? MacHeroScroll.dissolveDuration : 0.22
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(fade, forKey: kCATransition)
+        if handoff { heroScroll?.begin(toDetail: previous < depth, in: layer) }
+        else { heroScroll?.cancel() }
+    }
+}
+#endif

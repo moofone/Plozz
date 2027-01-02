@@ -7,7 +7,6 @@ struct MacProfilesSettings: View {
     let session: MacSession
     @State private var adding = false
     @State private var managing = false
-    @State private var plexSelection: (PlexHomeUser, Account, MacViewer)?
 
     var body: some View {
         Form {
@@ -23,7 +22,17 @@ struct MacProfilesSettings: View {
         }
         .disabled(session.player != nil || session.busy || session.switchingProfile)
         .sheet(isPresented: $adding) { MacNewProfile(session: session) }
-        .sheet(isPresented: $managing, onDismiss: {
+        .modifier(MacManageProfilesSheet(session: session, managing: $managing))
+    }
+}
+
+struct MacManageProfilesSheet: ViewModifier {
+    let session: MacSession
+    @Binding var managing: Bool
+    @State private var plexSelection: (PlexHomeUser, Account, MacViewer)?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $managing, onDismiss: {
             guard let (user, account, viewer) = plexSelection else { return }
             plexSelection = nil
             guard session.viewer === viewer else { return }
@@ -33,6 +42,7 @@ struct MacProfilesSettings: View {
             MacProfileManagement(session: session) { user, account in
                 if let viewer = session.viewer { plexSelection = (user, account, viewer) }
             }
+            .macSheetSurface(settings: true)
         }
     }
 }
@@ -71,6 +81,7 @@ struct MacNewProfile: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .macPageControl()
         }
         .padding(20).frame(width: 480, height: 400)
     }
@@ -89,7 +100,6 @@ private struct MacProfileAccount: View {
 }
 
 private extension View {
-    // Keep each switch in its own reusable list row, even within a group.
     func profileAccessRow(first: Bool = true, last: Bool = true) -> some View {
         let top = first ? CardGeometry.contentRadius : 0
         let bottom = last ? CardGeometry.contentRadius : 0
@@ -129,7 +139,11 @@ struct MacProfileManagement: View {
                     Spacer()
                     if household.profiles.count > 1 {
                         Picker("Profile", selection: Binding(get: { profile.id }, set: { selected = $0 })) {
-                            ForEach(household.profiles) { Text(verbatim: $0.name).tag($0.id) }
+                            ForEach(household.profiles) { profile in
+                                Label { Text(verbatim: profile.name) } icon: {
+                                    MacProfileAvatar.menuImage(for: profile, photo: session.portraits[profile])
+                                }.tag(profile.id)
+                            }
                         }
                         .labelsHidden().frame(maxWidth: 200, alignment: .trailing)
                         .disabled(session.player != nil || session.busy)
@@ -165,13 +179,13 @@ struct MacProfileManagement: View {
                         }
                     }
                 }
-                // Scope the draft and PIN proof above the list, not to its reusable rows.
                 .id(profile.id)
                 .id(ObjectIdentifier(household))
             } else {
                 if failed { Text("Couldn’t open your accounts.") }
                 else { ProgressView() }
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .macPageControl()
             }
         }
         .padding(20).frame(width: 510, height: 560)
@@ -201,7 +215,6 @@ struct MacProfileManagement: View {
     }
 }
 
-// AppKit list footers have a fixed height, even when the explanation wraps.
 private struct MacProfileExplanation: View {
     let text: LocalizedStringResource
 
@@ -223,18 +236,18 @@ private struct MacProfileUnlock: View {
 
     var body: some View {
         Section {
-            SecureField("Profile PIN", text: $pin)
-                .disabled(submitting)
-            Button { submitting = true } label: { Text(ProfileLockCopy.unlockToEdit) }
-                .disabled(submitting || !ProfileLock.isValidPIN(pin))
-                .task(id: submitting) {
-                    guard submitting else { return }
-                    defer { submitting = false; pin = "" }
-                    do {
-                        edit = try await edit.unlocked(in: session, pin: pin)
-                        failed = false
-                    } catch { if !Task.isCancelled { failed = true } }
-                }
+            MacPINField("Profile PIN", pin: $pin) {
+                failed = false
+                submitting = true
+            }
+            .disabled(submitting)
+            .task(id: submitting) {
+                guard submitting else { return }
+                defer { submitting = false; pin = "" }
+                do {
+                    edit = try await edit.unlocked(in: session, pin: pin)
+                } catch { if !Task.isCancelled { failed = true } }
+            }
             if failed { Text("Couldn’t unlock this profile.") }
         }
     }
@@ -285,7 +298,6 @@ private struct MacProfileDraft<HouseholdActions: View>: View {
         .task(id: edit.canEditAccess) {
             if edit.canEditAccess { access = session.libraryAccess(for: edit.profile) }
         }
-        // A shortcut on a lazy list row only exists while that row is mounted.
         HStack(spacing: 12) {
             if let failure { Text(failure) }
             Spacer()
@@ -299,7 +311,7 @@ private struct MacProfileDraft<HouseholdActions: View>: View {
                                kids == edit.profile.isKids && libraryChanges.isEmpty))
             }
         }
-        .controlSize(.large).buttonBorderShape(.capsule)
+        .macPageControl()
     }
 
     private func save() {
@@ -312,7 +324,7 @@ private struct MacProfileDraft<HouseholdActions: View>: View {
     }
 
     @ViewBuilder private var draft: some View {
-        MacManagedAvatar(profile: edit.profile, name: $name, choice: $avatar)
+        MacManagedAvatar(profile: edit.profile, name: $name, choice: $avatar, photo: session.portraits[edit.profile])
             .listRowSeparator(.hidden)
         if edit.canEditAccess {
             VStack(alignment: .leading, spacing: 6) {
@@ -363,6 +375,7 @@ private struct MacProfileDraft<HouseholdActions: View>: View {
 
 private struct MacManagedAvatar: View {
     let profile: Profile
+    let photo: NSImage?
     @Binding var name: String
     @Binding var choice: MacAvatarChoice?
     @State private var emoji: Bool
@@ -371,8 +384,9 @@ private struct MacManagedAvatar: View {
     @FocusState private var focused: Bool
     @Environment(\.macReduceTransparency) private var opaque
 
-    init(profile: Profile, name: Binding<String>, choice: Binding<MacAvatarChoice?>) {
+    init(profile: Profile, name: Binding<String>, choice: Binding<MacAvatarChoice?>, photo: NSImage?) {
         self.profile = profile
+        self.photo = photo
         _name = name
         _choice = choice
         _emoji = State(initialValue: profile.avatarEmoji != nil)
@@ -388,7 +402,7 @@ private struct MacManagedAvatar: View {
         let avatar = preview
         VStack(spacing: 8) {
             Button { editing.toggle() } label: {
-                MacProfileAvatar(profile: avatar, size: 100)
+                MacProfileAvatar(profile: avatar, size: 100, photo: choice == nil ? photo : nil)
                     .overlay(alignment: .bottom) {
                         if hovering || focused || editing {
                             Text(editing ? "Done" : "Edit")
@@ -443,10 +457,10 @@ private struct MacProfileLibraries: View {
         let sources = session.accounts.filter { selected.contains($0.id) && edit.canEditLibraries(of: $0) }
         ForEach(sources) { account in
             if let owner = session.library?.source(account.id), !owner.libraries.isEmpty {
-                let libraries = owner.accountLibraries
+                let libraries = owner.sourceChoices
                 Section {
                     ForEach(libraries) { entry in
-                        Toggle(isOn: Binding(get: { changes[entry.key] ?? access.isEnabled(entry.key) },
+                        Toggle(isOn: Binding(get: { changes[entry.key] ?? access.isVisibleOnHome(entry) },
                                              set: { changes[entry.key] = $0 })) {
                             entry.library.displayName
                         }
@@ -469,28 +483,27 @@ private struct MacPlexProfilePicker: View {
     @State private var retry = 0
 
     var body: some View {
-        VStack {
+        VStack(spacing: 12) {
             Text("Plex Home").font(.title2.bold())
+                .padding(.horizontal, MacPageLayout.headerHeight)
+                .frame(minHeight: MacPageLayout.headerHeight)
             if failed {
                 Text("Couldn’t load profiles.")
-                Button("Retry") { retry += 1 }
+                Button("Retry") { retry += 1 }.macPageControl()
             } else if let users {
                 if users.isEmpty { Text("No other profiles.") }
-                List(users) { user in
-                    Button {
+                else {
+                    MacPlexUserChoices(account: account, users: users) { user in
                         do { try select(user) } catch { failed = true }
-                    } label: {
-                        HStack {
-                            Text(verbatim: user.name)
-                            Spacer()
-                            if user.requiresPIN { Image(systemName: "lock.fill").accessibilityLabel("Locked") }
-                        }.contentShape(.rect)
-                    }.buttonStyle(.plain)
+                    }
                 }
             } else { ProgressView() }
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .padding(20).frame(width: 360, height: 320)
+        .padding(20).frame(width: 416)
+        .overlay(alignment: .topLeading) {
+            MacSheetNavigationButton(back: true) { dismiss() }.padding(16)
+        }
+        .macSheetSurface()
         .task(id: retry) {
             failed = false
             users = nil

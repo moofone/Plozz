@@ -1,12 +1,9 @@
 import Foundation
 
-/// A tag a Smart Guide can require: the mockup's curated vocabulary, never free text.
-/// `Arabic` is both a region and a language and is one tag (the mockup keys tags by identifier), listed in both sections.
 public struct LiveTVFilterTag: Hashable, Sendable {
     public enum Section: String, CaseIterable, Sendable {
         case genre, sport, channels, countryRegion, region, language, network
 
-        /// The section title the tag picker shows.
         public var title: String {
             switch self {
             case .genre: "Genre"
@@ -23,13 +20,10 @@ public struct LiveTVFilterTag: Hashable, Sendable {
     public let id: String
     public let title: String
     public let section: Section
-    /// The name used inside a filter's auto-generated name ("UK", "Favourites"), as the mockup abbreviates it.
     public let shortTitle: String
 }
 
-/// The tag vocabulary (the mockup's `TAG_SECTIONS`), its identifiers and the suggested list.
 public enum LiveTVFilterTagCatalog {
-    /// The mockup's `tagId`: lower case, `&` → "and", `+` → "plus", everything else non-alphanumeric → "-".
     public static func tagID(_ title: String) -> String {
         var result = ""
         var pendingSeparator = false
@@ -48,7 +42,6 @@ public enum LiveTVFilterTagCatalog {
         return result
     }
 
-    /// A region tag's identifier: "region-" and the place's slug, so a place never collides with a country or a network.
     public static func regionTagID(_ place: String) -> String { "region-" + tagID(place) }
 
     public static let favouriteChannelsID = tagID("Favourite Channels")
@@ -58,26 +51,18 @@ public enum LiveTVFilterTagCatalog {
     public static let twentyFourSevenID = tagID("24/7")
     public static let radioID = tagID("Radio")
     public static let payPerViewID = tagID("Pay-per-view")
-    /// "No 24/7": leaves out the single-show loops (`24/7: PEPPA PIG`) that otherwise fill a country's guide.
     public static let noTwentyFourSevenID = tagID("No 24/7")
 
-    /// Exclusion tags → the stored tag whose channels they remove. An exclusion tag is never stored on a channel and never
-    /// widens or narrows with other tags; a filter with only exclusion tags is every channel but those.
     public static let exclusions: [String: String] = [noTwentyFourSevenID: twentyFourSevenID]
 
-    /// The stored tag `tagID` removes, when it is an exclusion tag.
     public static func excludedTagID(for tagID: String) -> String? { exclusions[tagID] }
 
-    /// The tag that cannot be picked alongside `tagID` (`24/7` and `No 24/7`), if any.
     public static func opposite(of tagID: String) -> String? {
         exclusions[tagID] ?? exclusions.first { $0.value == tagID }?.key
     }
 
-    /// Tags decided from the live favourites and recents, never from the lineup build.
     public static let liveTagIDs: Set<String> = [favouriteChannelsID, recentlyWatchedID]
 
-    /// Tags whose stored identifier is not `tagID(title)`: "Hockey" was "Ice Hockey", and saved filters and the channel tagger keep the
-    /// identifier `ice-hockey`, so nothing is migrated.
     private static let identifierOverrides = ["Hockey": "ice-hockey"]
 
     private static let abbreviations = ["Favourite Channels": "Favourites", "United Kingdom": "UK", "United States": "US"]
@@ -107,7 +92,6 @@ public enum LiveTVFilterTagCatalog {
     ]
     private typealias Tag = LiveTVFilterTag
 
-    /// Every tag, in the picker's section order.
     public static let all: [LiveTVFilterTag] = sectionTitles.flatMap { section, titles in
         titles.map {
             LiveTVFilterTag(id: section == .region ? regionTagID($0) : (identifierOverrides[$0] ?? tagID($0)), title: $0, section: section, shortTitle: abbreviations[$0] ?? $0)
@@ -120,24 +104,17 @@ public enum LiveTVFilterTagCatalog {
 
     public static func tags(in section: LiveTVFilterTag.Section) -> [LiveTVFilterTag] { all.filter { $0.section == section } }
 
-    /// The mockup's quick picks, before they are filtered to what the lineup has.
     static let suggestedTitles = ["Favourite Channels", "Recently Watched", "Live Events", "United Kingdom", "Sports", "Football",
                                   "Formula 1", "News", "Movies", "Family", "Kids", "4K"]
 
-    /// The section a tag counts in for matching: the first that lists it (`Arabic` is a Country & Region tag and a Language tag; the
-    /// mockup's `TAG_SEC` keeps the first).
     private static let matchingSection: [String: LiveTVFilterTag.Section] = {
         var result: [String: LiveTVFilterTag.Section] = [:]
         for tag in all where result[tag.id] == nil && exclusions[tag.id] == nil { result[tag.id] = tag.section }
         return result
     }()
 
-    /// The section a tag belongs to when combining filter sections (tags in the same section widen; different sections narrow).
     public static func section(forMatching tagID: String) -> LiveTVFilterTag.Section? { matchingSection[tagID] }
 
-    /// The picked tags by section, each section's in the order picked, the sections in the order first picked (the mockup's
-    /// `tagGroups`). Tags in one group widen (any of them), groups narrow (every group). A tag outside the catalog, or an exclusion
-    /// tag, is a group of its own.
     public static func groups(of tagIDs: [String]) -> [[String]] {
         var order: [String] = []
         var grouped: [String: [String]] = [:]
@@ -149,8 +126,6 @@ public enum LiveTVFilterTagCatalog {
         return order.compactMap { grouped[$0] }
     }
 
-    /// The name of a filter: each section's tags' short names joined with " or ", the sections with " · "
-    /// ("English · Canada or US").
     public static func name(for tagIDs: [String]) -> String {
         groups(of: tagIDs)
             .map { $0.compactMap { byID[$0]?.shortTitle }.joined(separator: " or ") }

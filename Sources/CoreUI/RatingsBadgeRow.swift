@@ -3,9 +3,6 @@ import SwiftUI
 import CoreModels
 import SharedRendering
 
-/// A horizontal row of external rating badges (IMDb, Rotten Tomatoes, …) for
-/// the item detail screen, sized to sit inline beside the year/runtime facts.
-/// Renders nothing when there are no ratings.
 public struct RatingsBadgeRow: View {
     private let ratings: [ExternalRating]
     private let familyGuidanceAge: Double?
@@ -45,7 +42,6 @@ public struct RatingsBadgeRow: View {
     }
 }
 
-/// An age recommendation, deliberately separate from a review score or certification.
 public struct FamilyGuidanceAgeBadge: View {
     private let age: Double
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -69,7 +65,6 @@ public struct FamilyGuidanceAgeBadge: View {
 
     private var iconToAgeSpacing: CGFloat {
         #if os(tvOS)
-        // Compensate the artwork's trailing inset without resizing the mark.
         -textScale
         #else
         MetadataBadgeSpacing.iconToValue * badgeScale
@@ -101,11 +96,6 @@ public struct FamilyGuidanceAgeBadge: View {
     }
 }
 
-/// A single source's rating: a compact branded icon (a filled star for
-/// user/community scores, the IMDb / TMDB logo chips, a tomato/popcorn for
-/// Rotten Tomatoes, or a coloured Metacritic chip) beside the formatted score.
-/// The score itself is rendered in one neutral, uniform-weight style so the row
-/// reads as a single line of facts; only the icons carry brand colour.
 public struct RatingBadge: View {
     private let rating: ExternalRating
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -116,8 +106,6 @@ public struct RatingBadge: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    /// One shared type scale + weight for every score, matching the adjacent
-    /// year/runtime metadata line so the whole bottom row reads consistently.
     private var valueFont: Font {
         #if os(iOS)
         return textScale == 1 ? .subheadline.weight(.medium) : .system(size: 15 * badgeScale, weight: .medium)
@@ -152,21 +140,16 @@ public struct RatingBadge: View {
             Text(rating.displayValue)
                 .font(valueFont)
                 .monospacedDigit()
-                // Full strength, like the tile variant below and like the
-                // certificate and capability chips this sits beside. At
-                // `.secondary` the score read as disabled next to them.
                 .plozzForeground(.primary)
+                .ratingScoreReveal(distance: iconSize * textScale * 0.5)
         }
-        // Preserve each icon + score as one indivisible badge. Without this,
-        // SwiftUI compresses the numeric text first when several ratings share a
-        // row, producing values such as "8…".
         .fixedSize(horizontal: true, vertical: false)
         .layoutValue(
             key: WrappingHStackLayout.AdjacentSpacing.self,
             value: MetadataBadgeSpacing.ratingGap(for: dynamicTypeSize) * containerScale * textScale
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(rating.displayName) rating \(rating.displayValue)")
+        .accessibilityLabel(rating.ratingAccessibilityLabel)
     }
 
     @ViewBuilder
@@ -175,28 +158,25 @@ public struct RatingBadge: View {
     }
 }
 
-/// The branded icon for a rating source, extracted so both the inline
-/// ``RatingBadge`` and the larger ``RatingTile`` render an identical logo (a
-/// filled star for user/community scores, the IMDb / TMDB logo chips, a
-/// tomato/popcorn for Rotten Tomatoes, or a coloured Metacritic chip). `size` is
-/// the shared cap height the glyph is laid out against.
 public struct RatingSourceIcon: View {
+    package static let assets = Bundle.module
     private let rating: ExternalRating
     private let size: CGFloat
+    private let showsProviderName: Bool
 
-    public init(rating: ExternalRating, size: CGFloat) {
+    public init(rating: ExternalRating, size: CGFloat, showsProviderName: Bool = true) {
         self.rating = rating
         self.size = size
+        self.showsProviderName = showsProviderName
     }
 
     public var body: some View {
-        RatingSourceMark(rating: rating, size: size, assets: .module) {
+        RatingSourceMark(rating: rating, size: size, assets: Self.assets, showsProviderName: showsProviderName) {
             $0.plozzForeground(.secondary)
         }
     }
 }
 
-/// A score and its source, optionally content-sized for a compact detail strip.
 public struct RatingTile: View {
     private let rating: ExternalRating
     private let compact: Bool
@@ -215,11 +195,7 @@ public struct RatingTile: View {
     }
 }
 
-/// Shared score geometry inside a rating tile.
 struct RatingValue: View {
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
     private let rating: ExternalRating
     private let compact: Bool
 
@@ -229,43 +205,66 @@ struct RatingValue: View {
     }
 
     var body: some View {
+        RatingTileLabel(value: Text(rating.displayValue), subtitle: subtitleText, compact: compact) { size in
+            RatingSourceIcon(rating: rating, size: size, showsProviderName: false)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(rating.ratingAccessibilityLabel)
+    }
+
+    private var subtitleText: Text {
+        let name = rating.ratingName(short: true)
+        if let count = rating.ratingCountText {
+            return name + Text(verbatim: " · \(count)")
+        }
+        return name
+    }
+}
+
+struct RatingTileLabel<Icon: View>: View {
+    let value: Text?
+    let subtitle: Text
+    var showsSubtitle = true
+    var compact = false
+    @ViewBuilder let icon: (CGFloat) -> Icon
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    var body: some View {
         VStack(spacing: 4) {
-            HStack(spacing: valueSpacing) {
-                RatingSourceIcon(rating: rating, size: iconSize)
-                    .frame(height: iconRowHeight)
-                Text(rating.displayValue)
+            if showsSubtitle {
+                score
+            } else {
+                Color.clear.frame(height: iconRowHeight)
+            }
+            subtitle
+                .font(subtitleFont)
+                .plozzForeground(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(height: subtitleHeight)
+                .opacity(showsSubtitle ? 1 : 0)
+                .accessibilityHidden(!showsSubtitle)
+        }
+        .frame(maxWidth: compact ? nil : .infinity)
+        .overlay { if !showsSubtitle { score } }
+        .multilineTextAlignment(.center)
+    }
+
+    private var score: some View {
+        HStack(spacing: valueSpacing) {
+            icon(iconSize)
+                .frame(height: iconRowHeight)
+            if let value {
+                value
                     .font(valueFont)
                     .plozzForeground(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
-            subtitle
-                .frame(height: subtitleHeight)
         }
-        .frame(maxWidth: compact ? nil : .infinity)
-        .multilineTextAlignment(.center)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: "\(rating.displayName) \(rating.displayValue)"))
-    }
-
-    @ViewBuilder
-    private var subtitle: some View {
-        Text(subtitleText)
-            .font(subtitleFont)
-            .plozzForeground(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-    }
-
-    /// The rating's **source** — AniList / IMDb / TMDB / Community / Critics /
-    /// Audience — so you can tell each score apart even when two share a star icon
-    /// (e.g. AniList vs a server's generic Community score). Vote count appended
-    /// when the source reports one.
-    private var subtitleText: String {
-        if let count = rating.ratingCountText {
-            return "\(rating.shortLabel) · \(count)"
-        }
-        return rating.shortLabel
+        .frame(minHeight: iconRowHeight)
     }
 
     private var iconSize: CGFloat {

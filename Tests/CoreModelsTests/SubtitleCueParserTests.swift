@@ -3,6 +3,29 @@ import CoreGraphics
 @testable import CoreModels
 
 final class SubtitleCueParserTests: XCTestCase {
+    func testPlaylistRepeatsAndTrimsClipCuesWithoutChangingTheSource() {
+        let source = SubtitleCueParser.parseCues("1\n00:00:05,000 --> 00:00:09,000\nHello\n")
+        let placed = source.placedInPlaylist([8..<16, 20..<24, 30..<40])
+        XCTAssertEqual(placed.map(\.start), [13, 35])
+        XCTAssertEqual(placed.map(\.end), [16, 39])
+        XCTAssertEqual(Set(placed.map(\.id)).count, 2)
+        XCTAssertEqual(source.first?.start, 5)
+    }
+
+    func testLegacyGreekSubtitle() {
+        XCTAssertEqual(SubtitleCueParser.decodeText(Data([0xCA, 0xE1, 0xEB, 0xE7, 0xEC, 0xDD, 0xF1, 0xE1])), "Καλημέρα")
+        XCTAssertEqual(SubtitleCueParser.decodeText(Data([0xCD, 0xE1, 0xE9]), language: "ell"), "Ναι")
+        XCTAssertEqual(SubtitleCueParser.decodeText(Data("Ναι".utf8), language: "gre"), "Ναι")
+        for first: UInt8 in [0xB6, 0xA2] {
+            XCTAssertEqual(SubtitleCueParser.decodeText(Data([first, 0xED, 0xED, 0xE1]), language: "el"), "Άννα")
+        }
+    }
+
+    func testLegacyCyrillicIsNotInterpretedAsGreek() throws {
+        let data = try XCTUnwrap("Привет".data(using: .windowsCP1251))
+        XCTAssertEqual(SubtitleCueParser.decodeText(data), "Привет")
+        XCTAssertEqual(SubtitleCueParser.decodeText(data, language: "rus"), "Привет")
+    }
 
     // MARK: - SubRip
 
@@ -174,14 +197,23 @@ final class SubtitleCueParserTests: XCTestCase {
 
         00:00:01.000 --> 00:00:02.000 position:50% line:10% align:center
         Top sign
+
+        00:00:02.000 --> 00:00:03.000\tposition:50%\tline:10%\talign:center
+        Tab-separated sign
+
+        00:00:03.000 --> 00:00:04.000 position:50%\tline:10% align:center
+        Mixed separators
         """
         let cues = SubtitleCueParser.parseCues(vtt)
-        guard case .text(let t) = cues[0].body else { return XCTFail("expected text body") }
-        let layout = try? XCTUnwrap(t.layout)
-        XCTAssertEqual(layout?.alignment, .topCenter, "line:10% lands in the top band")
-        XCTAssertTrue(layout?.isSourcePositioned == true)
-        XCTAssertEqual(layout?.anchor?.x ?? -1, 0.5, accuracy: 0.0001)
-        XCTAssertEqual(layout?.anchor?.y ?? -1, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(cues.count, 3)
+        for cue in cues {
+            guard case .text(let t) = cue.body else { return XCTFail("expected text body") }
+            let layout = try? XCTUnwrap(t.layout)
+            XCTAssertEqual(layout?.alignment, .topCenter, "line:10% lands in the top band")
+            XCTAssertTrue(layout?.isSourcePositioned == true)
+            XCTAssertEqual(layout?.anchor?.x ?? -1, 0.5, accuracy: 0.0001)
+            XCTAssertEqual(layout?.anchor?.y ?? -1, 0.1, accuracy: 0.0001)
+        }
     }
 
     func testAlignOnlySettingStaysInDefaultLane() {
@@ -340,8 +372,6 @@ final class SubtitleCueParserTests: XCTestCase {
     }
 
     func testASSTextWithCommasPreserved() {
-        // The Text column is last and may contain commas; they must survive the
-        // capped split rather than truncating the line.
         let ass = """
         [Script Info]
         [Events]
@@ -406,13 +436,11 @@ final class SubtitleCueParserTests: XCTestCase {
     }
 
     func testDecodeWindows1252SmartQuotes() {
-        // 0x93/0x94 are curly quotes in Windows-1252 and invalid as bare UTF-8.
         let bytes: [UInt8] = [0x93, 0x48, 0x69, 0x94]
         XCTAssertEqual(SubtitleCueParser.decodeText(Data(bytes)), "\u{201C}Hi\u{201D}")
     }
 
     func testDecodeLatin1Accent() {
-        // "café" with 0xE9 (é): invalid UTF-8, decoded by the Western fallbacks.
         let bytes: [UInt8] = [0x63, 0x61, 0x66, 0xE9]
         XCTAssertEqual(SubtitleCueParser.decodeText(Data(bytes)), "café")
     }
@@ -428,8 +456,6 @@ final class SubtitleCueParserTests: XCTestCase {
     }
 
     func testDecodedNonUTF8SRTParsesEndToEnd() {
-        // The actual production bug: a non-UTF-8 SRT must decode AND parse, not
-        // silently vanish.
         let srt = "1\n00:00:01,000 --> 00:00:02,000\ncafé\n"
         let latin1 = srt.data(using: .isoLatin1)!
         let text = SubtitleCueParser.decodeText(latin1)
@@ -440,10 +466,6 @@ final class SubtitleCueParserTests: XCTestCase {
     }
 
     func testDecodeMostlyUTF8WithStrayByteKeepsAccents() {
-        // A file that is valid UTF-8 apart from a stray bad byte must decode as
-        // UTF-8 (accents preserved), NOT fall through to CP1252 which would
-        // mojibake every multi-byte character (é -> Ã©). The bad byte becomes a
-        // single replacement character; everything else survives.
         var bytes = [UInt8]("café déjà".utf8)   // several multi-byte sequences
         bytes.append(0xFF)                       // one stray invalid byte
         let decoded = SubtitleCueParser.decodeText(Data(bytes))
@@ -454,9 +476,6 @@ final class SubtitleCueParserTests: XCTestCase {
     }
 
     func testDecodeGenuineWindows1252StillUsesCodepage() {
-        // A real single-byte codepage file (no valid multi-byte UTF-8 runs) must
-        // still take the CP1252 path, not be misread as broken UTF-8.
-        // 0x93/0x94 = curly quotes, 0xE9 = é in Windows-1252.
         let bytes: [UInt8] = [0x93, 0x63, 0x61, 0x66, 0xE9, 0x94]  // “café”
         XCTAssertEqual(SubtitleCueParser.decodeText(Data(bytes)), "\u{201C}caf\u{00E9}\u{201D}")
     }

@@ -8,18 +8,11 @@ enum AppearanceSettingsSection {
 }
 
 struct AppearanceDetailView: View {
-    /// The household's libraries + per-profile availability, needed by the
-    /// navigation-arrangement pane. Passed in (rather than reached for) so this
-    /// view stays a plain function of what Settings already resolved.
     let librariesScope: ProfileLibrariesScope
-    /// Keeps the selected Appearance feature stable while navigation shell changes.
     let settingsNavigation: SettingsNavigationModel
     var canManageProviders = false
     @Bindable var theme: ThemeSettingsModel
-    /// Circadian Mode (night-warming) settings, folded in as sections here — it's
-    /// a display concern, so it no longer earns its own top-level row.
     @Bindable var nightShift: NightShiftSettingsModel
-    /// Profile-scoped browsing protection, presented under All screens.
     @Bindable var spoilers: SpoilerSettingsModel
     var section: AppearanceSettingsSection = .appearance
     var searchPageID: String? = nil
@@ -27,15 +20,9 @@ struct AppearanceDetailView: View {
     @Environment(\.settingsInWorkspace) private var inWorkspace
     #endif
     @Environment(MusicPlayerSettingsModel.self) private var musicPlayer
-    /// App-wide card presentation — scale + style — that applies across every row
-    /// and grid in the app (not just Home), so it lives in Appearance rather than
-    /// Customize Home.
     @Environment(UIDensitySettingsModel.self) private var density
     @Environment(CardStyleSettingsModel.self) private var cardStyle
     @Environment(WatchStatusIndicatorSettingsModel.self) private var watchStatusIndicator
-    /// Per-profile navigation chrome + transparency, edited here and injected into
-    /// the environment by `MainTabView` (rebuilt on profile switch like the other
-    /// per-profile appearance models).
     @Environment(NavigationStyleSettingsModel.self) private var navigation
     @Environment(TransparencyPreferenceModel.self) private var transparency
     @Environment(AppLanguageSettingsModel.self) private var appLanguage
@@ -60,8 +47,7 @@ struct AppearanceDetailView: View {
             SettingsSplitLayout(title: "Appearance", rows: allRows, selection: $settingsNavigation.appearanceRowID)
             #endif
         }
-            // Circadian's day/night preview animates a model flag; make sure it
-            // never keeps running once you leave Appearance or turn Circadian off.
+            // Stop the day/night preview when leaving Appearance.
             .onChange(of: nightShift.settings.isEnabled) { _, enabled in
                 if !enabled { nightShift.isPreviewing = false }
             }
@@ -72,8 +58,6 @@ struct AppearanceDetailView: View {
         let availableRows = allRows
         if section == .screensNavigation {
             return availableRows.filter { $0.id == "navigation" }.map { $0.destination(.navigationLayout) } + [
-                SettingsSplitRow(id: "all-screens", title: "All screens") { EmptyView() }
-                    .destination(.allScreens),
                 SettingsSplitRow(
                     id: "customize-libraries", title: "Libraries",
                     sectionStart: .divider
@@ -183,11 +167,6 @@ struct AppearanceDetailView: View {
         ] + CircadianRowsBuilder(model: nightShift).rows
     }
 
-    /// Theme cards plus the transparency (liquid-glass) control folded in beneath
-    /// them — transparency isn't a top-level concern, so it rides along in the
-    /// "overall look" pane rather than owning a row. Its self-explanatory label +
-    /// the tri-toggle's focus-following subtext carry the meaning, so it needs no
-    /// separate description paragraph.
     @ViewBuilder private var themeAndTransparency: some View {
         @Bindable var transparency = transparency
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
@@ -222,7 +201,6 @@ struct AppearanceDetailView: View {
 
     private var metadataProviderLink: some View {
         VStack(alignment: .leading, spacing: SettingsFormMetrics.relatedControlSpacing) {
-            // Pushed onto the current stack, so Back returns to Artwork and this row.
             SettingsRouteLink(value: .metadata) {
                 Label("Metadata Providers (TMDB, TheTVDB…)", systemImage: "globe")
             }
@@ -232,9 +210,6 @@ struct AppearanceDetailView: View {
         }
     }
 
-    /// Everything controlled by the single Navigation master row.
-    ///
-    /// Style and destination arrangement share one pane for every navigation style.
     private struct NavigationAppearanceDetail: View {
         @Bindable var navigation: NavigationStyleSettingsModel
         let librariesScope: ProfileLibrariesScope
@@ -305,15 +280,42 @@ public struct SearchScreenSettingsView: View {
 
 struct AllScreensDetailView: View {
     @Environment(ContentRatingSettingsModel.self) private var contentRatings
+    @Environment(HeroSettingsModel.self) private var hero: HeroSettingsModel?
+    @Environment(\.detailHeaderSettings) private var detail
     let spoilers: SpoilerSettingsModel
 
     var body: some View {
-        SettingsSplitLayout(title: "All screens", rows: [
+        SettingsSplitLayout(title: "Ratings & spoilers", rows: ratingRows + [
             SettingsSplitRow(id: "content-ratings", title: "Show content ratings") {
                 ContentRatingToggle(model: contentRatings)
                     .settingsSearchAnchor("content-ratings")
             }.labeledControl()
         ] + SpoilerRowsBuilder(spoilers: spoilers).rows)
+    }
+
+    private var ratingRows: [SettingsSplitRow] {
+        guard let detail else { return [] }
+        return [SettingsSplitRow(id: "ratings", title: "Ratings") {
+            SharedRatingControls(hero: hero, detail: detail)
+        }]
+    }
+}
+
+private struct SharedRatingControls: View {
+    let hero: HeroSettingsModel?
+    @Bindable var detail: DetailPageSettingsModel
+
+    var body: some View {
+        SettingsControlRows(nonTVSpacing: SettingsMetrics.sectionSpacing) {
+            if let hero, hero.settings.isEnabled {
+                @Bindable var hero = hero
+                Toggle("Show on Home", isOn: $hero.settings.showsRatings)
+                    .toggleStyle(SettingsSwitchToggleStyle())
+            }
+            Toggle("Show on details", isOn: $detail.settings.showsHeaderRatings)
+                .toggleStyle(SettingsSwitchToggleStyle())
+            RatingSourcesLink(settings: $detail.settings)
+        }
     }
 }
 
@@ -325,7 +327,6 @@ struct SpoilersDetailView: View {
     }
 }
 
-/// Shared spoiler controls for Screens & Navigation and the legacy detail layout.
 @MainActor
 struct SpoilerRowsBuilder {
     let spoilers: SpoilerSettingsModel
@@ -369,7 +370,6 @@ struct SpoilerRowsBuilder {
         #endif
     }
 }
-/// Detail-page presentation and the shared trailer/music preferences.
 struct DetailPageDetailView: View {
     let cards: CardStyleSettingsModel
     @Bindable var themeMusic: ThemeMusicSettingsModel
@@ -444,7 +444,7 @@ private struct DetailHeaderRatingsSettingsForm: View {
                     "detail-ratings", fallbackFor: model.settings.showsHeaderRatings ? [] : ["detail-rating-count"]
                 )
             if model.settings.showsHeaderRatings {
-                RatingSourcesLink(settings: $model.settings).settingsSearchAnchor("detail-rating-count")
+                RatingSourcesLink(settings: $model.settings, detail: true).settingsSearchAnchor("detail-rating-count")
             }
         }
     }
@@ -472,38 +472,22 @@ struct PlaybackDetailView: View {
     @State private var showsSkipMarkerSettings = false
     #endif
     @Bindable var playback: PlaybackSettingsModel
-    /// The profile base subtitle mode/language now lives in `SubtitleBehavior`
-    /// (behaviour half of the retired `CaptionSettings`).
     @Bindable var subtitleBehavior: SubtitleBehaviorModel
-    /// Profile appearance shared by Settings and the in-player editor.
     @Bindable var subtitleStyle: SubtitleStyleModel
-    /// Per-content-type overrides ("forced-only on movies, full subs on anime").
     @Bindable var subtitlePolicy: SubtitlePolicyModel
-    /// Per-content-type audio-language overrides ("original audio for anime,
-    /// device language for everything else").
     @Bindable var audioPolicy: AudioPolicyModel
-    /// Whether the active profile has a server that can download subtitles
-    /// (Jellyfin or Plex). SDH selection is independent of this capability.
     var canDownloadSubtitles: Bool = true
     var subtitleProfileID: String?
     var section: PlaybackSettingsSection = .playback
 
-    /// The three classifiable content types the per-type rules apply to, in the
-    /// order shown in Settings (`.other` always follows the base, so it isn't
-    /// shown as its own row).
     private static let policyCategories: [SubtitleContentCategory] = [.movie, .tvShow, .anime]
 
-    /// Whether the profile has opted into per-content-type rules (any override set).
     private var perContentTypeEnabled: Bool { !subtitlePolicy.overrides.isEmpty }
 
-    /// The profile base rule, derived live from the subtitle behaviour settings.
     private var baseRule: SubtitlePolicy.Rule {
         SubtitlePolicy.inheriting(from: subtitleBehavior.settings).basePolicy
     }
 
-    /// Toggles the whole per-content-type matrix: adopting the smart seed
-    /// (forced-only movies, full anime/TV) on, or clearing back to the single
-    /// base everywhere off.
     private var perContentTypeBinding: Binding<Bool> {
         Binding(
             get: { perContentTypeEnabled },
@@ -515,8 +499,6 @@ struct PlaybackDetailView: View {
         )
     }
 
-    /// A picker binding for one category's subtitle mode, falling back to the
-    /// base mode when no override is stored yet.
     private func modeBinding(for category: SubtitleContentCategory) -> Binding<SubtitleMode> {
         Binding(
             get: { subtitlePolicy.overrides[category]?.mode ?? baseRule.mode },
@@ -553,7 +535,6 @@ struct PlaybackDetailView: View {
 
     // MARK: Audio-language policy helpers
 
-    /// Human-readable label for an audio-language preference.
     private func audioPreferenceName(
         _ preference: AudioLanguagePreference
     ) -> Text {
@@ -570,12 +551,8 @@ struct PlaybackDetailView: View {
         }
     }
 
-    /// Whether the profile has opted into per-content-type audio rules.
     private var audioPerContentTypeEnabled: Bool { !audioPolicy.overrides.isEmpty }
 
-    /// Toggles the whole per-content-type audio matrix: adopting the smart seed
-    /// (original audio for anime, device language for movies/TV) on, or clearing
-    /// back to the single base preference everywhere off.
     private var audioPerContentTypeBinding: Binding<Bool> {
         Binding(
             get: { audioPerContentTypeEnabled },
@@ -587,8 +564,6 @@ struct PlaybackDetailView: View {
         )
     }
 
-    /// A dropdown binding for one category's audio-language preference, falling
-    /// back to the base preference when no override is stored yet.
     private func audioPreferenceBinding(for category: ContentCategory) -> Binding<AudioLanguagePreference> {
         Binding(
             get: { audioPolicy.overrides[category] ?? playback.settings.audioLanguagePreference },
@@ -596,8 +571,6 @@ struct PlaybackDetailView: View {
         )
     }
 
-    /// A native pop-up menu for choosing an audio-language preference (the
-    /// common-language list is too long for the inline pill picker).
     @ViewBuilder
     private func audioLanguageMenu(
         _ selection: Binding<AudioLanguagePreference>,
@@ -660,6 +633,15 @@ struct PlaybackDetailView: View {
                 return nil
                 #endif
             },
+            SettingsSplitRow(id: "version-display", title: "Version display") {
+                SettingsMenuRow(
+                    title: "Version display",
+                    value: playback.settings.useServerVersionFormatting ? Text("Server Formatting") : Text("Plozz Standard")
+                ) {
+                    VersionDisplayPicker(useServerFormatting: $playback.settings.useServerVersionFormatting)
+                }
+                .settingsSearchAnchor("version-display")
+            }.labeledControl(),
             SettingsSplitRow(
                 id: "remember-series-version", title: "Remember series version choices"
             ) {
@@ -744,12 +726,10 @@ struct PlaybackDetailView: View {
                 }]
             case .versions:
                 [SettingsSplitRow(id: "versions", title: section.title) {
-                    VStack(alignment: .leading, spacing: SettingsFormMetrics.connectedGroupSpacing) {
-                        SettingsControlGroup {
-                            ForEach(versionSelectionRows) { $0.detailWithInlineDescription }
-                        }
+                    SettingsControlRows {
+                        ForEach(versionSelectionRows) { $0.detailWithInlineDescription }
                     }
-                }.groupedContent()]
+                }]
             case .resuming:
                 [SettingsSplitRow(id: "resuming-playback", title: section.title) {
                     SettingsControlRows { ForEach(resumeRows) { $0.detail() } }
@@ -806,11 +786,14 @@ struct PlaybackDetailView: View {
         [SettingsSplitRow(id: "video-upscaling", title: "Video upscaling") {
             VideoUpscalingControl(selection: $playback.settings.videoUpscaling)
                 .settingsSearchAnchor("video-upscaling")
-        }.labeledControl()] + (AppReleaseChannel.current.isBeta ? [
-            SettingsSplitRow(id: "dolby-vision-fel", title: "P7 FEL → P8.1 conversion") {
-                DolbyVisionFELConversionControl(isOn: $playback.settings.dolbyVisionFELConversion)
-            }.labeledControl()
-        ] : [])
+        }.labeledControl(),
+        SettingsSplitRow(id: "dolby-vision-profile7", title: "Dolby Vision Profile 7") {
+            DolbyVisionProfile7Control(selection: $playback.settings.dolbyVisionProfile7)
+                .settingsSearchAnchor("dolby-vision-profile7")
+        }.labeledControl(),
+        SettingsSplitRow(id: "hdr10-plus-conversion", title: "Convert HDR10+ to Dolby Vision") {
+            HDR10PlusConversionControl().settingsSearchAnchor("hdr10-plus-conversion")
+        }.labeledControl()]
     }
 
     private var advancedRows: [SettingsSplitRow] {
@@ -886,7 +869,8 @@ struct PlaybackDetailView: View {
             }.labeledControl()
         ]
 
-        // Unsupported profiles see the prerequisite only when searching for it.
+        // Expose an unmet prerequisite in search even if the corresponding setting is
+        // hidden.
         if canDownloadSubtitles {
             rows.append(SettingsSplitRow(
                 id: "subtitle-downloading",
@@ -908,11 +892,12 @@ struct PlaybackDetailView: View {
                     .settingsSearchAnchor("subtitle-forced-search")
                     if let subtitleProfileID {
                         OpenSubtitlesSettingsLink(profileID: subtitleProfileID, enabled: $subtitleBehavior.settings.useOpenSubtitles)
+                            .settingsSearchAnchor("subtitle-opensubtitles")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             })
-        } else if searchRequest.map({ ["subtitle-download", "subtitle-forced-search"].contains($0.targetID) }) == true {
+        } else if searchRequest.map({ ["subtitle-download", "subtitle-forced-search", "subtitle-opensubtitles"].contains($0.targetID) }) == true {
             rows.append(SettingsSplitRow(
                 id: "subtitle-downloading-unavailable",
                 title: "Downloading subtitles",
@@ -920,7 +905,7 @@ struct PlaybackDetailView: View {
             ) {
                 Text("Subtitle downloads are unavailable for this profile.")
                     .focusable()
-                    .settingsSearchAnchor("subtitle-download", fallbackFor: ["subtitle-forced-search"])
+                    .settingsSearchAnchor("subtitle-download", fallbackFor: ["subtitle-forced-search", "subtitle-opensubtitles"])
             })
         }
 
@@ -971,8 +956,6 @@ struct PlaybackDetailView: View {
                 title: "Audio defaults"
             ) {
                 SettingsControlRows(nonTVSpacing: 32) {
-                    // Set separately, "Everything else" takes over the one
-                    // preference, so it isn't shown twice.
                     if !audioPerContentTypeEnabled {
                         audioLanguageMenu(
                             $playback.settings.audioLanguagePreference, title: "Preferred audio language"
@@ -1132,7 +1115,7 @@ struct PlaybackDetailView: View {
     }
 
     private var scrubbingRows: [SettingsSplitRow] {
-        [
+        var rows: [SettingsSplitRow] = [
             SettingsSplitRow(
                 id: "seek-without-pausing",
                 title: "Seek without pausing"
@@ -1141,6 +1124,23 @@ struct PlaybackDetailView: View {
                     .settingsSearchAnchor("seek-without-pausing")
             }
         ]
+        #if os(tvOS)
+        rows.append(
+            SettingsSplitRow(
+                id: "touch-scrub-requires-open-controls",
+                title: "Require open controls for touch scrubbing"
+            ) {
+                SettingsDescribedControl {
+                    Toggle("Require open controls for touch scrubbing",
+                           isOn: $playback.settings.touchScrubRequiresOpenControls)
+                        .settingsSearchAnchor("touch-scrub-requires-open-controls")
+                } description: {
+                    Text("Ignore touches on the Siri Remote clickpad ring during playback until transport controls are open.")
+                }
+            }
+        )
+        #endif
+        return rows
     }
 
     private var displayFadeGroup: SettingsSplitRow {
@@ -1164,10 +1164,6 @@ struct PlaybackDetailView: View {
         }
     }
 
-    /// Autoplay and the Up Next card, in that order: whether the next episode
-    /// starts, then whether you're told about it first. They're independent (see
-    /// ``PlaybackSettings/autoPlayNextEpisode``), so the card's own controls stay
-    /// available with autoplay off — the card is still a one-press shortcut.
     private var upNextRows: [SettingsSplitRow] {
         [
             SettingsSplitRow(
@@ -1209,11 +1205,6 @@ struct PlaybackDetailView: View {
     }
 }
 
-/// A `SettingsSegmentedPicker` paired with a live description of what the
-/// *focused* option does. Moving focus across the segments updates the line
-/// beneath immediately — before you commit with Select — so each option's
-/// behavior is explained as you browse, not only after you pick. When focus
-/// isn't in the picker it falls back to describing the current selection.
 private struct DescribedSegmentedPicker<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
@@ -1222,7 +1213,6 @@ private struct DescribedSegmentedPicker<Option: Hashable>: View {
 
     @State private var focusedOption: Option?
 
-    /// Focused option wins (live browsing); otherwise describe what's selected.
     private var describedOption: Option { focusedOption ?? selection }
 
     var body: some View {
@@ -1243,10 +1233,6 @@ private struct DescribedSegmentedPicker<Option: Hashable>: View {
     }
 }
 
-/// The unified "Show subtitles" control: an Off / On / Forced Only tri-toggle
-/// with its explanation directly beneath, or, set separately, a
-/// ``SeparateSettingRow`` each for movies, TV shows, anime and "Everything else"
-/// (which takes over the one mode).
 private struct SubtitleModeControl: View {
     @Binding var baseMode: SubtitleMode
     @Binding var perTypeEnabled: Bool
@@ -1277,12 +1263,8 @@ private struct SubtitleModeControl: View {
                     SeparateSettingRow(
                         title: category.separateSettingTitle,
                         hint: category.separateSettingHint,
-                        // Short names sit beside their pickers; "Everything
-                        // else" and its hint need the width above.
                         namePlacement: category == .other ? .above : .beside,
                         options: SubtitleMode.allCases,
-                        // "Everything else" edits the one mode, which covers
-                        // whatever the named types don't.
                         selection: category == .other ? $baseMode : categoryMode(category),
                         optionTitle: { $0.displayName },
                         detail: { $0.detail }
@@ -1297,9 +1279,6 @@ private struct SubtitleModeControl: View {
     }
 }
 
-/// One row of a "set separately" reveal: its name (and a hint, when the name
-/// alone doesn't say what it covers) beside or above its picker, and the focused
-/// option's explanation beneath the picker while it has focus.
 private struct SeparateSettingRow<Option: Hashable>: View {
     enum NamePlacement { case beside, above }
 
@@ -1313,7 +1292,6 @@ private struct SeparateSettingRow<Option: Hashable>: View {
 
     @State private var focusedOption: Option?
 
-    /// The name column beside a picker, so pickers down the reveal line up.
     private static var nameWidth: CGFloat { 240 }
     private static var nameSpacing: CGFloat { 24 }
 
@@ -1338,7 +1316,6 @@ private struct SeparateSettingRow<Option: Hashable>: View {
                     .settingsHelperText()
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // Under the picker, not the name.
                     .padding(.leading, namePlacement == .beside ? Self.nameWidth + Self.nameSpacing : 0)
                     .transition(.opacity)
             }

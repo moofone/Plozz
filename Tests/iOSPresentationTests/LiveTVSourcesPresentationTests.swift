@@ -410,6 +410,7 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
                         .environment(AppLanguageSettingsModel())
                         .environment(\.horizontalSizeClass, .compact)
                         .environment(\.dynamicTypeSize, textSize)
+                        .environment(\._accessibilityReduceMotion, true)
                         .environment(\.locale, Locale(identifier: "en_US"))
                 )
                 window.makeKeyAndVisible()
@@ -674,7 +675,7 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
         let configuration = LiveTVSourcesConfiguration(servers: [source])
         let model = LiveTVSourceManagementModel(store: SourcesFixtureStore(configuration: configuration), canMutate: { true })
         model.reload()
-        let imports = LiveTVPrototypeImportModel(configuration: configuration)
+        let imports = LiveTVImportModel(configuration: configuration)
         let started = expectation(description: "Manual guide refresh started")
         let provider = SetupGuideProvider(started: { started.fulfill() })
         let preparation = LiveTVGuidePreparationModel { id in
@@ -698,6 +699,7 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
                 }
             }
             .guidePreparationOverlay(model: preparation, presenter: presenter, palette: .light)
+            .environment(\._accessibilityReduceMotion, true)
             .environment(preparation)
             .environment(\.themePalette, .light)
             .environment(\.colorScheme, .light)
@@ -711,7 +713,7 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
         }
         func visibleLines() async throws -> [VNRecognizedText] {
             try await settle(window)
-            let image = snapshot(window)
+            let image = snapshot(window, scale: window.traitCollection.displayScale)
             let attachment = XCTAttachment(image: image)
             attachment.name = "manual-guide-refresh"
             attachment.lifetime = .keepAlways
@@ -719,6 +721,10 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["en-US"]
+            // Vision can merge the checkmark with “Guide ready” and estimate the text edge inside the icon.
+            let iconEnd = MobileSettingsMetrics.pageInset + MobileSettingsMetrics.rowInset + SettingsRowMetrics.iconColumnWidth
+            let leading = iconEnd / window.bounds.width
+            request.regionOfInterest = CGRect(x: leading, y: 0, width: 1 - leading, height: 1)
             try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
             return (request.results ?? []).compactMap { $0.topCandidates(1).first }
         }
@@ -1048,7 +1054,7 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
                     request.recognitionLanguages = ["en-US"]
                     try VNImageRequestHandler(cgImage: XCTUnwrap(actual.cgImage)).perform([request])
                     let header = try XCTUnwrap(request.results?.first {
-                        $0.topCandidates(1).first?.string == "ADD A SOURCE"
+                        $0.topCandidates(1).first?.string == "ADD TV SOURCE"
                     })
                     let headerFrame = CGRect(
                         x: header.boundingBox.minX * width,
@@ -1070,7 +1076,8 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
                     try await settle(window)
                     let reference = snapshot(window)
                     XCTAssertEqual(try leadingInkEdge(actual, background: reference, header: headerFrame),
-                                   24, accuracy: 2, "The pane must not gain a second native List row inset.")
+                                   MobileSettingsMetrics.pageInset + MobileSettingsMetrics.rowInset,
+                                   accuracy: 2, "The pane must not gain a second native List row inset.")
                     for x in [width * 0.7, width - 32] {
                         let point = CGPoint(x: x, y: y)
                         for (observed, expected) in zip(try pixel(actual, at: point), try pixel(reference, at: point)) {
@@ -1121,7 +1128,6 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
         let bottom = min(Int(image.size.height), Int(ceil(header.maxY)) + 2)
         let right = min(Int(image.size.width), Int(ceil(header.maxX)) + 2)
         var leading: Int?
-        // Vision's line box can extend beyond the glyphs; ignore faint panel shadows.
         scan: for x in 0..<right {
             for y in top..<bottom {
                 let point = CGPoint(x: x, y: y)
@@ -1151,7 +1157,6 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
     }
 
     private func toastSurfaceBottom(in image: UIImage, x: CGFloat? = nil) throws -> CGFloat {
-        // Sample the flat surface beside the compact tab pill, which can cover its center during motion.
         for y in stride(from: Int(image.size.height) - 1, through: Int(image.size.height / 2), by: -1) {
             let color = try pixel(image, at: CGPoint(x: x ?? image.size.width / 2 - 60, y: CGFloat(y)))
             if color.allSatisfy({ (50...110).contains($0) }) {
@@ -1183,7 +1188,6 @@ final class LiveTVSourcesPresentationTests: XCTestCase {
         }
         let left = try XCTUnwrap(xs.first)
         let right = try XCTUnwrap(xs.last)
-        // The leading inset clears both the rounded corners and the row's content.
         let x = left + 20
         var top = y
         while top > 0, try isSurface(CGPoint(x: x, y: top - 1)) {
@@ -1295,12 +1299,12 @@ private struct SetupBackgroundFixture: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = PrototypePreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets)
+            let layout = LiveTVPreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets)
             ZStack(alignment: .topLeading) {
                 AppBackground(palette: palette)
                 HomeAmbientMeshBackground(isActive: false)
                 if showsWelcome {
-                    PrototypeGuidePlacement(frame: layout.contentFrame, canvasWidth: geometry.size.width) {
+                    LiveTVGuidePlacement(frame: layout.contentFrame, canvasWidth: geometry.size.width) {
                         LiveTVSetupWelcome(addPlaylist: {}, useServer: {}, createChannel: {})
                     }
                 }

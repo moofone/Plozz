@@ -110,12 +110,16 @@ static void require(BOOL valid, NSString *reason) {
     _mobile = ![platform isEqual:@"tv"];
     NSDictionary *scenarios = _mobile
         ? @{@"settings":@[@"--settings-interaction-fixture"],
+            @"home-settings":@[@"--settings-interaction-fixture", @"--libraries-in-more"],
             @"playback":@[@"--playback-settings-fixture"],
             @"appearance":@[@"--appearance-interaction-fixture"],
             @"cards":@[@"--appearance-interaction-fixture", @"--probe-cards-fixture"],
             @"navigation":@[@"--navigation-interaction-fixture", @"--navigation-scroll-fixture"],
             @"detail":@[@"--detail-selection-fixture"]}
         : @{@"navigation":@[@"--navigation-handoff-fixture", @"--navigation-card-row"],
+            @"showcase":@[@"--production-home-fixture", @"--native-sidebar-home", @"--short-showcase-rows",
+                          @"--hero-showcase-home", @"--distinct-home-artwork", @"--focus-style=system",
+                          @"-PlozzHardwareTier", @"legacy"],
             @"playback":@[@"--read-ahead-settings-fixture", @"--playback-settings-workspace", @"--probe-playback-fixture"],
             @"appearance":@[@"--probe-appearance-fixture"], @"cards":@[@"--probe-cards-fixture"],
             @"rails":@[@"--focus-navigation-fixture"], @"detail":@[@"--detail-selection-fixture"]};
@@ -532,6 +536,7 @@ int main(int argc, char **argv) {
                                 ready = @{@"found":probe.mountedView};
                             } else if (probe.mobile && app) {
                                 NSString *name = @{@"settings":@"settings-category-appearance",
+                                                   @"home-settings":@"settings-category-editHome",
                                                    @"playback":@"Autoplay next episode",
                                                    @"appearance":@"appearance-cards",
                                                    @"cards":@"card-label-customization",

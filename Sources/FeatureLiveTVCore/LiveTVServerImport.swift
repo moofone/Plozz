@@ -2,19 +2,17 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-extension LiveTVPrototypeImportModel {
-    public func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel) async {
+extension LiveTVImportModel {
+    public func restoreCachedServerCatalogs(into model: LiveTVModel) async {
         _ = await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: false, replacing: nil)
     }
 
-    func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel, replacingPreviewOnly: Bool) async {
+    func restoreCachedServerCatalogs(into model: LiveTVModel, replacingPreviewOnly: Bool) async {
         _ = await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: replacingPreviewOnly, replacing: nil)
     }
 
-    /// Accept an already fetched lineup through the same authorization and budget
-    /// checks as a local restore, without starting another discovery or guide load.
     package func restoreCachedServerCatalogs(
-        into model: LiveTVPrototypeModel,
+        into model: LiveTVModel,
         replacingPreviewOnly: Bool = false,
         replacing replacement: (source: LiveTVServerSource, authorizationID: String, snapshot: ServerLiveTVCatalogSnapshot)?
     ) async -> Bool {
@@ -40,6 +38,11 @@ extension LiveTVPrototypeImportModel {
                cached.authorizationID == context.authorizationID, cached.kind == context.kind,
                serverSources.first(where: { $0.id == source.id })?.phase == .loaded { continue }
             do {
+                let revision = replacement == nil ? try? await context.provider.liveTVLineupRevision() : nil
+                try Task.checkCancellation()
+                guard acceptServerResult(
+                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                ) else { continue }
                 let snapshot: ServerLiveTVCatalogSnapshot
                 if let replacement {
                     snapshot = replacement.snapshot
@@ -48,7 +51,6 @@ extension LiveTVPrototypeImportModel {
                     snapshot = saved
                 }
                 try Task.checkCancellation()
-                // Runs beside the lineup mapping below, after the provider's lineup read it would otherwise hold up.
                 if snapshot.supportsGuide {
                     warmSavedGuideRead(snapshot.channels.prefix(16).map(\.id), provider: context.provider, now: model.now)
                 }
@@ -58,8 +60,12 @@ extension LiveTVPrototypeImportModel {
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached {
                     let read = Self.normalized(snapshot.channels, context: context)
-                    let rows = Self.applyingLineup(lineup, to: read, source: source, context: context)
-                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? read), rows)
+                    let filtered = Self.filteringChannels(lineup, from: read, source: source, context: context)
+                    var built = try await LiveTVServerCatalog.build(
+                        source: source, context: context, channels: filtered.kept
+                    )
+                    built.mayContainAdult = lineup?.lineup.includesAdult == true
+                    return (built, filtered.result)
                 }
                 let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
@@ -67,24 +73,26 @@ extension LiveTVPrototypeImportModel {
                 try Task.checkCancellation()
                 let previous = cachedServerCatalogs[source.id]
                 var restored = mapped
-                if replacement != nil {
-                    await preparePublication(replacing: source.id, with: restored, into: model)
-                    try Task.checkCancellation()
-                }
+                restored.lineupStamp = .init(source: source, revision: revision, input: lineup)
+                let includeFilterIndexes = replacement != nil || model.selectedFavoriteFilterID != nil
+                await preparePublication(
+                    replacing: source.id, with: restored, into: model,
+                    includeFilterIndexes: includeFilterIndexes
+                )
+                try Task.checkCancellation()
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
-                // Published directly, not through `preparePublication`: its full off-main build (the channel-tag index alone
-                // is about 4.5 s of a 56k-channel lineup) holds the saved lineup back well past the 2 s launch budget.
-                // The committed IPTV lineup can have no inline programmes. Do not let its
-                // pre-hydration save erase the airing listings needed by the next open.
                 if snapshot.supportsGuide, let previous, previous.isProvisional,
                    previous.kind == restored.kind, previous.authorizationID == restored.authorizationID,
                    previous.viewerScopeID == restored.viewerScopeID {
-                    let inline = Set(restored.programs.map(\.channelID))
+                    let inline = Set(restored.programsByChannel.keys)
                     let references = restored.references
-                    restored.programs += previous.programs.filter {
+                    let carried = previous.programs.filter {
                         references[$0.channelID] != nil && !inline.contains($0.channelID) && $0.end > model.now
+                    }
+                    if !carried.isEmpty {
+                        restored.mergePrograms(carried, replacing: [], from: model.now, to: .distantFuture)
                     }
                 }
                 cachedServerCatalogs[source.id] = restored
@@ -101,14 +109,15 @@ extension LiveTVPrototypeImportModel {
                     $0.phase = .loaded
                     if replacement != nil { $0.guidePhase = .idle }
                     $0.failure = nil
-                    $0.channelCount = lineupRows?.kept.count ?? snapshot.channels.count
-                    $0.programCount = restored.programs.count
+                    $0.channelCount = lineupRows?.kept.count ?? restored.channels.count
+                    $0.programCount = restored.programCount
                     $0.availability = .init(
                         status: snapshot.channels.isEmpty ? .noChannels : .available,
                         channelCount: snapshot.channels.count, supportsGuide: snapshot.supportsGuide
                     )
                     $0.guideFailure = restored.inlineGuideFailure
                 }
+                model.prepareFilterIndexesInBackground()
                 if snapshot.supportsGuide {
                     Task { @MainActor [weak self] in
                         await self?.refreshServerDiscontinuedChannels(
@@ -134,29 +143,33 @@ extension LiveTVPrototypeImportModel {
         return replacement == nil
     }
 
-    /// The first saved-listings read after launch prepares the provider's lineup and each saved guide's matching
-    /// (about 2 s for a large IPTV lineup); later reads take milliseconds. Doing that once here, as soon as the saved
-    /// lineup is back, means the guide's first rows open with their text. Reads only: nothing is published or written.
     private func warmSavedGuideRead(_ nativeIDs: [String], provider: any ServerLiveTVProviding, now: Date) {
         guard !nativeIDs.isEmpty else { return }
-        Task.detached(priority: .background) {
+        Task.detached(priority: .utility) {
             _ = try? await provider.cachedLiveTVGuide(channelIDs: nativeIDs, from: now, to: now.addingTimeInterval(3_600))
         }
     }
 
-    /// The lineup and the always-kept ids a server list is cut with; nil when Live TV has no lineup (every row loads).
-    func serverLineupInput(_ model: LiveTVPrototypeModel) -> (lineup: LiveTVLineup, keepIDs: Set<String>)? {
-        lineupState.map { ($0.applied, model.favoriteIDs.union(model.recentChannelIDs)) }
+    func serverLineupInput(_ model: LiveTVModel) -> (lineup: LiveTVLineup, keepIDs: Set<String>)? {
+        lineupToLoad().map { ($0, model.favoriteIDs.union(model.recentChannelIDs)) }
     }
 
-    /// An IPTV account's list in the one form the rest of the app reads. Media servers name their channels themselves.
     nonisolated static func normalized(
         _ channels: [ServerLiveTVChannel], context: LiveTVAuthorizedServerProvider
     ) -> [ServerLiveTVChannel] {
         context.kind == .iptv ? LiveTVCountryConvention.normalizing(channels) : channels
     }
 
-    /// One shared cut for every way a server's list is read (fresh, saved). Runs off the main actor.
+    nonisolated static func filteringChannels(
+        _ input: (lineup: LiveTVLineup, keepIDs: Set<String>)?, from channels: [ServerLiveTVChannel],
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider
+    ) -> (kept: [ServerLiveTVChannel], result: LiveTVLineupFilter.Result<ServerLiveTVChannel>?) {
+        if let result = applyingLineup(input, to: channels, source: source, context: context) {
+            return (result.kept, result)
+        }
+        return (LiveTVLineupFilter.withoutAdult(channels), nil)
+    }
+
     nonisolated static func applyingLineup(
         _ input: (lineup: LiveTVLineup, keepIDs: Set<String>)?, to channels: [ServerLiveTVChannel],
         source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider
@@ -164,14 +177,15 @@ extension LiveTVPrototypeImportModel {
         guard let input else { return nil }
         return LiveTVLineupFilter.apply(
             input.lineup, to: channels, keepIDs: input.keepIDs,
-            scopedID: { LiveTVServerCatalog.channelID(source: source, nativeID: $0.id) }, audit: LiveTVLineupAudit(source: "server"))
+            scopedID: { LiveTVServerCatalog.channelID(source: source, nativeID: $0.id) },
+            serverKeepPrefix: source.id + "\u{1F}" + source.accountID + "\u{1F}",
+            audit: LiveTVLineupAudit(source: "server"))
     }
 
     func recordServerLineup(
-        _ result: LiveTVLineupFilter.Result<ServerLiveTVChannel>?, source: LiveTVServerSource, kind: LiveTVPrototypeSource
+        _ result: LiveTVLineupFilter.Result<ServerLiveTVChannel>?, source: LiveTVServerSource, kind: LiveTVSource
     ) {
         guard let result else { return }
-        // Called after the list is published: a debug audit does its tag derivation and writing now, not before.
         result.audit?.finishInBackground()
         recordLineup(
             sourceID: "server:" + source.id, inventory: result.inventory, leftOut: result.leftOut,
@@ -179,7 +193,7 @@ extension LiveTVPrototypeImportModel {
     }
 
     public func setServerEnabled(
-        _ sourceID: String, enabled: Bool, into model: LiveTVPrototypeModel
+        _ sourceID: String, enabled: Bool, into model: LiveTVModel
     ) throws {
         guard let index = configuration.servers.firstIndex(where: { $0.id == sourceID }) else {
             throw LiveTVSourcesValidationError.invalidSourceID
@@ -189,9 +203,8 @@ extension LiveTVPrototypeImportModel {
         try applyConfiguration(updated, into: model)
     }
 
-    /// Replacing the active-profile resolver synchronously removes catalogs whose authorization expired.
     public func setServerProviderResolver(
-        _ resolver: @escaping LiveTVServerProviderResolver, into model: LiveTVPrototypeModel
+        _ resolver: @escaping LiveTVServerProviderResolver, into model: LiveTVModel
     ) throws {
         serverRevision &+= 1
         cancelServerGuideRequests()
@@ -225,16 +238,17 @@ extension LiveTVPrototypeImportModel {
                 }
             }
         }
+        if retired { LiveTVModel.clearCachedDeduplication() }
         return retired
     }
 
     @discardableResult
-    public func reloadServers(into model: LiveTVPrototypeModel, forceRefresh: Bool = true) async -> ReloadResult {
+    public func reloadServers(into model: LiveTVModel, forceRefresh: Bool = true) async -> ReloadResult {
         await reloadServersResult(into: model, forceRefresh: forceRefresh)
     }
 
     func reloadServersResult(
-        into model: LiveTVPrototypeModel, forceRefresh: Bool, sourceID: String? = nil, warmGuides: Bool = true
+        into model: LiveTVModel, forceRefresh: Bool, sourceID: String? = nil, warmGuides: Bool = true
     ) async -> ReloadResult {
         openTrace("server.reloadEntry")
         if let sourceID { serverSourceRevisions[sourceID, default: 0] &+= 1 }
@@ -272,9 +286,6 @@ extension LiveTVPrototypeImportModel {
             guard let context = authorizedContext(for: source) else {
                 discardUnauthorizedSource(source.id, into: model)
                 continue
-            }
-            if forceRefresh && context.provider.usesPerChannelLiveTVGuide {
-                removeServerGuideWindows(source.id)
             }
             if let cached = cachedServerCatalogs[source.id],
                cached.authorizationID != context.authorizationID || cached.kind != context.kind {
@@ -326,9 +337,6 @@ extension LiveTVPrototypeImportModel {
                 case .available, .unsupportedPlaybackMode:
                     break
                 }
-                // Keep the independent saved-row request for server providers. IPTV guide lookups share the
-                // catalog actor with the lineup read, and a cache miss can start a full XMLTV import. For IPTV
-                // wait until the full lineup is visible before asking for any listings.
                 if context.kind != .iptv, availability.supportsGuide,
                    let provisional = cachedServerCatalogs[source.id], provisional.isProvisional,
                    provisional.authorizationID == context.authorizationID {
@@ -344,82 +352,111 @@ extension LiveTVPrototypeImportModel {
                             "LIVE_TV event=lastSeenGuide rows=\(provisionalIDs.count) elapsed=\(HandoffDiagnostics.ms(started))")
                     }
                 }
-                let readChannels = try await discovery.lineup(from: context.provider)
-                let lineupElapsed = HandoffDiagnostics.ms(started)
-                openTrace("lineup.readDone")
-                try Task.checkCancellation()
-                guard acceptServerResult(
-                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
-                ) else { continue }
-                // Your Lineup: the list is cut here, before mapping, preparing, publishing, guides, logos or tags see a row.
                 let lineup = serverLineupInput(model)
-                let mapping = Task.detached(priority: .userInitiated) {
-                    let read = Self.normalized(readChannels, context: context)
-                    let rows = Self.applyingLineup(lineup, to: read, source: source, context: context)
-                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? read), rows)
-                }
-                var (catalog, lineupRows) = try await withTaskCancellationHandler {
-                    try await mapping.value
-                } onCancel: { mapping.cancel() }
-                let channels = lineupRows?.kept ?? readChannels
-                let mappingElapsed = HandoffDiagnostics.ms(started)
-                openTrace("lineup.mapped")
+                let revision = discovery.channels == nil ? try? await context.provider.liveTVLineupRevision() : nil
                 try Task.checkCancellation()
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
-                await preparePublication(replacing: source.id, with: catalog, into: model)
-                let preparedElapsed = HandoffDiagnostics.ms(started)
-                openTrace("lineup.prepared")
-                try Task.checkCancellation()
-                guard acceptServerResult(
-                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
-                ) else { continue }
-                let previous = cachedServerCatalogs[source.id]
-                if let previous {
-                    let known = Set(catalog.channels.map(\.id))
-                    var programs = Dictionary(uniqueKeysWithValues: previous.programs.filter {
-                        known.contains($0.channelID)
-                    }.map { ($0.id, $0) })
-                    for program in catalog.programs { programs[program.id] = program }
-                    catalog.programs = programs.values.sorted { $0.id < $1.id }
-                    if !forceRefresh {
-                        catalog.pendingGuideChannelIDs.subtract(previous.references.keys.filter {
-                            !previous.pendingGuideChannelIDs.contains($0)
-                        })
-                        catalog.discontinuedChannelIDs = previous.discontinuedChannelIDs.intersection(known)
+                let stamp = LiveTVServerLineupStamp(source: source, revision: revision, input: lineup)
+                let channelCount: Int
+                let hasNoChannels: Bool
+                if !forceRefresh, let stamp, let published = cachedServerCatalogs[source.id], !published.isProvisional,
+                   published.lineupStamp == stamp, published.authorizationID == context.authorizationID,
+                   published.kind == context.kind, published.viewerScopeID == context.viewerScopeID {
+                    channelCount = published.channels.count
+                    hasNoChannels = published.channels.isEmpty && availability.channelCount == 0
+                    openTrace("lineup.unchanged")
+                    model.prepareFilterIndexesInBackground()
+                    HandoffDiagnostics.emit(
+                        "LIVE_TV event=serverLineupUnchanged kind=\(context.kind.rawValue) channels=\(channelCount)"
+                            + " elapsed=\(HandoffDiagnostics.ms(started))")
+                } else {
+                    let readChannels = try await discovery.lineup(from: context.provider)
+                    let lineupElapsed = HandoffDiagnostics.ms(started)
+                    openTrace("lineup.readDone")
+                    try Task.checkCancellation()
+                    guard acceptServerResult(
+                        source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                    ) else { continue }
+                    let mapping = Task.detached(priority: .userInitiated) {
+                        let read = Self.normalized(readChannels, context: context)
+                        let filtered = Self.filteringChannels(lineup, from: read, source: source, context: context)
+                        var built = try await LiveTVServerCatalog.build(
+                            source: source, context: context, channels: filtered.kept
+                        )
+                        built.mayContainAdult = lineup?.lineup.includesAdult == true
+                        return (built, filtered.result, filtered.kept.count)
                     }
+                    var (catalog, lineupRows, keptCount) = try await withTaskCancellationHandler {
+                        try await mapping.value
+                    } onCancel: { mapping.cancel() }
+                    let mappingElapsed = HandoffDiagnostics.ms(started)
+                    openTrace("lineup.mapped")
+                    try Task.checkCancellation()
+                    guard acceptServerResult(
+                        source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                    ) else { continue }
+                    await preparePublication(replacing: source.id, with: catalog, into: model)
+                    let preparedElapsed = HandoffDiagnostics.ms(started)
+                    openTrace("lineup.prepared")
+                    try Task.checkCancellation()
+                    guard acceptServerResult(
+                        source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                    ) else { continue }
+                    let previous = cachedServerCatalogs[source.id]
+                    if let previous {
+                        let known = Set(catalog.channels.map(\.id))
+                        var programs = Dictionary(uniqueKeysWithValues: previous.programs.filter {
+                            known.contains($0.channelID)
+                        }.map { ($0.id, $0) })
+                        for program in catalog.programs { programs[program.id] = program }
+                        catalog.programs = programs.values.sorted { $0.id < $1.id }
+                        if !forceRefresh {
+                            catalog.pendingGuideChannelIDs.subtract(previous.references.keys.filter {
+                                !previous.pendingGuideChannelIDs.contains($0)
+                            })
+                            catalog.discontinuedChannelIDs = previous.discontinuedChannelIDs.intersection(known)
+                            catalog.openChannelIDs = previous.openChannelIDs.intersection(known)
+                        }
+                    }
+                    catalog.lineupStamp = stamp
+                    cachedServerCatalogs[source.id] = catalog
+                    do {
+                        try validateCacheBudget()
+                        try publishPlaylists(into: model)
+                    } catch {
+                        cachedServerCatalogs[source.id] = previous
+                        throw LiveTVServerImportError.invalidCatalog
+                    }
+                    if forceRefresh && context.provider.usesPerChannelLiveTVGuide {
+                        removeServerGuideWindows(source.id)
+                    }
+                    openTrace("lineup.published")
+                    recordServerLineup(lineupRows, source: source, kind: context.kind)
+                    HandoffDiagnostics.emit(
+                        "LIVE_TV event=serverLineupReady kind=\(context.kind.rawValue) channels=\(keptCount) read=\(readChannels.count)"
+                            + " availability=\(availabilityElapsed) lineup=\(lineupElapsed)"
+                            + " mapped=\(mappingElapsed) prepared=\(preparedElapsed) published=\(HandoffDiagnostics.ms(started))")
+                    channelCount = keptCount
+                    hasNoChannels = readChannels.isEmpty
                 }
-                cachedServerCatalogs[source.id] = catalog
-                do {
-                    try validateCacheBudget()
-                    try publishPlaylists(into: model)
-                } catch {
-                    cachedServerCatalogs[source.id] = previous
-                    throw LiveTVServerImportError.invalidCatalog
-                }
-                openTrace("lineup.published")
-                recordServerLineup(lineupRows, source: source, kind: context.kind)
-                // Cumulative stage times: where a slow first lineup spends its wait.
-                HandoffDiagnostics.emit(
-                    "LIVE_TV event=serverLineupReady kind=\(context.kind.rawValue) channels=\(channels.count) read=\(readChannels.count)"
-                        + " availability=\(availabilityElapsed) lineup=\(lineupElapsed)"
-                        + " mapped=\(mappingElapsed) prepared=\(preparedElapsed) published=\(HandoffDiagnostics.ms(started))")
                 saveLastSeen(from: model)
+                guard let catalog = cachedServerCatalogs[source.id] else { continue }
                 retainServerGuideChannels(Set(catalog.channels.map(\.id)), sourceID: source.id)
                 updateServerStatus(source.id) {
                     $0.phase = .loaded
-                    if readChannels.isEmpty {
+                    if hasNoChannels {
                         $0.availability = ServerLiveTVAvailability(
                             status: .noChannels, supportsGuide: availability.supportsGuide
                         )
                     }
-                    $0.channelCount = channels.count
-                    $0.programCount = catalog.programs.count
+                    $0.channelCount = channelCount
+                    $0.programCount = catalog.programCount
                     $0.lastRefresh = Date()
                     $0.guideFailure = catalog.inlineGuideFailure
                 }
-                if !channels.isEmpty {
+                if channelCount > 0 {
                     pendingGuides.append((source, context, sourceRevision, availability, provisionalGuide))
                     provisionalGuide = nil
                 }
@@ -447,7 +484,6 @@ extension LiveTVPrototypeImportModel {
                 }
             }
         }
-        // Every lineup is published before a slow guide can hold up browsing another source.
         for pending in pendingGuides {
             guard request == serverRevision, !Task.isCancelled else { return .cancelled }
             let source = pending.source
@@ -481,16 +517,46 @@ extension LiveTVPrototypeImportModel {
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: pending.revision, into: model
                 ), let catalog = cachedServerCatalogs[source.id] else { continue }
-                let warmup = context.kind == .plex || context.provider.usesPerChannelLiveTVGuide
-                    ? Array(catalog.channels.prefix(Self.serverGuideWarmupChannelLimit)) : catalog.channels
-                // Match the grid's first block so either request can reuse the other's coverage.
                 let start = context.provider.usesPerChannelLiveTVGuide ? Self.guideStart(at: model.now) : model.now
-                // An explicit per-channel refresh already invalidated its windows at admission.
-                // Reuse coverage the viewport obtained while another guide was pending.
+                let end = start.addingTimeInterval(21_600)
+                if context.kind == .iptv {
+                    let activeCachedIDs = model.activeGuideWarmupChannelIDs(
+                        matching: { catalog.references[$0] != nil },
+                        limit: Self.maximumServerGuideChannelsPerRequest
+                    )
+                    if !activeCachedIDs.isEmpty {
+                        await preloadCachedServerGuides(
+                            channelIDs: activeCachedIDs, from: start, to: end, into: model
+                        )
+                    }
+                }
+                let warmupIDs: [String]
+                if context.kind == .plex || context.provider.usesPerChannelLiveTVGuide {
+                    var selected = model.activeGuideWarmupChannelIDs(
+                        matching: { catalog.references[$0] != nil },
+                        limit: Self.serverGuideWarmupChannelLimit
+                    )
+                    if selected.count < Self.serverGuideWarmupChannelLimit {
+                        let seen = Set(selected)
+                        for channel in catalog.channels where !seen.contains(channel.id) {
+                            selected.append(channel.id)
+                            if selected.count >= Self.serverGuideWarmupChannelLimit { break }
+                        }
+                    }
+                    warmupIDs = selected
+                } else {
+                    warmupIDs = catalog.channels.map(\.id)
+                }
                 result = result.merging(await reloadServerGuidesResult(
-                    channelIDs: warmup.map(\.id), from: start, to: start.addingTimeInterval(21_600),
+                    channelIDs: warmupIDs, from: start, to: end,
                     into: model, force: !context.provider.usesPerChannelLiveTVGuide
                 ))
+                if context.kind == .iptv {
+                    scheduleSmartGuideCachedPreload(
+                        for: source, context: context, request: request,
+                        sourceRevision: pending.revision, from: start, to: end, into: model
+                    )
+                }
             } catch {
                 if isCancellation(error) { return .cancelled }
                 guard acceptServerResult(
@@ -514,6 +580,7 @@ extension LiveTVPrototypeImportModel {
             if previous[id]?.source.accountID != current[id]?.accountID
                 || previous[id]?.source.isEnabled != current[id]?.isEnabled {
                 serverSourceRevisions[id, default: 0] &+= 1
+                smartGuidePreloadTasks.removeValue(forKey: id)?.task.cancel()
                 removeServerGuideWindows(id)
             }
         }
@@ -552,7 +619,7 @@ extension LiveTVPrototypeImportModel {
 
     func acceptServerResult(
         _ source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
-        request: Int, sourceRevision: Int, into model: LiveTVPrototypeModel
+        request: Int, sourceRevision: Int, into model: LiveTVModel
     ) -> Bool {
         guard currentServerRequest(source, request: request, sourceRevision: sourceRevision) else { return false }
         guard let current = authorizedContext(for: source),
@@ -564,7 +631,47 @@ extension LiveTVPrototypeImportModel {
         return true
     }
 
-    func discardUnauthorizedSource(_ id: String, into model: LiveTVPrototypeModel) {
+    private func scheduleSmartGuideCachedPreload(
+        for source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
+        request: Int, sourceRevision: Int, from start: Date, to end: Date, into model: LiveTVModel
+    ) {
+        let taskID = UUID()
+        smartGuidePreloadTasks.removeValue(forKey: source.id)?.task.cancel()
+        smartGuidePreloadTasks[source.id] = (taskID, Task(priority: .utility) { @MainActor [weak self, weak model] in
+            guard let self, let model else { return }
+            defer {
+                if self.smartGuidePreloadTasks[source.id]?.id == taskID {
+                    self.smartGuidePreloadTasks[source.id] = nil
+                }
+            }
+            await model.waitForFilterIndexes()
+            guard !Task.isCancelled,
+                  self.acceptServerResult(
+                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                  ),
+                  let catalog = self.cachedServerCatalogs[source.id] else { return }
+            let budget = Self.maximumServerGuideChannelsPerRequest
+            let activeIDs = model.activeGuideWarmupChannelIDs(
+                matching: { catalog.references[$0] != nil },
+                limit: budget
+            )
+            let remaining = max(0, budget - activeIDs.count)
+            let savedSmartGuideIDs = remaining > 0
+                ? model.savedSmartGuideWarmupChannelIDs(
+                    matching: { catalog.references[$0] != nil },
+                    excluding: Set(activeIDs),
+                    limit: remaining
+                )
+                : []
+            let channelIDs = activeIDs + savedSmartGuideIDs
+        if !channelIDs.isEmpty {
+            await self.preloadCachedServerGuides(channelIDs: channelIDs, from: start, to: end, into: model)
+        }
+        })
+    }
+
+    func discardUnauthorizedSource(_ id: String, into model: LiveTVModel) {
+        smartGuidePreloadTasks.removeValue(forKey: id)?.task.cancel()
         cachedServerCatalogs[id] = nil
         removeServerGuideWindows(id)
         updateServerStatus(id) {

@@ -78,12 +78,13 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
         XCTAssertTrue(matcher.candidates(for: .init(name: "ROGERS SUPER SPORTS PACK 12")).isEmpty)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "US: UFC 300 PPV EVENT 4", groups: []), .event)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "US: GAME (2026-11-21 20:00)", groups: []), .event)
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "US: ESPN", groups: ["US|PPV"]), .event)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "US: ESPN 12", groups: ["US|PPV"]), .event)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "US: ESPN", groups: ["US|PPV"]), .linear)
         XCTAssertEqual(LiveTVChannelKind.classify(name: "CA EN: CBC CALGARY HD", groups: ["CA EN|News"]), .linear)
     }
 
     func testSingleShowChannelsAreRecognisedByPrefixOrGroup() {
-        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: NCIS 4K", groups: []), "NCIS")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24/7: MATLOCK 4K", groups: []), "MATLOCK")
         XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: COBRA KAI 4K", groups: ["US| CINEMA TV SHOWS"]), "COBRA KAI")
         XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "ONEPLAY Paw Patrol", groups: ["US| 24/7 ONEPLAY"]), "Paw Patrol")
         XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: "AL PACINO", groups: ["US| 24/7 MOVIES/ACTORS"]), "actors are not shows")
@@ -162,9 +163,9 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
 
     func testFoxNewsIsNeverFoxEvenWhenTMDBNamesItFoxNewsChannel() {
         XCTAssertEqual(pick("US: FOX NEWS HD", groups: ["US|News"])?.networkID, 45)
-        XCTAssertEqual(pick("AT&T: FOX NEWS ᴿᴬᵂ")?.networkID, 45)
+        XCTAssertEqual(pick("AT&T: FOX NEWS ᶠᴴᴰ")?.networkID, 45)
         XCTAssertEqual(pick("US: FOXNEWS", groups: ["US|News"])?.networkID, 45)
-        XCTAssertEqual(pick("US: FOX 9 (KMSP) MINNEAPOLIS HD", groups: ["US|Locals"])?.networkID, 11, "a local FOX station keeps FOX")
+        XCTAssertEqual(pick("US: FOX 9 (KMSP) MINNEAPOLIS FHD", groups: ["US|Locals"])?.networkID, 11, "a local FOX station keeps FOX")
         // Without the Fox News network in the directory FOX NEWS finds nothing, not FOX.
         let withoutFoxNews = LiveTVTMDbLogoMatcher(networks: Self.directory.filter { $0.0 != 45 }.map { TMDbNetworkEntry(id: $0.0, name: $0.1) })
         let candidates = withoutFoxNews.candidates(for: .init(name: "US: FOX NEWS HD", groups: ["US|News"]))
@@ -199,10 +200,10 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
     // MARK: CA unmatched queue (pass 1-4)
 
     func testSeparatorsBecomeSpaces() {
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA EN: MUCH_MUSIC"), "MUCH MUSIC")
-        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA FR: TSN/RDS EXTRA 1"), "TSN RDS EXTRA 1")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA EN: FOOD_NETWORK"), "FOOD NETWORK")
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA FR: TSN/RDS EXTRA 7"), "TSN RDS EXTRA 7")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("US: 24/7 MOVIES"), "24/7 MOVIES")
-        XCTAssertEqual(pick("CA FR: TSN/RDS EXTRA 3")?.networkID, 641)
+        XCTAssertEqual(pick("CA FR: TSN/RDS EXTRA 8")?.networkID, 641)
     }
 
     func testSpellingFixOnlyForAUniqueNeighbourOfSixOrMoreLetters() {
@@ -212,7 +213,7 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
     }
 
     func testRogersSuperSportsPackIsAnEventSlotNotAChannel() {
-        XCTAssertEqual(LiveTVChannelKind.classify(name: "CA EN: ROGERS SUPER SPORTS PACK 12 ᴴᴰ", groups: ["CA| ROGERS SUPER SPORTS PACK EN"]), .event)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "CA EN: ROGERS SUPER SPORTS PACK 12 ᴴᴰ", groups: ["CA| SUPER SPORTS PACK EN"]), .event)
     }
 
     func testCTVNewsLiveEventsTakeCTVNews() {
@@ -225,8 +226,8 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
             ("CA EN: TCM", 408), ("CA EN: UNIVISION HD", 28), ("CA EN: VISION HD", 237), ("CA FR: AHC", 1430),
             ("CA FR: CGTN", 6360), ("CA FR: EWTN", 6726), ("CA FR: FRANCE 24", 8148), ("CA EN: DISCOVERY VELOCITY HD", 435),
             ("CA EN: CRIME + INVERSTIGATION", 2392), ("CA FR: CANAL SAVOIR", 2798), ("CA FR: ICI MONTREAL", 141),
-            ("CA FR: ICI VANCOUVER", 141), ("CA FR: ICI TELEVISION HD", 141), ("CA FR: ICI RADIO TELE TORONTO HD", 141),
-            ("CA FR: NOOVO V-TELE HD", 4161), ("CA FR: TV5 HD", 1533), ("CA FR: TV 5 QUÉBEC  HD", 1533), ("CA FR: TV5 MONDE INFO", 2922),
+            ("CA FR: ICI VANCOUVER", 141), ("CA FR: ICI TELEVISION HD", 141), ("CA FR: ICI RADIO TELE TORONTO FHD", 141),
+            ("CA FR: NOOVO V-TELE HD", 4161), ("CA FR: TV5 HD", 1533), ("CA FR: TV 5 QUÉBEC  FHD", 1533), ("CA FR: TV5 MONDE INFO", 2922),
             ("CA FR: TV5 MONDE STYLE", 2922), ("CA FR: BABY TV", 5770)
         ]
         for (name, id) in cases { XCTAssertEqual(pick(name, groups: [])?.networkID, id, name) }

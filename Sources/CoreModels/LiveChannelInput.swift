@@ -1,6 +1,5 @@
 import Foundation
 
-/// Runtime playback input. Network credentials are never serialized or printed.
 public enum LiveChannelInput: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case stream(url: URL, httpHeaders: [String: String])
     case archive(url: URL, httpHeaders: [String: String], requestedDuration: TimeInterval? = nil)
@@ -24,6 +23,14 @@ public enum LiveChannelInput: Equatable, Sendable, CustomStringConvertible, Cust
 
 public enum LiveChannelRewindPolicy {
     public static let maximumLocalSeconds: TimeInterval = 30 * 60
+
+    public static var reloadsToRecord: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }
 
     package static func usesLocalRewind(
         for input: LiveChannelInput, expanded: Bool, multiview: Bool, preference: Bool

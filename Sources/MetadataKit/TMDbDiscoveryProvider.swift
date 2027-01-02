@@ -4,15 +4,11 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Weekly trends and recent popular releases, plus verified currently airing TV.
-/// Application authentication only: no TMDb account or watch-history upload.
-/// API: https://developer.themoviedb.org/reference/discover-movie
-/// and https://developer.themoviedb.org/reference/discover-tv.
 public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
     public let source: HeroDiscoverySource = .tmdb
     public let usesTitleSeeds = false
     private let access: TMDbAccess
-    private let http: MetadataDiscoveryHTTPClient
+    let http: MetadataDiscoveryHTTPClient
 
     public init(
         access: TMDbAccess = MetadataProviderConfig.resolved().tmdb,
@@ -24,8 +20,6 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
 
     public var isEnabled: Bool { access.isEnabled }
 
-    /// Only for a server promotion carrying the advertised movie's title and
-    /// release year. Never use a trailer filename or the first search hit.
     public func promotedMovie(title: String, year: Int) async throws -> MediaItem? {
         let key = MediaItemIdentity.normalizedTitle(title)
         guard isEnabled, !key.isEmpty, (1888...9999).contains(year) else { return nil }
@@ -55,8 +49,14 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
                 query: [.init(name: "language", value: language.isEmpty ? "en" : language)]
             )
         )
-        guard record.id == tmdbID, let item = record.mediaItem(kind: kind) else {
+        guard record.id == tmdbID, var item = record.mediaItem(kind: kind) else {
             throw MetadataDiscoveryHTTPError.invalidResponse
+        }
+        // Only the details record names genres and a length.
+        item.genres = record.genres?.compactMap(\.name) ?? []
+        if kind == .movie, let minutes = record.runtime, minutes > 0 { item.runtime = TimeInterval(minutes) * 60 }
+        if let average = record.vote_average, average > 0, let votes = record.vote_count, votes > 0 {
+            item.ratings = [ExternalRating(source: .tmdb, value: average, scale: .outOfTen, ratingCount: votes)]
         }
         return item
     }
@@ -99,7 +99,6 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
         return Self.interleaved(recent, limit: request.limit)
     }
 
-    /// Dedicated browse feeds do not apply Home's recent-release cutoff.
     public func browse(
         _ feed: DiscoverFeed, page: Int = 1, language: String = "en",
         region: String? = Locale.current.region?.identifier, now: Date = Date()
@@ -173,13 +172,13 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
         )
     }
 
-    private struct BrowseResponse: Decodable, Sendable {
+    struct BrowseResponse: Decodable, Sendable {
         let page: Int
         let total_pages: Int
         let results: [Record]
     }
 
-    private func makeRequest(path: String, query: [URLQueryItem]) throws -> URLRequest {
+    func makeRequest(path: String, query: [URLQueryItem]) throws -> URLRequest {
         let url = access.metadataAPIBaseURL.appendingPathComponent(path)
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw MetadataDiscoveryHTTPError.invalidResponse
@@ -235,8 +234,6 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
             }
             feeds.append(Feed(path: "3/discover/\(movie ? "movie" : "tv")", kind: kind, query: query))
         }
-        // This endpoint verifies episodes airing in the next seven days; a show's
-        // original premiere remains unchanged even when an older series qualifies.
         feeds.append(Feed(
             path: "3/tv/on_the_air", kind: .series,
             query: common + [URLQueryItem(name: "timezone", value: "UTC")],
@@ -279,7 +276,7 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
         }
     }
 
-    private struct Record: Decodable, Sendable {
+    struct Record: Decodable, Sendable {
         let id: Int?
         let adult: Bool?
         let media_type: String?
@@ -297,6 +294,12 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
         let origin_country: [String]?
         let original_language: String?
         let vote_count: Int?
+        let vote_average: Double?
+        let popularity: Double?
+        let runtime: Int?
+        let genres: [NamedGenre]?
+
+        struct NamedGenre: Decodable, Sendable { let name: String? }
 
         func mediaItem(kind: MediaItemKind) -> MediaItem? {
             guard success != false, let id, id > 0, adult != true,
@@ -327,19 +330,19 @@ public struct TMDbDiscoveryProvider: HeroDiscoveryProviding {
             )
         }
 
-        private static func text(_ value: String?) -> String? {
+        static func text(_ value: String?) -> String? {
             guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !value.isEmpty else { return nil }
             return value
         }
 
-        private static func image(_ path: String?, size: String) -> URL? {
+        static func image(_ path: String?, size: String) -> URL? {
             guard let path = text(path), path.hasPrefix("/"), !path.hasPrefix("//"),
                   !path.contains(".."), !path.contains("?"), !path.contains("#") else { return nil }
             return URL(string: "https://image.tmdb.org/t/p/\(size)\(path)")
         }
 
-        private static func releaseDate(_ raw: String?) -> Date? {
+        static func releaseDate(_ raw: String?) -> Date? {
             guard let raw, raw.utf8.count == 10, let date = MediaItem.calendarDayReleaseDate(from: raw),
                   TMDbDiscoveryProvider.day(date) == raw else { return nil }
             return date

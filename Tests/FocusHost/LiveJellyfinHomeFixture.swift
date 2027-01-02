@@ -13,8 +13,185 @@ import ProviderPlex
 import SwiftUI
 import UIKit
 import notify
+import Security
 
-/// Explicit opt-in only. Numeric reports exclude credentials and media identities.
+/// Only login and preferences are fixtures. RootView runs the production watch journey through
+/// durable delivery.
+struct LiveWatchJourneyFixture: View {
+    @State private var app: AppState?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let app {
+                RootView(appState: app)
+            } else {
+                Text(verbatim: failed ? "Watch journey setup failed" : "Preparing watch journey")
+            }
+        }
+        .task {
+            #if targetEnvironment(simulator)
+            guard app == nil, !failed else { return }
+            do {
+                let session = try await LiveJellyfinHomeFixture.configuration(forWatchJourney: true)
+                SyncSetupFeatureFlag().isEnabled = false
+                let accounts = AccountStore(secureStore: InMemorySecureStore())
+                let account = Account(id: "watch-journey", from: session)
+                try accounts.add(account, token: session.accessToken)
+                let defaults = UserDefaults(suiteName: UUID().uuidString)!
+                let profiles = ProfilesModel(store: ProfileStore(defaults: defaults))
+                profiles.setActiveAccountIDs([account.id], for: profiles.activeProfileID)
+                profiles.markFirstRunProfileSetupComplete()
+                ProfileAppearanceSetupStore().markCompleted(profileID: profiles.activeProfileID)
+                FeatureIntroductionStore().markCompleted(.navigationStyles)
+                FeatureIntroductionStore().markCompleted(.homeLayout)
+                let state = AppState(accountStore: accounts, profilesModel: profiles, appAdmissionStore: AppAdmissionStore(defaults: defaults))
+                state.profileFlow.setAutomaticallySignIn(true)
+                state.crashReportingModel.isEnabled = false
+                let settings = state.profileSettings
+                settings.playbackModel.settings.trackerOnlyWatchHistory = false
+                settings.playbackModel.settings.syncWatchAcrossServers = false
+                settings.navigationStyleModel.style = .sidebar
+                settings.heroSettingsModel.settings.isEnabled = false
+                settings.heroBackgroundModel.settings.homeTrailerEnabled = false
+                settings.heroBackgroundModel.settings.detailMode = .off
+                settings.homeLibraryVisibilityModel.setGlobalRowEnabled(true, for: .continueWatching)
+                settings.homeLibraryVisibilityModel.setContinueWatchingAction(.openDetails)
+                app = state
+            } catch {
+                failed = true
+            }
+            #endif
+        }
+    }
+}
+
+struct LiveShowcaseProbe: View {
+    @State private var app: AppState?
+    @State private var status = "Preparing"
+    @State private var audit = ShowcaseAudit()
+
+    var body: some View {
+        Group {
+            if let app { RootView(appState: app) } else { Text(verbatim: status) }
+        }
+        .task {
+            guard app == nil else { return }
+            do {
+                let session = try await LiveJellyfinHomeFixture.configuration()
+                guard session.server.provider == .plex, !AppState.isRunningUnitTests else { throw AppError.invalidResponse }
+                SyncSetupFeatureFlag().isEnabled = false
+                let accounts = AccountStore(secureStore: InMemorySecureStore())
+                let account = Account(id: "showcase-hardware", from: session)
+                try accounts.add(account, token: session.accessToken)
+                let defaults = UserDefaults(suiteName: "ShowcaseHardwareProbe")!
+                let profiles = ProfilesModel(store: ProfileStore(defaults: defaults))
+                profiles.setActiveAccountIDs([account.id], for: profiles.activeProfileID)
+                profiles.markFirstRunProfileSetupComplete()
+                ProfileAppearanceSetupStore().markCompleted(profileID: profiles.activeProfileID)
+                FeatureIntroductionStore().markCompleted(.navigationStyles)
+                FeatureIntroductionStore().markCompleted(.homeLayout)
+                let state = AppState(accountStore: accounts, profilesModel: profiles, appAdmissionStore: AppAdmissionStore(defaults: defaults))
+                state.profileFlow.setAutomaticallySignIn(true)
+                state.crashReportingModel.isEnabled = false
+                let settings = state.profileSettings
+                settings.homeLibraryVisibilityModel.useRowDefaults(.provider)
+                settings.homeLibraryVisibilityModel.setMergeLibrariesOnHome(false)
+                settings.heroSettingsModel.settings.style = .heroShowcase
+                settings.heroSettingsModel.settings.isEnabled = true
+                settings.heroSettingsModel.settings.trailersEnabled = false
+                settings.heroSettingsModel.settings.autoAdvance = false
+                settings.heroBackgroundModel.settings.homeTrailerEnabled = false
+                settings.navigationStyleModel.style = .sidebar
+                audit.start()
+                app = state
+            } catch {
+                status = "Setup failed"
+            }
+        }
+    }
+}
+
+@MainActor
+private final class ShowcaseAudit: NSObject {
+    var log = [String]()
+    var token: Int32 = 0
+    private var updates: UIUpdateLink?
+    private var commits: [(Double, Double, Double, Double)] = []
+    private let samplesMotion = ProcessInfo.processInfo.arguments.contains("--showcase-motion-audit")
+    private weak var viewport: UIScrollView?
+    private weak var rail: UIScrollView?
+    private var motion: [(Double, CGFloat, CGFloat, CGFloat, CGFloat)] = []
+
+    func start() {
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            let link = UIUpdateLink(windowScene: scene)
+            var start = 0.0
+            var commit = 0.0
+            link.addAction(to: .beforeEventDispatch) { _, _ in start = CACurrentMediaTime() }
+            link.addAction(to: .beforeCATransactionCommit) { _, _ in commit = CACurrentMediaTime() }
+            link.addAction(to: .afterCATransactionCommit) { [weak self] _, info in
+                self?.commits.append((start, commit, CACurrentMediaTime(), info.completionDeadlineTime))
+                if let self, samplesMotion { sampleMotion() }
+            }
+            link.isEnabled = true
+            updates = link
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(updated), name: UIFocusSystem.didUpdateNotification, object: nil)
+        let run = ProcessInfo.processInfo.environment["PLOZZ_LIVE_HOME_RUN_ID"]!
+        notify_register_dispatch("com.thatcube.Plozz.audit.\(run)", &token, .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                do {
+                    try self.log.joined(separator: "\n").write(to: URL.cachesDirectory.appendingPathComponent("\(run)-focus.txt"), atomically: true, encoding: .utf8)
+                    let frames = self.commits.map { "\($0.0) \($0.1) \($0.2) \($0.3)" }
+                    try frames.joined(separator: "\n").write(to: URL.cachesDirectory.appendingPathComponent("\(run)-frames.txt"), atomically: true, encoding: .utf8)
+                    if self.samplesMotion {
+                        let rows = self.motion.map { "\($0.0) \($0.1) \($0.2) \($0.3) \($0.4)" }
+                        try rows.joined(separator: "\n").write(to: URL.cachesDirectory.appendingPathComponent("\(run)-motion.txt"), atomically: true, encoding: .utf8)
+                    }
+                } catch { preconditionFailure("Audit write failed") }
+            }
+        }
+        log.append("start \(CACurrentMediaTime()) \(getpid()) \(UIScreen.main.scale) \(UIScreen.main.maximumFramesPerSecond)")
+    }
+
+    private func sampleMotion() {
+        guard let viewport, let presented = viewport.layer.presentation() else { return }
+        motion.append((CACurrentMediaTime(), viewport.contentOffset.y, presented.bounds.minY,
+                       rail?.contentOffset.x ?? .nan, rail?.layer.presentation()?.bounds.minX ?? .nan))
+    }
+
+    @objc func updated(_ event: Notification) {
+        guard let context = event.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+        let heading: String = switch context.focusHeading {
+        case .up: "U"
+        case .down: "D"
+        case .left: "L"
+        case .right: "R"
+        default: "-"
+        }
+        log.append("\(heading) \(CACurrentMediaTime()) \(Int(context.nextFocusedItem?.frame.width ?? 0))")
+        guard samplesMotion else { return }
+        viewport = nil
+        rail = nil
+        var view = context.nextFocusedItem as? UIView
+        while let current = view {
+            if let scroll = current as? UIScrollView {
+                if !scroll.isScrollEnabled, scroll.contentSize.height > scroll.bounds.height {
+                    viewport = scroll
+                    break
+                }
+                if rail == nil { rail = scroll }
+            }
+            view = current.superview
+        }
+        sampleMotion()
+    }
+}
+
+/// Live measurements require explicit opt-in. Report numbers only, without credentials or media
+/// identities.
 struct LiveJellyfinHomeFixture: View {
     @State private var session: UserSession?
     @State private var state: LiveJellyfinHomeState?
@@ -62,20 +239,27 @@ struct LiveJellyfinHomeFixture: View {
                 session = try await Self.configuration()
             } catch {
                 failed = true
-                // Do not interpolate network errors, which may contain the private endpoint.
+                // Network errors may contain private endpoints. Never interpolate
+                // them into logs.
                 PlozzLog.app.error("Live Home measurement configuration failed")
             }
         }
     }
 
-    fileprivate static func configuration() async throws -> UserSession {
-        let config: Configuration = try await LiveFixtureBroker.read("PLOZZ_JELLYFIN_HOME_BROKER")
+    fileprivate static func configuration(forWatchJourney: Bool = false) async throws -> UserSession {
+        let config: Configuration = try await LiveFixtureBroker.read(
+            forWatchJourney ? "PLOZZ_WATCH_JOURNEY_BROKER" : "PLOZZ_JELLYFIN_HOME_BROKER"
+        )
         guard ["http", "https"].contains(config.baseURL.scheme), config.baseURL.host != nil,
               config.baseURL.user == nil, config.baseURL.password == nil,
               config.baseURL.query == nil, config.baseURL.fragment == nil,
               !config.token.isEmpty else { throw AppError.invalidResponse }
         let kind = ProviderKind(rawValue: ProcessInfo.processInfo.environment["PLOZZ_LIVE_HOME_PROVIDER"] ?? "jellyfin")
         guard let kind, [.jellyfin, .emby, .plex].contains(kind) else { throw AppError.invalidResponse }
+        if forWatchJourney {
+            guard kind == .emby || kind == .jellyfin, config.allowWatchStateWrites == true,
+                  config.brokerRestoresHistory == true else { throw AppError.invalidResponse }
+        }
         return UserSession(
             server: .init(id: config.serverID, name: "Internal measurement",
                           baseURL: config.baseURL, provider: kind),
@@ -91,6 +275,8 @@ struct LiveJellyfinHomeFixture: View {
         let username: String
         let deviceID: String
         let token: String
+        let allowWatchStateWrites: Bool?
+        let brokerRestoresHistory: Bool?
     }
 }
 
@@ -102,6 +288,25 @@ final class LiveFixtureBroker: NSObject, URLSessionTaskDelegate {
     }
 
     static func read<Value: Decodable>(_ key: String) async throws -> Value {
+        if ProcessInfo.processInfo.arguments.contains("--showcase-hardware"),
+           let run = ProcessInfo.processInfo.environment["PLOZZ_LIVE_HOME_RUN_ID"], UUID(uuidString: run) != nil {
+            let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 4096]
+            guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, nil),
+                  let pub = SecKeyCopyPublicKey(privateKey), let data = SecKeyCopyExternalRepresentation(pub, nil) else { throw AppError.invalidResponse }
+            let root = URL.cachesDirectory
+            try (data as Data).write(to: root.appendingPathComponent(run + ".pub"), options: .atomic)
+            let response = root.appendingPathComponent(run + ".bin")
+            let deadline = ContinuousClock.now + .seconds(75)
+            while (try? FileManager.default.attributesOfItem(atPath: response.path)[.size] as? Int) != SecKeyGetBlockSize(privateKey) {
+                guard ContinuousClock.now < deadline else { throw AppError.invalidResponse }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            let sealed = try Data(contentsOf: response)
+            try FileManager.default.removeItem(at: response)
+            try FileManager.default.removeItem(at: root.appendingPathComponent(run + ".pub"))
+            guard let payload = SecKeyCreateDecryptedData(privateKey, .rsaEncryptionOAEPSHA256, sealed as CFData, nil) else { throw AppError.invalidResponse }
+            return try JSONDecoder().decode(Value.self, from: payload as Data)
+        }
         guard let address = ProcessInfo.processInfo.environment[key], let url = URL(string: address),
               url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
@@ -226,7 +431,6 @@ private final class LiveJellyfinHomeState: NSObject {
         guard !didLoad else { return }
         didLoad = true
         let discovered = await HomeAggregator().libraryDiscovery(from: accounts)
-        // HomeView owns loadIfNeeded. Calling load here would enqueue a second refresh.
         do {
             let deadline = ContinuousClock.now + .seconds(35)
             while model.state.value == nil || model.isRefreshing {
@@ -392,7 +596,7 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
         super.init()
         values = ["mode": mode.rawValue, "armedUs": us(origin), "pid": Int(getpid())]
         save()
-        // XCTest hosts deliberately skip production work. Never accept one as a sample.
+        // XCTest hosts skip production work and cannot provide valid performance samples.
         guard !AppState.isRunningUnitTests else { fail(1); return }
         if mode != .seed {
             let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
@@ -432,8 +636,9 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
                     } else {
                         guard profiles.firstRunProfileSetupComplete, profiles.profiles.count == 2,
                               let id = defaults.string(forKey: "fixtureAccount") else { fail(3); return }
-                        // Unsigned simulator hosts cannot depend on Keychain entitlements. Restore
-                        // the seed's still-authorized session in RAM, before mounting RootView.
+                        // Unsigned simulator hosts lack reliable Keychain
+                        // access. Restore the authorized seed session in
+                        // memory before mounting RootView.
                         try accounts.add(Account(id: id, from: session), token: session.accessToken)
                         let state = AppState(accountStore: accounts, profilesModel: profiles,
                                              appAdmissionStore: AppAdmissionStore(defaults: defaults))
@@ -487,7 +692,6 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
         guard let app, let window = marker?.window, window.isKeyWindow else { return }
         let focus = UIFocusSystem.focusSystem(for: window)?.focusedItem
         if !started {
-            // LaunchView has no focus target. Wait for the real chooser/picker, not a launch timer.
             guard focus != nil else { return }
             switch mode {
             case .account:
@@ -503,7 +707,6 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
                 save()
                 return
             }
-            // Keep the pre-auth reference visible in a lower-frame-rate external recording.
             guard let reference, link.timestamp >= reference + 0.1 else { return }
             if hold {
                 guard now >= nextGateCheck else { return }
@@ -577,8 +780,8 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
             guard !finished else { return }
             stamp("authSuccessUs")
             marker?.mark(2, .orange)
-            // The reducer accepts an authenticated session from the chooser. Deliver it directly
-            // to AuthView's production success handler, without putting a Quick Connect code on camera.
+            // Deliver the authenticated session to the production success handler
+            // without exposing a Quick Connect code on camera.
             guard app.didAuthenticate(session), case .onboarding(.selectLibraries, _) = app.state
             else { fail(7); return }
             stamp("libraryRouteUs")
@@ -613,7 +816,6 @@ final class SignInFirstFrameRun: NSObject, ObservableObject {
     }
 }
 
-/// Independent bits: if two changes coalesce into one presented frame, neither edge is overwritten.
 fileprivate final class FirstFrameMarker: UIView {
     private let bits = (0..<6).map { _ in CALayer() }
     override init(frame: CGRect) {

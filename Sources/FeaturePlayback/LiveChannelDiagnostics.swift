@@ -14,7 +14,6 @@ struct LiveChannelDiagnostics {
         case failure, startupTimeout, stallTimeout, ended, stop
         case initializationFailure, sourceReset, retune, retuneExhausted
         case tuneToFirstFrame
-        /// Audio plays, a video track exists, no frame decoded: the one software-decode retry.
         case videoNoneDecodedRetry = "videoNoneDecoded retry=software"
         case videoNoneDecoded
     }
@@ -36,7 +35,6 @@ struct LiveChannelDiagnostics {
         }
     }
 
-    // Correlate an attempt without recording channel IDs, names, URLs or tokens.
     private let session = UUID().uuidString
     private var cadence = Cadence()
     #endif

@@ -4,9 +4,6 @@ import CoreUI
 import FeaturePlayback
 import SwiftUI
 
-/// This node stays mounted when controls hide; it never creates a player.
-///
-/// Drawn as VOD's top bar: one glass group beside the separate close button.
 struct PlozziOSLivePresentationControls: View {
     let context: LiveChannelPresentationContext
     @StateObject private var pictureInPicture = PlozziOSPictureInPictureController()
@@ -28,9 +25,7 @@ struct PlozziOSLivePresentationControls: View {
                         pictureInPicture.isActive ? "Active" : "Inactive")
                 }
                 if nativePlayerAvailable {
-                    LiveAirPlayRoutePicker()
-                        .frame(width: 44, height: 44)
-                        .accessibilityLabel(Text(verbatim: "AirPlay"))
+                    PlozziOSAirPlayRouteButton()
                         .accessibilityValue(pictureInPicture.isAirPlayActive ? "Connected" : "Not connected")
                         .accessibilityIdentifier("live-channel-airplay")
                 }
@@ -62,9 +57,6 @@ struct PlozziOSLivePresentationControls: View {
         }
     }
 
-    /// Leaving the app moves live video into a Picture in Picture window only
-    /// while it is playing inline, with the setting on. A radio channel has no
-    /// picture to show, and a paused or multiview player has nothing to carry on.
     private var automaticStartEligible: Bool {
         context.automaticPictureInPictureEnabled && context.permitsExternalPresentation && context.intendsPlayback
             && !context.isAudioOnly
@@ -94,18 +86,4 @@ struct PlozziOSLivePresentationControls: View {
     }
 }
 
-private struct LiveAirPlayRoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = AVRoutePickerView()
-        picker.prioritizesVideoDevices = true
-        picker.tintColor = context.environment.playerControlTint
-        picker.activeTintColor = picker.tintColor
-        return picker
-    }
-
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.tintColor = context.environment.playerControlTint
-        uiView.activeTintColor = uiView.tintColor
-    }
-}
 #endif

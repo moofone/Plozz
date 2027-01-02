@@ -2,7 +2,6 @@ import Foundation
 import CoreModels
 import CoreNetworking
 
-/// Low-level Simkl API calls.
 struct SimklClient: Sendable {
     let config: SimklConfig
     let http: HTTPClient
@@ -70,7 +69,6 @@ struct SimklClient: Sendable {
 
     // MARK: - OAuth (PIN flow)
 
-    /// `GET /oauth/pin?client_id=...` — request a device PIN code.
     func requestDeviceCode() async throws -> SimklDeviceCode {
         let endpoint = Endpoint(
             method: .get,
@@ -82,8 +80,6 @@ struct SimklClient: Sendable {
         return try await decode(SimklDeviceCode.self, endpoint: endpoint)
     }
 
-    /// `GET /oauth/pin/{USER_CODE}?client_id=...` — poll for approval.
-    /// Returns `nil` if still pending, or the access token string on success.
     func pollForToken(userCode: String) async throws -> String? {
         let endpoint = Endpoint(
             method: .get,
@@ -95,15 +91,12 @@ struct SimklClient: Sendable {
         let (data, _) = try await send(endpoint)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
 
-        // Success: {"result":"OK","access_token":"..."}
         if let token = json["access_token"] as? String {
             return token
         }
-        // If the response contains "device_code", the original code expired/was consumed
         if json["device_code"] != nil {
             throw SimklPINExpiredError()
         }
-        // Still pending: {"result":"KO","message":"Authorization pending"}
         return nil
     }
 
@@ -151,31 +144,34 @@ struct SimklClient: Sendable {
         }
     }
 
-    /// `POST /sync/history` — adds items to the user's watch history.
-    /// Simkl deduplicates server-side; posting the same episode twice is harmless.
     func addToHistory(
         body: SimklHistoryBody, accessToken: String,
         validate: @escaping @Sendable () async throws -> Void = {}
     ) async throws {
         let endpoint = try Endpoint(method: .post, path: "/sync/history", headers: headers(accessToken: accessToken))
             .jsonBody(body)
-        _ = try await send(endpoint, validate: validate)
+        _ = try await gate.mutations.runUnlessCancelled { try await send(endpoint, validate: validate) }
     }
 
     // MARK: - Watchlist ("plan to watch")
 
-    /// `GET /sync/all-items/{type}/plantowatch` — the user's plan-to-watch list.
-    ///
-    /// Movies and shows are separate endpoints on Simkl, so this is called once
-    /// per kind and the destination merges them by `added_to_watchlist_at`.
     func planToWatch(
         type: String,
         accessToken: String,
         validate: @escaping @Sendable () async throws -> Void = {}
     ) async throws -> SimklListResponse {
+        try await allItems(type: type, status: "plantowatch", accessToken: accessToken, validate: validate)
+    }
+
+    func allItems(
+        type: String,
+        status: String,
+        accessToken: String,
+        validate: @escaping @Sendable () async throws -> Void = {}
+    ) async throws -> SimklListResponse {
         let endpoint = Endpoint(
             method: .get,
-            path: "/sync/all-items/\(type)/plantowatch",
+            path: "/sync/all-items/\(type)/\(status)",
             queryItems: [
                 URLQueryItem(name: "client_id", value: config.clientID ?? "")
             ],
@@ -184,7 +180,6 @@ struct SimklClient: Sendable {
         return try await decode(SimklListResponse.self, endpoint: endpoint, validate: validate)
     }
 
-    /// `POST /sync/add-to-list` — place titles on a list (`plantowatch` here).
     func addToList(
         body: SimklListMutationBody,
         accessToken: String,
@@ -195,28 +190,46 @@ struct SimklClient: Sendable {
             path: "/sync/add-to-list",
             headers: headers(accessToken: accessToken)
         ).jsonBody(body)
-        _ = try await send(endpoint, validate: validate)
+        try rejectUnmatched(try await send(endpoint, validate: validate).0)
     }
 
-    /// `POST /sync/remove-from-list` — take titles off every list they are on.
-    func removeFromList(
+    func watchlistStatus(
+        ids: SimklIDs, type: String, accessToken: String,
+        validate: @escaping @Sendable () async throws -> Void = {}
+    ) async throws -> SimklWatchlistStatus {
+        let endpoint = try Endpoint(
+            method: .post,
+            path: "/sync/watched",
+            headers: headers(accessToken: accessToken)
+        ).jsonBody([SimklStatusLookup(ids: ids, type: type)])
+        let statuses = try await decode([SimklWatchlistStatus].self, endpoint: endpoint, validate: validate)
+        guard statuses.count == 1 else { throw AppError.invalidResponse }
+        return statuses[0]
+    }
+
+    /// Deletes the title's watch history as well as its list entry.
+    func removeFromLibrary(
         body: SimklListMutationBody,
         accessToken: String,
         validate: @escaping @Sendable () async throws -> Void = {}
     ) async throws {
         let endpoint = try Endpoint(
             method: .post,
-            path: "/sync/remove-from-list",
+            path: "/sync/history/remove",
             headers: headers(accessToken: accessToken)
         ).jsonBody(body)
-        _ = try await send(endpoint, validate: validate)
+        try rejectUnmatched(try await send(endpoint, validate: validate).0)
+    }
+
+    /// Simkl answers 201 even when it matched nothing and changed nothing.
+    private func rejectUnmatched(_ data: Data) throws {
+        guard let result = try? JSONDecoder().decode(SimklMutationResult.self, from: data) else { return }
+        if result.unmatchedCount > 0 { throw AppError.notFound }
     }
 
     // MARK: - Real-time scrobble
 
-    /// `POST /scrobble/{action}` — reports real-time playback (start/pause/stop).
-    /// Shows "Now Watching" on the user's Simkl dashboard and auto-marks watched
-    /// on stop with progress >= 80%. Returns the raw response body for diagnostics.
+    /// Simkl automatically marks a title watched on stop at 80% progress or higher.
     @discardableResult
     func scrobble(
         action: String, body: SimklScrobbleBody, accessToken: String,
@@ -232,10 +245,9 @@ struct SimklClient: Sendable {
             ],
             headers: headers(accessToken: accessToken)
         ).jsonBody(body)
-        let (data, _) = try await send(endpoint, validate: validate)
+        let (data, _) = try await gate.mutations.runUnlessCancelled { try await send(endpoint, validate: validate) }
         return String(data: data, encoding: .utf8) ?? ""
     }
 }
 
-/// Thrown when the PIN code has expired or been consumed.
 struct SimklPINExpiredError: Error {}

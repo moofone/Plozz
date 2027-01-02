@@ -9,7 +9,6 @@ import UIKit
 import AVKit
 #endif
 
-/// One retained decoder for both server streams and scheduled library programmes.
 @MainActor
 public final class LibraryLiveChannelEngine: LiveChannelEngine {
     public typealias LibrarySessionFactory =
@@ -103,8 +102,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     public var onSubtitleCues: (@MainActor ([SubtitleCue]) -> Void)?
     public var onSecondarySubtitleCues: (@MainActor ([SubtitleCue]) -> Void)?
     public var onLiveSourceReset: (@MainActor () -> Void)?
-    /// Invalidates programme-local tracks, subtitle cues and presentation timing.
-    /// Unlike onLiveSourceReset, this must not request a channel retune.
     public var onProgrammeChanged: (@MainActor () -> Void)?
     #if os(iOS)
     public var onPresentationLayerChanged: (() -> Void)? {
@@ -113,12 +110,32 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     #endif
 
     public func loadChannel(_ input: LiveChannelInput) async throws {
-        let result = await loadChannelResult(input, initialErrorsAreThrown: true)
+        try await loadChannel(input, localRewind: false)
+    }
+
+    public func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws {
+        try await loadChannel(input, localRewind: localRewind, preparesRewind: false)
+    }
+
+    public func promoteLocalRewind() -> Bool {
+        guard case .stream = currentInput, hasPresentedVideoFrame else { return false }
+        return underlyingEngine.promoteLocalRewind()
+    }
+
+    public func demoteLocalRewind() -> Bool {
+        guard case .stream = currentInput else { return false }
+        return underlyingEngine.demoteLocalRewind()
+    }
+
+    public func loadChannel(_ input: LiveChannelInput, localRewind: Bool, preparesRewind: Bool) async throws {
+        let result = await loadChannelResult(input, initialErrorsAreThrown: true, localRewind: localRewind,
+                                             preparesRewind: preparesRewind)
         try result.get()
     }
 
     private func loadChannelResult(
-        _ input: LiveChannelInput, initialErrorsAreThrown: Bool = false
+        _ input: LiveChannelInput, initialErrorsAreThrown: Bool = false, localRewind: Bool = false,
+        preparesRewind: Bool = false
     ) async -> Result<Void, Error> {
         if currentInput == input, operation == nil, let session = librarySession {
             isLoading = true
@@ -133,10 +150,10 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         }
         return await replaceSource(input: input, initialErrorsAreThrown: initialErrorsAreThrown) { [self] stamp in
             switch input {
-            case .stream(let url, let headers):
+            case .stream:
                 installCallbacks(stamp: stamp, scheduled: false)
                 applyOutputPolicy()
-                await underlyingEngine.loadLive(url: url, httpHeaders: headers)
+                try await underlyingEngine.loadChannel(input, localRewind: localRewind, preparesRewind: preparesRewind)
             case .archive(let url, let headers, let duration):
                 installCallbacks(stamp: stamp, scheduled: false)
                 try await underlyingEngine.loadArchive(url: url, httpHeaders: headers, requestedDuration: duration)
@@ -180,6 +197,10 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         _ = await loadChannelResult(.stream(url: url, httpHeaders: httpHeaders))
     }
 
+    public func loadArchive(url: URL, httpHeaders: [String: String], requestedDuration: TimeInterval?) async throws {
+        try await loadChannel(.archive(url: url, httpHeaders: httpHeaders, requestedDuration: requestedDuration))
+    }
+
     public func load(request: PlaybackRequest, startPosition: TimeInterval) async {
         _ = await replaceSource(input: nil) { [self] stamp in
             installCallbacks(stamp: stamp, scheduled: false)
@@ -211,9 +232,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         return await finishOperation(next, stamp: stamp, id: id)
     }
 
-    /// Initial typed loads return their original error without a generic callback
-    /// preempting the caller's typed catch. Legacy Void APIs and later failures
-    /// publish once through status/onFailure; cancellation and gaps are nonfatal.
     private func finishOperation(
         _ next: Task<Void, Error>, stamp: UUID, id: UUID
     ) async -> Result<Void, Error> {
@@ -255,8 +273,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         }
     }
 
-    /// Every source waits for the preceding load AND teardown, including loads
-    /// whose provider ignores cancellation. No old task can stop a newer pane.
     @discardableResult
     private func invalidateSource(preserveDisplayMode: Bool) -> Task<Void, Never>? {
         generation = UUID()
@@ -366,7 +382,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         }
     }
 
-    // Library schedules own their cursor; a VOD seek is not a broadcast DVR.
     public func seek(to seconds: TimeInterval) async {
         guard hasSource, librarySession == nil else { return }
         _ = await operateOnCurrentSource { [self] in
@@ -415,6 +430,15 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     public var liveStartupCushionSeconds: TimeInterval? {
         guard hasSource, case .stream? = currentInput else { return nil }
         return underlyingEngine.liveStartupCushionSeconds
+    }
+
+    public var liveVideoCodecName: String? {
+        hasSource && decoderGeneration == generation ? underlyingEngine.liveVideoCodecName : nil
+    }
+    public var supportsLiveSoftwareDecode: Bool { underlyingEngine.supportsLiveSoftwareDecode }
+    public var liveDecodeHint: LiveChannelDecodeHint {
+        get { underlyingEngine.liveDecodeHint }
+        set { underlyingEngine.liveDecodeHint = newValue }
     }
 
     public func configureLiveOutput(_ policy: LiveChannelOutputPolicy) {
@@ -517,9 +541,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
             guard let self, self.generation == stamp, self.callbackGeneration == callbackStamp else { return }
             let previousPolicy = self.appliedOutputPolicy
             self.applyOutputPolicy()
-            // Fast-join streams unmute before firstFrameReady, so firstFrameReady arriving does not
-            // change `appliedOutputPolicy`; forward the false->true transition once so the UI clears
-            // loading immediately without emitting duplicate readiness notifications.
             if self.hasPresentedVideoFrame, !self.reportedFirstFrameReadiness {
                 self.reportedFirstFrameReadiness = true
                 if self.appliedOutputPolicy == previousPolicy {
@@ -602,9 +623,17 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         guard librarySession == nil else { return nil }
         return await underlyingEngine.liveScrubThumbnail(secondsIntoWindow: seconds, maxWidth: maxWidth)
     }
-    /// Playback Info reads the stream's variant, tracks and HLS logs off this.
     public var nowPlayingPlayer: AVPlayer? { underlyingEngine.nowPlayingPlayer }
+    #if os(iOS)
+    public func setLivePresentationContinuation(_ enabled: Bool) {
+        underlyingEngine.setLivePresentationContinuation(enabled)
+    }
+    public func setExternalDisplayActive(_ active: Bool) {
+        underlyingEngine.setExternalDisplayActive(active)
+    }
+    #endif
     public var videoAspectRatio: Double? { underlyingEngine.videoAspectRatio }
+    public var croppedSurfaceAspectRatio: Double? { underlyingEngine.croppedSurfaceAspectRatio }
     public var decodedVideoHeight: Int? { underlyingEngine.decodedVideoHeight }
     public var audioTracks: [MediaTrack] { underlyingEngine.audioTracks }
     public var subtitleTracks: [MediaTrack] { underlyingEngine.subtitleTracks }

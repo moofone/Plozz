@@ -1,6 +1,5 @@
 import Foundation
 
-/// Display-name evidence for artwork only. Never consulted for programme assignment.
 struct LiveTVRegionalArtwork {
     private struct Edition: Hashable {
         let brand: String
@@ -20,7 +19,6 @@ struct LiveTVRegionalArtwork {
     func canadianIcon(for name: String) -> URL? {
         guard let edition = Self.edition(name, guide: false) else { return nil }
         if let urls = editions[edition] { return urls.count == 1 ? urls.first : nil }
-        // A shared image across different markets, never one city's private mark.
         guard let candidates = markets[edition.brand], candidates.count == 1,
               let only = candidates.first, only.value.count >= 2 else { return nil }
         return only.key
@@ -33,7 +31,6 @@ struct LiveTVRegionalArtwork {
         guard words.count >= 2, let brand = words.first, brand.count >= 3,
               brand.allSatisfy(\.isLetter), !LiveTVGuideStationData.genericCategoryWords.contains(brand) else { return nil }
         words.removeFirst()
-        // XMLTV labels often insert the local call sign and append the province.
         if guide, let sign = words.first, sign.count == 4, sign.hasPrefix("c"),
            title.lowercased().contains("(\(sign))") { words.removeFirst() }
         if guide, words.last == "hdtv" { words.removeLast() }

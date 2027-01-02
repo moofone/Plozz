@@ -1,6 +1,5 @@
 import Foundation
 
-/// Per-profile background theme music preferences for movie and series details.
 public struct ThemeMusicSettings: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var volume: ThemeMusicVolume
@@ -31,9 +30,9 @@ public struct ThemeMusicSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Linear player gain, from silence to the device's full playback level.
-/// The old named levels retain their exact gain when a profile is upgraded.
-public struct ThemeMusicVolume: Codable, Equatable, Hashable, Sendable {
+public typealias ThemeMusicVolume = AmbientVolume
+
+public struct AmbientVolume: Codable, Equatable, Hashable, Sendable {
     public let level: Double
 
     public init(_ level: Double) {

@@ -41,8 +41,6 @@ public struct TrackerHistorySyncResult: Codable, Equatable, Sendable {
         case playing, leftToCheck
     }
 
-    /// Counts belong to this check and library, not the lifetime delivery ledger.
-    /// Applied/compared rows can combine repeat watches; deferred counts are source entries.
     public struct Library: Codable, Equatable, Sendable {
         public let accountID: String
         public fileprivate(set) var counts: [Outcome: Int] = [:]
@@ -55,12 +53,10 @@ public struct TrackerHistorySyncResult: Codable, Equatable, Sendable {
 }
 
 public enum TrackerHistorySyncCheckStatus: String, Codable, Sendable {
-    /// Started, but no finish was recorded (including cancellation or process exit).
     case incomplete
     case failed, completed
 }
 
-/// Counts describe one provider read, not overall import completion.
 public enum TrackerHistoryReadDetail: Equatable, Sendable {
     case watches(page: Int, total: Int), verifyingRange(page: Int, total: Int)
     case waiting(until: Date)
@@ -78,25 +74,21 @@ public struct TrackerHistorySyncGrant: DurableLocalStateValue, Equatable {
     public var enabled: Bool
     public var lastAttemptAt: Date?
     public var reviewCount: Int
-    // Shares added together share an observation baseline, not delivery receipts
-    // or continuation proof. A re-added account starts a new enrollment.
     var enrollmentIDs: [String: UUID]?
-    // An absent version is a pre-beta grant, not consent to this beta.
     var betaConsentVersion: Int?
-    // Applies only to original shares with uninterrupted watched consent.
+    // Watched backfill applies only to original shares with uninterrupted consent.
     var includesExistingWatched: Bool?
-    // A historical watched-only confirmation is not permission to backfill progress.
+    // Earlier consent to backfill watched titles does not authorize importing resume positions.
     var includesExistingResumes: Bool?
     var checkID: UUID?
     public internal(set) var lastCheckStatus: TrackerHistorySyncCheckStatus?
-    /// The last successful check of this selection, not necessarily the latest attempt.
     public internal(set) var lastCompletedResult: TrackerHistorySyncResult?
 
     var authorizesSync: Bool { enabled && betaConsentVersion == Self.currentBetaConsentVersion }
 }
 
-/// Device-local consent and receipts. No timer polls a tracker, and this never
-/// writes server state except through a freshly authorized import session.
+/// Consent and receipts are device-local. Only a freshly authorized import session may write server
+/// state.
 @MainActor
 @Observable
 public final class TrackerHistorySyncController {
@@ -119,7 +111,6 @@ public final class TrackerHistorySyncController {
     private var isEditing = false
     public var confirmedCount: Int { grant?.lastCompletedResult?.confirmedCount ?? 0 }
     public var hasMoreChanges: Bool { grant?.lastCompletedResult?.hasMoreChanges ?? false }
-    // Coalesce repeated index callbacks, not separate visits to the app.
     private var lastAttemptThisForeground: Date?
     private let store: DurableLocalStateStore
     private let isAuthorized: @MainActor @Sendable () -> Bool
@@ -145,7 +136,7 @@ public final class TrackerHistorySyncController {
         }, operation: body)
     }
 
-    private enum Receipt: String, Codable, Sendable { case pending, confirmed, matched, review }
+    private enum Receipt: String, Codable, Sendable { case pending, confirmed, matched, review, unmatched }
     private struct Bucket: DurableLocalStateValue {
         static let durableLocalStateSchemaID = "tracker-history-sync-ledger.v1"
         var baseline: Set<String> = []
@@ -245,8 +236,6 @@ public final class TrackerHistorySyncController {
         }
     }
 
-    /// Direct Settings enrollment needs tracker evidence, not a comparison of
-    /// every managed server. Use the same recheck and grant fences as reviewed enrollment.
     public func enable(
         from session: TrackerHistoryImportSession, accountIDs: Set<String>,
         categories: Set<TrackerHistorySyncCategory>
@@ -285,10 +274,12 @@ public final class TrackerHistorySyncController {
             guard snapshot.observations.count <= Self.maximumObservations else {
                 throw TrackerHistorySyncError.historyTooLarge
             }
+            stage = .saving
+            let hashes = try await Self.fingerprints(snapshot.observations)
+            try requireContext(current)
             guard try store.load(TrackerHistorySyncGrant.self, for: grantKey()) == previous else {
                 throw TrackerHistorySyncError.permissionChanged
             }
-            stage = .saving
             var next = TrackerHistorySyncGrant(
                 id: UUID(), identity: identity, scope: selectedScope,
                 categories: categories, createdAt: Date(), enabled: false, reviewCount: 0,
@@ -296,13 +287,12 @@ public final class TrackerHistorySyncController {
                 includesExistingWatched: categories.contains(.watched),
                 includesExistingResumes: categories.contains(.resume)
             )
-            // Publish a disabled manifest first. An interrupted enrollment cannot
-            // authorize writes or mistake missing baseline pages for new history.
+            // Persist a disabled grant before writing baseline pages so interruption
+            // cannot grant access or turn missing pages into new history.
             try store.save(next, for: grantKey())
             grant = next
             var buckets = Array(repeating: Bucket(), count: Self.bucketCount)
-            for observation in snapshot.observations {
-                let hash = try Self.fingerprint(observation)
+            for hash in hashes.values {
                 buckets[Self.bucket(hash)].baseline.insert(hash)
             }
             for index in buckets.indices {
@@ -326,9 +316,6 @@ public final class TrackerHistorySyncController {
         }
     }
 
-    /// Atomically edits the currently displayed, still-authorized grant. Additions
-    /// start at a complete tracker snapshot; unchanged pairs retain unprocessed
-    /// history. A failed edit leaves the durable selection unchanged.
     public func updateSelection(accountIDs: Set<String>, categories: Set<TrackerHistorySyncCategory>) async {
         guard !revocationPending else {
             report(TrackerHistorySyncError.revocationFailed)
@@ -366,9 +353,9 @@ public final class TrackerHistorySyncController {
                 addsShares: !addedAccounts.isEmpty, addedCategories: addedCategories
             )
 
-            // Read the latest receipts *after* the tracker await. No suspension
-            // between copying the ledger and swapping the manifest: another
-            // MainActor controller cannot settle work in a page already copied.
+            // Reread receipts after awaiting the tracker. Do not suspend between
+            // copying them and swapping the manifest or another controller's updates
+            // can be lost.
             let latest = try requireGrant(previous, current)
             var next = TrackerHistorySyncGrant(
                 id: UUID(), identity: identity, scope: scope, categories: categories,
@@ -441,8 +428,8 @@ public final class TrackerHistorySyncController {
     }
 
     private func removeLedger(_ obsolete: TrackerHistorySyncGrant) {
-        // These pages are unreachable. Cleanup failure must not make a committed
-        // edit look like a failed edit or roll it back over a newer permission.
+        // Obsolete pages are unreachable after commit. Cleanup failure must not roll back a
+        // newer permission.
         for index in 0..<Self.bucketCount { try? store.remove(bucketKey(obsolete, index)) }
     }
 
@@ -469,7 +456,8 @@ public final class TrackerHistorySyncController {
             admitted.lastAttemptAt = Date()
             admitted.checkID = current
             admitted.lastCheckStatus = .incomplete
-            // A relaunch after this write must not present this attempt as a success.
+            // Persist the incomplete attempt before starting work so a relaunch cannot
+            // present it as successful.
             try store.save(admitted, for: grantKey())
             lastAttemptThisForeground = admitted.lastAttemptAt
             grant = admitted
@@ -588,21 +576,34 @@ public final class TrackerHistorySyncController {
             try requireCheck(initial, current)
             guard source.trackerID == initial.identity.trackerID else { throw TrackerHistoryError.scopeChanged }
             guard source.observations.count <= Self.maximumObservations else { throw TrackerHistorySyncError.historyTooLarge }
-            for (index, observation) in source.observations.enumerated() {
-                if index.isMultiple(of: 128) { await Task.yield(); try requireCheck(initial, current); lastProgress = .now }
-                hashes[observation.recordID] = try Self.fingerprint(observation)
-            }
+            hashes = try await Self.fingerprints(source.observations)
+            try requireCheck(initial, current)
+            lastProgress = .now
             snapshot = source
         }
         guard let source = snapshot else { throw TrackerHistoryError.incompleteSnapshot }
         var eligible: Set<String> = []
+        let catalog = session.libraryIndex
         for (index, observation) in source.observations.enumerated() {
             if index.isMultiple(of: 128) { await Task.yield(); try requireCheck(initial, current); lastProgress = .now }
             guard let hash = hashes[observation.recordID],
                   initial.categories.contains(where: { $0.includes(observation.fact) }),
                   !Self.isEnrolled(hash, accountID, initial, buckets, observation: observation) else { continue }
             let receipt = Self.receiptKey(accountID, hash, initial)
-            if buckets[Self.bucket(receipt)].receipts[receipt] == nil { eligible.insert(observation.recordID) }
+            switch buckets[Self.bucket(receipt)].receipts[receipt] {
+            case nil:
+                eligible.insert(observation.recordID)
+            case .unmatched:
+                // A series can gain episodes without changing IDs. A matching
+                // catalog entry warrants a fresh comparison.
+                if (observation.identities + observation.seriesIdentities).contains(where: { id in
+                    catalog.candidates(forCatalogIdentity: id).contains { $0.accountID == accountID }
+                }) {
+                    eligible.insert(observation.recordID)
+                }
+            default:
+                break
+            }
         }
         guard !eligible.isEmpty else { return library }
         let considered = eligible
@@ -613,14 +614,21 @@ public final class TrackerHistorySyncController {
         let rows = plan.rows.filter { !considered.isDisjoint(with: $0.recordIDs) }
         totalEntries = rows.count
         checkedEntries = 0
+        var unmatchedPages = Set<Int>()
         for offset in stride(from: 0, to: rows.count, by: Self.batchSize) {
             await Task.yield()
             try requireCheck(initial, current)
             let slice = rows[offset..<min(offset + Self.batchSize, rows.count)]
             try await processRows(slice, in: plan, session: session, library: &library, considered: considered,
-                                  hashes: hashes, grant: initial, generation: current, buckets: &buckets, libraryNumber: libraryNumber)
+                                  hashes: hashes, grant: initial, generation: current, buckets: &buckets,
+                                  unmatchedPages: &unmatchedPages, libraryNumber: libraryNumber)
             checkedEntries = slice.endIndex
             lastProgress = .now
+        }
+        for index in unmatchedPages {
+            try requireCheck(initial, current)
+            try store.save(buckets[index], for: bucketKey(initial, index))
+            await Task.yield()
         }
         return library
     }
@@ -629,7 +637,7 @@ public final class TrackerHistorySyncController {
         _ rows: ArraySlice<TrackerHistoryImportPlan.Row>, in plan: TrackerHistoryImportPlan,
         session: TrackerHistoryImportSession, library: inout TrackerHistorySyncResult.Library, considered: Set<String>,
         hashes: [String: String], grant initial: TrackerHistorySyncGrant, generation current: UUID,
-        buckets: inout [Bucket], libraryNumber: Int
+        buckets: inout [Bucket], unmatchedPages: inout Set<Int>, libraryNumber: Int
     ) async throws {
         let accountID = library.accountID
         var selected: Set<UUID> = []
@@ -652,7 +660,6 @@ public final class TrackerHistorySyncController {
                 receipt = .matched
                 library.counts[.alreadyMatched, default: 0] += 1
             } else {
-                receipt = .review
                 let reason: TrackerHistorySyncResult.Outcome
                 switch row.comparison {
                 case _ where blocked: reason = .previousUnconfirmed
@@ -664,9 +671,15 @@ public final class TrackerHistorySyncController {
                 case .incompatibleRuntime: reason = .incompatibleRuntime
                 default: reason = .unsupported
                 }
+                receipt = reason == .noMatch ? .unmatched : .review
                 library.counts[reason, default: 0] += 1
             }
-            try record(receipt, row: row, hashes: hashes, accountID: accountID, grant: initial, buckets: &buckets)
+            if receipt == .unmatched {
+                try updateReceipts(receipt, row: row, hashes: hashes, accountID: accountID, grant: initial,
+                                   buckets: &buckets, dirtyPages: &unmatchedPages)
+            } else {
+                try record(receipt, row: row, hashes: hashes, accountID: accountID, grant: initial, buckets: &buckets)
+            }
         }
         if !selected.isEmpty {
             var persisted = try requireCheck(initial, current)
@@ -689,6 +702,20 @@ public final class TrackerHistorySyncController {
             if let error = session.error { throw error }
             let unconfirmed = selected.filter { session.outcomes[$0] != .confirmed }.count
             if unconfirmed > 0 { library.counts[.unconfirmed, default: 0] += unconfirmed }
+        }
+    }
+
+    private func updateReceipts(
+        _ value: Receipt, row: TrackerHistoryImportPlan.Row, hashes: [String: String],
+        accountID: String, grant: TrackerHistorySyncGrant, buckets: inout [Bucket], dirtyPages: inout Set<Int>
+    ) throws {
+        for recordID in row.recordIDs {
+            guard let hash = hashes[recordID] else { throw TrackerHistoryError.incompleteSnapshot }
+            let key = Self.receiptKey(accountID, hash, grant)
+            let index = Self.bucket(key)
+            guard buckets[index].receipts[key] != value else { continue }
+            buckets[index].receipts[key] = value
+            dirtyPages.insert(index)
         }
     }
 
@@ -718,18 +745,14 @@ public final class TrackerHistorySyncController {
             try store.save(buckets[index], for: bucketKey(grant, index))
         }
         var dirtyPages: Set<Int> = []
-        for recordID in row.recordIDs {
-            guard let hash = hashes[recordID] else { throw TrackerHistoryError.incompleteSnapshot }
-            let key = Self.receiptKey(accountID, hash, grant)
-            let index = Self.bucket(key)
-            buckets[index].receipts[key] = value
-            dirtyPages.insert(index)
-        }
+        try updateReceipts(value, row: row, hashes: hashes, accountID: accountID, grant: grant,
+                           buckets: &buckets, dirtyPages: &dirtyPages)
         for index in dirtyPages { try store.save(buckets[index], for: bucketKey(grant, index)) }
         if value == .confirmed, let target = row.target {
             let key = Self.digest(Data(target.id.utf8))
             let index = Self.bucket(key)
-            // Release the hold only after both the readback proof and receipts are durable.
+            // Keep the target blocked until both readback proof and receipts are
+            // durable.
             buckets[index].blockedTargets.remove(key)
             try store.save(buckets[index], for: bucketKey(grant, index))
         }
@@ -748,8 +771,8 @@ public final class TrackerHistorySyncController {
             return false
         }
         if row.comparison == .trackerConflict {
-            // Only proven continuation may disregard settled history. Keep new
-            // and unresolved conflicts, even outside the current write batch.
+            // Only proven continuation may ignore settled history. Unresolved conflicts
+            // still count outside the current batch.
             let competing = plan.rows.filter {
                 $0.target == target && $0.change != nil && $0.change != row.change
             }
@@ -802,8 +825,8 @@ public final class TrackerHistorySyncController {
             )
         }
         var updated = grant
-        // Another controller may still be comparing an older copy of these
-        // receipts. Fence that check before it can settle over the reviewed import.
+        // Invalidate any concurrent check using older receipts so it cannot overwrite the
+        // reviewed import.
         if updated.lastCheckStatus == .incomplete { updated.checkID = nil }
         updated.reviewCount = Self.reviewCount(buckets)
         try store.save(updated, for: grantKey())
@@ -868,7 +891,6 @@ public final class TrackerHistorySyncController {
             throw DurableLocalStateError.addressMismatch
         }
         grant.enabled = false
-        // Invalidate a disabled enrollment manifest that's still staging pages.
         grant.checkID = UUID()
         try store.save(grant, for: key)
         return grant
@@ -883,8 +905,8 @@ public final class TrackerHistorySyncController {
     }
 
     private func bucketKey(_ grant: TrackerHistorySyncGrant, _ index: Int) throws -> DurableLocalStateKey {
-        // Older readers don't understand per-enrollment baselines. They must
-        // see missing pages rather than interpreting an edited ledger as v1.
+        // Separate enrollment pages from the old ledger so older readers see missing data
+        // rather than misinterpreting new permissions.
         let prefix = grant.enrollmentIDs == nil ? "history-sync" : "history-sync/selection"
         return try .init(
             collection: .trackerDeliveryReceipt,
@@ -904,7 +926,18 @@ public final class TrackerHistorySyncController {
         #endif
     }
 
-    static func fingerprint(_ observation: TrackerHistoryObservation) throws -> String {
+    @concurrent
+    private static func fingerprints(_ observations: [TrackerHistoryObservation]) async throws -> [String: String] {
+        var result: [String: String] = [:]
+        result.reserveCapacity(observations.count)
+        for (offset, observation) in observations.enumerated() {
+            if offset.isMultiple(of: 128) { try Task.checkCancellation() }
+            result[observation.recordID] = try fingerprint(observation)
+        }
+        return result
+    }
+
+    nonisolated static func fingerprint(_ observation: TrackerHistoryObservation) throws -> String {
         struct Evidence: Encodable {
             let recordID: String
             let kind: MediaItemKind
@@ -920,12 +953,12 @@ public final class TrackerHistorySyncController {
         let identities = try observation.identities.map { try encoder.encode($0).base64EncodedString() }.sorted()
         let fact: TrackerHistoryObservation.Fact
         if case .animeList(let progress) = observation.fact, observation.kind == .movie {
-            // Rating/count edits are not new movie completions.
             fact = .animeList(try .init(
                 status: progress.status, episodesWatched: nil, repeats: nil, score: nil, updatedAt: nil
             ))
         } else if case .pausedPercentage(let percent, let date) = observation.fact {
-            // The new interpretation must not turn previously baselined pauses into new events.
+            // Preserve baseline fingerprints so previously recorded pauses do not
+            // appear as new events.
             fact = .resumePercentage(percent: percent, updatedAt: date)
         } else {
             fact = observation.fact
@@ -974,8 +1007,8 @@ public final class TrackerHistorySyncController {
         return enrollmentKey("\(target.accountID.utf8.count):\(target.accountID)\(target.itemID)", enrollment)
     }
 
-    private static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    private nonisolated static func digest(_ data: Data) -> String {
+        DigestHex.encode(SHA256.hash(data: data))
     }
 
     private static func bucket(_ hash: String) -> Int {
@@ -984,7 +1017,7 @@ public final class TrackerHistorySyncController {
 
     private static func reviewCount(_ buckets: [Bucket]) -> Int {
         let receipts = buckets.reduce(0) {
-            $0 + $1.receipts.values.filter { $0 == .pending || $0 == .review }.count
+            $0 + $1.receipts.values.filter { $0 == .pending || $0 == .review || $0 == .unmatched }.count
         }
         return max(receipts, buckets.reduce(0) { $0 + $1.blockedTargets.count })
     }

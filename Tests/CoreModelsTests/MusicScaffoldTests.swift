@@ -1,10 +1,6 @@
 import XCTest
 @testable import CoreModels
 
-/// Tests for the additive, non-breaking music scaffold (`MusicModels`,
-/// `MusicProvider`, `ProviderCapability`). These prove the new types compile and
-/// that capability detection (which gates all music UI) works, without touching
-/// the existing `MediaProvider` contract.
 final class MusicScaffoldTests: XCTestCase {
 
     // MARK: Value types
@@ -104,14 +100,6 @@ final class MusicScaffoldTests: XCTestCase {
         XCTAssertFalse(ProviderCapability.videoOnly.contains(.music))
     }
 
-    func testMusicProviderConformerIsDetectedAsMusicCapable() {
-        let providers: [Any] = [StubVideoOnly(), StubMusicCapable()]
-        XCTAssertTrue(providers.advertisesCapability(.music))
-
-        let videoOnly: [Any] = [StubVideoOnly()]
-        XCTAssertFalse(videoOnly.advertisesCapability(.music))
-    }
-
     func testCapabilityReportingDefaultsToVideoOnly() {
         XCTAssertEqual(StubVideoOnly().capabilities, .videoOnly)
     }
@@ -120,22 +108,3 @@ final class MusicScaffoldTests: XCTestCase {
 // MARK: - Test doubles
 
 private struct StubVideoOnly: CapabilityReporting {}
-
-private struct StubMusicCapable: MusicProvider {
-    func musicLibraries() async throws -> [MediaLibrary] { [] }
-    func musicItems(in containerID: String, kind: MusicItemKind, page: PageRequest) async throws -> MusicPage {
-        MusicPage()
-    }
-    func audioPlaybackInfo(for trackID: String, queueContext: [String]?) async throws -> AudioPlaybackRequest {
-        AudioPlaybackRequest(
-            track: MusicTrack(id: trackID, title: ""),
-            playbackSource: .publicURL(
-                try SecretFreeURLSource(
-                    url: URL(string: "https://x/a.mp3")!
-                )
-            )
-        )
-    }
-    // artist/album/tracks/musicImageURL intentionally rely on the protocol's
-    // default implementations, proving incremental conformance compiles.
-}

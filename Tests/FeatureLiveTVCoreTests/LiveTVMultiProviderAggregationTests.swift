@@ -86,12 +86,12 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             playlists: [northtvSource],
             servers: [westtvSource]
         )
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: twoProviderConfig,
             loader: loader,
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         XCTAssertEqual(imports.catalogPhase, .loaded)
@@ -136,7 +136,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             "acct-b": .init(accountID: "acct-b", authorizationID: "b", kind: .iptv, provider: secondServer)
         ]
 
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(
                 playlists: [
                     .init(id: "pl-1", name: "Playlist One", playlistURL: firstURL),
@@ -150,7 +150,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             loader: loader,
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         XCTAssertEqual(model.channels.count, 4)
@@ -176,8 +176,8 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         let context = LiveTVAuthorizedServerProvider(
             accountID: "acct-xq", authorizationID: "auth-xq", kind: .iptv, provider: westtvProvider
         )
-        let lineupState = LiveTVLineupState(store: nil) // defaults to LiveTVLineup.standard (CA, US, GB)
-        let imports = LiveTVPrototypeImportModel(
+        let lineupState = LiveTVLineupState.canadaUSAndUK()
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(
                 playlists: [.init(id: "northtv", name: "NorthTV", playlistURL: northtvURL)],
                 servers: [.init(id: "westtv", name: "WestTV", accountID: "acct-xq")]
@@ -186,7 +186,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             serverProviderResolver: { $0 == "acct-xq" ? context : nil }
         )
         imports.lineupState = lineupState
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         // Standard lineup keeps CA, US, GB and filters out DE, FR, and placeholders across both providers.
@@ -200,23 +200,23 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testSmartGuidesTagChannelsAcrossProvidersAgnostically() {
-        let northtvTSN = LiveTVPrototypeChannel(
+        let northtvTSN = LiveTVChannel(
             id: "northtv-tsn1", number: 1, name: "CA EN: TSN 1 HD", category: "CA| Sports",
             symbol: "tv", accent: 0, source: .iptv, tagline: "",
             configuredSourceID: "northtv", groups: ["CA| Sports"]
         )
-        let westtvESPN = LiveTVPrototypeChannel(
+        let westtvESPN = LiveTVChannel(
             id: "west-espn", number: 2, name: "US: ESPN 4K 60FPS", category: "US| SPORTS 4K",
             symbol: "tv", accent: 1, source: .iptv, tagline: "",
             configuredSourceID: "westtv", groups: ["US| SPORTS 4K"]
         )
-        let plexNews = LiveTVPrototypeChannel(
+        let plexNews = LiveTVChannel(
             id: "plex-cbc", number: 3, name: "CA: CBC News Network", category: "CA| News",
             symbol: "tv", accent: 2, source: .plex, tagline: "",
             configuredSourceID: "plex", groups: ["CA| News"]
         )
 
-        let model = LiveTVPrototypeModel(now: now, channels: [northtvTSN, westtvESPN, plexNews])
+        let model = LiveTVModel(now: now, channels: [northtvTSN, westtvESPN, plexNews])
         let tagIndex = LiveTVChannelTagIndex.build(channels: model.channels)
         let sportsID = LiveTVFilterTagCatalog.tagID("Sports")
         let canadaID = LiveTVFilterTagCatalog.tagID("Canada")
@@ -253,7 +253,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             accountID: "acct-xq", authorizationID: "auth-xq", kind: .iptv, provider: westtvProvider
         )
 
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(
                 playlists: [.init(id: "northtv", name: "NorthTV", playlistURL: northtvURL)],
                 servers: [.init(id: "westtv", name: "WestTV", accountID: "acct-xq")]
@@ -264,7 +264,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
                 return westtvContext
             }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(model.channels.count, 2)
 
@@ -291,7 +291,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         )
 
         // NorthTV fails to download; WestTV still succeeds and populates the guide.
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(
                 playlists: [.init(id: "northtv", name: "NorthTV", playlistURL: northtvURL)],
                 servers: [.init(id: "westtv", name: "WestTV", accountID: "acct-xq")]
@@ -299,7 +299,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             loader: MultiProviderTestLoader(playlists: [:]),
             serverProviderResolver: { $0 == "acct-xq" ? westtvContext : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         XCTAssertEqual(imports.playlistSources.first?.phase, .failed)
@@ -335,7 +335,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         let context = LiveTVAuthorizedServerProvider(
             accountID: "acct-xq", authorizationID: "auth-xq", kind: .iptv, provider: westtvProvider
         )
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(
                 playlists: [.init(id: "northtv", name: "NorthTV", playlistURL: northtvURL, guideURLs: [northtvGuideURL])],
                 servers: [.init(id: "westtv", name: "WestTV", accountID: "acct-xq")]
@@ -343,7 +343,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             loader: MultiProviderTestLoader(playlists: [northtvURL: northtvM3U], guides: [northtvGuideURL: northtvXML]),
             serverProviderResolver: { $0 == "acct-xq" ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
 
         XCTAssertEqual(model.channels.count, 2, "Baseline keeps both rows until multi-provider deduplication is wired into the catalog.")
@@ -373,10 +373,10 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         XCTAssertEqual(model.channels.count, 2)
     }
 
-    private func largeLineup(_ station: String) -> [LiveTVPrototypeChannel] {
+    private func largeLineup(_ station: String) -> [LiveTVChannel] {
         (1...400).flatMap { index in
             ["a", "b"].map { source in
-                LiveTVPrototypeChannel(
+                LiveTVChannel(
                     id: "\(source)-\(index)", number: index, name: source == "a" ? "US: \(station) \(index) HD" : "US| \(station) \(index)",
                     category: "US| General", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                     configuredSourceID: source, groups: ["US| General"]
@@ -387,20 +387,20 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
 
     func testLargeLineupIsMatchedInTheBackgroundAndKeepsItsGroupsMeanwhile() async throws {
         let lineup = largeLineup("BACKGROUND")
-        XCTAssertGreaterThan(lineup.count, LiveTVPrototypeModel.synchronousDeduplicationLimit)
-        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        XCTAssertGreaterThan(lineup.count, LiveTVModel.synchronousDeduplicationLimit)
+        let model = LiveTVModel(now: now, channels: lineup)
         model.deduplicateChannels = true
         XCTAssertEqual(model.channels.count, 800, "Nothing is matched on the main actor.")
         await model.waitForDeduplication()
         XCTAssertEqual(model.channels.count, 400)
 
-        // Renaming a row shows the new name at once in its existing group, then regroups.
+        // Renaming a row shows the new name at once and leaves it in its group.
         let renamed = try XCTUnwrap(model.channels.first)
         XCTAssertTrue(model.renameChannel(renamed.id, to: "My Own Name"))
         XCTAssertEqual(model.channels.count, 400)
         XCTAssertEqual(model.channel(id: renamed.id)?.name, "My Own Name")
         await model.waitForDeduplication()
-        XCTAssertEqual(model.channels.count, 401)
+        XCTAssertEqual(model.channels.count, 400)
 
         // A lineup that shrinks drops the removed rows from their groups immediately.
         try model.replaceChannels(lineup.filter { $0.configuredSourceID == "b" })
@@ -412,7 +412,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     /// Focus on a channel that is combined into another one goes to that one, so each old ID must lead to a listed row.
     func testACombinedChannelLeadsToTheRowItIsListedAs() async throws {
         let lineup = largeLineup("FOCUS")
-        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        let model = LiveTVModel(now: now, channels: lineup)
         model.deduplicateChannels = true
         XCTAssertEqual(model.guideRow(for: "a-7")?.channelID, "a-7")
         XCTAssertEqual(model.guideRow(for: "b-7")?.channelID, "b-7")
@@ -435,7 +435,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
 
     func testChangeDuringBackgroundMatchingIsMatchedAgain() async throws {
         let lineup = largeLineup("CHANGED")
-        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        let model = LiveTVModel(now: now, channels: lineup)
         model.deduplicateChannels = true
         try model.replaceChannels(Array(lineup.prefix(600)))
         await model.waitForDeduplication()
@@ -448,7 +448,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testPreparedLargeLineupPublishesBeforeItIsMatched() async throws {
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         let lineup = Array(largeLineup("PREPARED").reversed())
         await model.prepareCatalog(channels: lineup)
@@ -459,7 +459,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         XCTAssertEqual(model.channels.count, 400)
 
         // A reopened guide has a new model; the same lineup is already matched.
-        let reopened = LiveTVPrototypeModel(now: now, channels: [])
+        let reopened = LiveTVModel(now: now, channels: [])
         reopened.deduplicateChannels = true
         await reopened.prepareCatalog(channels: lineup)
         try reopened.replaceChannels(lineup)
@@ -468,27 +468,27 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
 
     func testReopenedGuidePublishesTheFinishedMatchWithoutPreparation() async throws {
         let lineup = largeLineup("REOPENED")
-        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        let model = LiveTVModel(now: now, channels: lineup)
         model.deduplicateChannels = true
         await model.waitForDeduplication()
-        let passes = await LiveTVPrototypeModel.deduplicationPassCount
+        let passes = await LiveTVModel.deduplicationPassCount
 
-        let reopened = LiveTVPrototypeModel(now: now, channels: [])
+        let reopened = LiveTVModel(now: now, channels: [])
         reopened.deduplicateChannels = true
         try reopened.replaceChannels(lineup)
         XCTAssertEqual(reopened.channels.count, 400)
         await reopened.waitForDeduplication()
-        let passesAfter = await LiveTVPrototypeModel.deduplicationPassCount
+        let passesAfter = await LiveTVModel.deduplicationPassCount
         XCTAssertEqual(passesAfter, passes)
     }
 
     func testGuideClosedBeforeItsMatchStartsIsNotMatched() async throws {
-        let passes = await LiveTVPrototypeModel.deduplicationPassCount
-        let open = LiveTVPrototypeModel(now: now, channels: largeLineup("STILL OPEN"))
-        weak var closedModel: LiveTVPrototypeModel?
+        let passes = await LiveTVModel.deduplicationPassCount
+        let open = LiveTVModel(now: now, channels: largeLineup("STILL OPEN"))
+        weak var closedModel: LiveTVModel?
         open.deduplicateChannels = true
         do {
-            let closed = LiveTVPrototypeModel(now: now, channels: largeLineup("CLOSED"))
+            let closed = LiveTVModel(now: now, channels: largeLineup("CLOSED"))
             closed.deduplicateChannels = true
             closedModel = closed
         }
@@ -496,16 +496,16 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         await open.waitForDeduplication()
         XCTAssertEqual(open.channels.count, 400)
         // A later match waits its turn behind anything the closed guide left.
-        let next = LiveTVPrototypeModel(now: now, channels: largeLineup("NEXT"))
+        let next = LiveTVModel(now: now, channels: largeLineup("NEXT"))
         next.deduplicateChannels = true
         await next.waitForDeduplication()
-        let passesAfter = await LiveTVPrototypeModel.deduplicationPassCount
+        let passesAfter = await LiveTVModel.deduplicationPassCount
         XCTAssertEqual(passesAfter, passes + 2)
     }
 
     func testGuideClosedWhilePreparingItsLineupKeepsNothingFromThePreparation() async throws {
         let lineup = largeLineup("ABANDONED")
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         let preparation = Task { await model.prepareCatalog(channels: lineup) }
         preparation.cancel()
@@ -519,7 +519,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
 
     func testSavedRowsAreNotMatchedUntilTheLineupIsComplete() async throws {
         let rows = Array(largeLineup("SAVED").prefix(100))
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         try model.replaceCatalog(channels: rows, programs: [], isCompleteLineup: false)
         XCTAssertEqual(model.channels.count, 100)
@@ -528,17 +528,17 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testModelDeduplicationPreservesFavoritesAcrossCollapsedBackingChannels() async throws {
-        let northtvRow = LiveTVPrototypeChannel(
+        let northtvRow = LiveTVChannel(
             id: "north-tsn1", number: 1, name: "CA EN: TSN 1 HD", category: "CA| Sports",
             symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: "TSN1.ca", configuredSourceID: "northtv", groups: ["CA| Sports"]
         )
-        let westtvRow = LiveTVPrototypeChannel(
+        let westtvRow = LiveTVChannel(
             id: "west-tsn1", number: 2, name: "CA EN: TSN 1 4K", category: "CA| 4K",
             symbol: "tv", accent: 1, source: .iptv, tagline: "",
             guideID: "TSN1.ca", configuredSourceID: "westtv", groups: ["CA| 4K"]
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [northtvRow, westtvRow])
+        let model = LiveTVModel(now: now, channels: [northtvRow, westtvRow])
         // User favorited the NorthTV HD channel before turning deduplication ON.
         model.toggleFavorite("north-tsn1")
         XCTAssertTrue(model.favoriteIDs.contains("north-tsn1"))
@@ -591,11 +591,11 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             .init(id: "westtv", name: "WestTV", accountID: "acct-xq"),
             .init(id: "northtv", name: "NorthTV", accountID: "acct-ph")
         ])
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: config,
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         await imports.reload(into: model)
 
@@ -636,13 +636,13 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testCombinedChannelTakesTheLowestNumberAndItsLabel() throws {
-        func row(_ id: String, _ source: String, _ name: String, _ number: Int, label: String? = nil) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func row(_ id: String, _ source: String, _ name: String, _ number: Int, label: String? = nil) -> LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: number, name: name, category: "CA| SPORTS", symbol: "tv", accent: 0, source: .iptv,
                 tagline: "", streamURL: URL(string: "https://\(source).example.test/\(id).m3u8"),
                 playlistSourceID: source, providerNumber: label)
         }
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         model.providerPriority = ["westtv", "northtv"]
         try model.replaceChannels([
@@ -669,13 +669,13 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
 
     func testCombinedChannelKeepsItsReplayAndNeverReplaysFromAnotherSource() async throws {
         let replay = try XCTUnwrap(LiveTVReplayAvailability(retentionDays: 3))
-        func row(_ id: String, _ source: String, replay: LiveTVReplayAvailability?) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func row(_ id: String, _ source: String, replay: LiveTVReplayAvailability?) -> LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: 1, name: "CA EN: TSN 1 HD", category: "CA| SPORTS", symbol: "tv", accent: 0, source: .iptv,
                 tagline: "", streamURL: URL(string: "https://\(source).example.test/live.m3u8"), guideID: "TSN1.ca",
                 playlistSourceID: source, replayAvailability: replay, providerNumber: "1.2")
         }
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         model.deduplicateChannels = true
         model.providerPriority = ["westtv", "northtv"]
         try model.replaceChannels([row("west", "westtv", replay: replay), row("north", "northtv", replay: nil)])
@@ -698,7 +698,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
             model: model, preview: LiveTVPreviewController(model: model, followsFocus: false), preparation: preparation,
             reference: { _ in nil }, isAuthorized: { _, _ in true })
         let start = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 7_200).rounded(.down))
-        let program = LiveTVPrototypeProgram(
+        let program = LiveTVProgram(
             id: "p", channelID: merged.id, title: "Match", subtitle: "", start: start, end: start.addingTimeInterval(3_600))
         XCTAssertTrue(merged.canReplay(program, at: Date()))
         let played = await coordinator.watch(merged.id, archiveProgram: program).value
@@ -748,7 +748,7 @@ private actor MultiProviderTestLoader: LiveTVSourceLoading {
     }
 
     func loadGuide(
-        from url: URL, channels: [LiveTVPrototypeChannel], now: Date
+        from url: URL, channels: [LiveTVChannel], now: Date
     ) async throws -> LiveTVGuideImport {
         guard let body = guides[url] else { throw LiveTVSourceImportError.downloadFailed }
         return try LiveTVXMLTVParser(provider: LiveTVGuideSource.provider(for: url))

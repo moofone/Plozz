@@ -18,7 +18,6 @@ public struct DetailEntranceTiming: Equatable, Sendable {
 
     public init() {}
 
-    /// Snappier entrance copy for legacy Apple TV hardware (`AppleTV5,3` / `AppleTV6,2`).
     public static let legacy: DetailEntranceTiming = {
         var timing = DetailEntranceTiming()
         timing.stagger = 0.05
@@ -200,7 +199,6 @@ public struct DetailTransitionArtworkLayout: Equatable {
 }
 
 public extension View {
-    /// Measure the clipped artwork slot, not an aspect-fill image overflowing it.
     func recordDetailTransitionArtwork(_ reference: DetailTransitionSourceReference) -> some View {
         modifier(DetailArtworkTracking(reference: reference))
     }
@@ -250,7 +248,6 @@ protocol DetailTransitionFocusRequesting: AnyObject {
     func requestFocus() -> Bool
 }
 
-/// Weak, per-card geometry. Images are captured only when the card is selected.
 @MainActor
 public final class DetailTransitionSourceReference {
     public let coordinateSpace = UUID()
@@ -330,8 +327,8 @@ public final class DetailTransitionSourceReference {
 
     func restoreFocus(in window: UIWindow, preferred: (any UIFocusEnvironment)?) {
         guard let frame = visibleFrame(in: window), let view else { return }
-        // Synchronize the owning SwiftUI focus scope even if UIKit has already
-        // restored the control; otherwise a later scope update can replace it.
+        // Update SwiftUI's focus scope even when UIKit has restored the control, or the
+        // next scope update can move focus away.
         if focusRequester?.requestFocus() == true {
             return
         }
@@ -353,8 +350,6 @@ public final class DetailTransitionSourceReference {
             system?.updateFocusIfNeeded()
             return
         }
-        // Lazy rows may recreate the original focus proxy while details are open.
-        // Resolve the current card by its live artwork rectangle, not an old index.
         var ancestor: UIView? = view
         while let current = ancestor {
             if let container = current.focusItemContainer {
@@ -532,8 +527,6 @@ public enum DetailTransitionNavigation {
         heading.isEmpty || navigationInputEpoch(in: view) != nil
     }
 
-    /// Passive navigation observers must reject consumed input as well as
-    /// checks queued before a transition changed the window's focus scope.
     public static func navigationInputEpoch(in view: UIView?) -> UInt64? {
         guard let window = (view as? UIWindow) ?? view?.window else { return nil }
         guard !(window.gestureRecognizers ?? []).contains(where: {
@@ -560,7 +553,6 @@ public enum DetailTransitionNavigation {
     static func beginSourceRestore(in window: UIWindow, token: UUID, session: TVDetailEntranceSession) {
         let key = ObjectIdentifier(window)
         if let previous = restoring[key], previous.token != token { previous.session.finishImmediately() }
-        // The dismissed SwiftUI page can die before the artwork animation ends.
         restoring[key] = (token, session)
     }
 
@@ -584,19 +576,28 @@ public enum DetailTransitionNavigation {
     private static var activeWindow: UIWindow? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .filter { $0.activationState == .foregroundActive }
+            .filter(\.isInFront)
             .flatMap(\.windows).first(where: \.isKeyWindow)
     }
 
-    /// The central routers call this too, covering More Info and non-card links.
+    package static func isTransferringMovieFocus(for item: MediaItem) -> Bool {
+        guard let window = activeWindow, let press = MovieOpeningPress.matching(item, in: window) else { return false }
+        return press.pendingDown && press.loadingTarget?.window === window
+    }
+
     public static func prepare(
         for item: MediaItem, artworkSnapshot: UIImage? = nil, preservingVideo: Bool = false
     ) {
         guard let window = activeWindow else { return }
+        for old in window.gestureRecognizers?.compactMap({ $0 as? MovieOpeningPress }) ?? [] {
+            old.stop()
+        }
+        if item.kind == .movie {
+            MovieOpeningPress(item: item).install(in: window)
+        }
         prepare(for: item, in: window, source: nil, artworkSnapshot: artworkSnapshot, preservingVideo: preservingVideo)
     }
 
-    /// A system Play route may push details underneath its player, without an entrance.
     public static func suppressNextEntranceForPlayback() {
         guard let window = activeWindow else { return }
         suppressNextEntrance(in: window)
@@ -646,7 +647,6 @@ public enum DetailTransitionNavigation {
             entry.preserveVideo()
         }
         entry.start()
-        // A direct-play route must never leave a prepared navigation cover behind.
         entry.expiry = Task { @MainActor [weak entry] in
             do { try await Task.sleep(for: .seconds(1)) }
             catch is CancellationError { return }
@@ -792,14 +792,10 @@ public final class TVDetailEntranceSession {
     public private(set) var isClosing = false
     public private(set) var blocksNavigation = true
     public private(set) var primaryActionPressGeneration: UInt = 0
-    /// When `true` (set by caller before entrance starts), navigation unlocks
-    /// as soon as the `.controls` stage is reached while the remaining visual
-    /// stages continue playing.
     @ObservationIgnored public var allowsEarlyNavigation = false
     public var isBackdropShadingVisible: Bool {
         !usesZoom || foregroundSequenceStarted || stage == .complete
     }
-    /// Retained only for the return transition, never as the detail backdrop.
     private(set) var returnArtwork: DetailTransitionSurface?
     @ObservationIgnored private var returnBackground: DetailTransitionSurface?
     @ObservationIgnored private var destinationArtwork: UIImage?
@@ -853,11 +849,6 @@ public final class TVDetailEntranceSession {
         self.allowsEarlyNavigation = allowsEarlyNavigation
     }
 
-    /// The session a detail page opens with on `hardwareTier`. Legacy Apple TV
-    /// hardware keeps every visual stage but plays the snappier
-    /// ``DetailEntranceTiming/legacy`` copy and unlocks navigation at
-    /// `.controls`, so seasons and episodes are reachable while the rest of the
-    /// entrance finishes instead of after a >1 s lock.
     public static func make(usesZoom: Bool, hardwareTier: HardwarePerformanceTier) -> TVDetailEntranceSession {
         TVDetailEntranceSession(
             timing: hardwareTier.isLegacy ? .legacy : DetailEntranceTiming(),
@@ -866,8 +857,6 @@ public final class TVDetailEntranceSession {
         )
     }
 
-    /// Releases the navigation lock without skipping or cancelling the visual
-    /// entrance stage sequence. Idempotent.
     public func releaseNavigation() {
         guard !isClosing, blocksNavigation else { return }
         blocksNavigation = false
@@ -1098,8 +1087,6 @@ public final class TVDetailEntranceSession {
             guard let self else { return }
             do {
                 try await Task.sleep(for: .seconds(pause))
-                // An expired sleep can already be queued on this actor when
-                // finishImmediately cancels us and reveals the complete page.
                 try Task.checkCancellation()
                 stage = .logo
                 try await Task.sleep(for: .seconds(timing.stagger))
@@ -1123,7 +1110,6 @@ public final class TVDetailEntranceSession {
                 finishEntranceIfReady()
                 sequence = nil
             } catch is CancellationError {
-                // Disappearance, Reduce Motion, or Back owns the cancellation.
             } catch {
                 PlozzLog.app.error("Detail entrance timing failed: \(String(describing: error))")
                 finishImmediately()
@@ -1135,7 +1121,6 @@ public final class TVDetailEntranceSession {
         close(pop: pop) { dismiss() }
     }
 
-    /// Pop the real stack under a visual cover; never replace SwiftUI's navigation delegate.
     func close(pop: (@MainActor () -> Bool)? = nil, dismiss: @escaping @MainActor () -> Void) {
         guard !isClosing else { return }
         guard usesZoom, let window, hasStarted, !UIAccessibility.isReduceMotionEnabled else {
@@ -1167,8 +1152,6 @@ public final class TVDetailEntranceSession {
         sequence?.cancel()
         sequence = nil
         let interrupted = !artworkHasLanded || (waitsForBackdrop && !backdropIsAvailable)
-        // Restore the source page immediately. A detail-page snapshot would
-        // keep its background visible until the native pop finished.
         let screen = !preservesVideo && activationWindowSize == window.bounds.size
             ? returnBackground ?? DetailTransitionSurface()
             : DetailTransitionSurface()
@@ -1189,8 +1172,6 @@ public final class TVDetailEntranceSession {
         if preservesVideo { cover.preserveVideo() }
         window.addSubview(cover)
         overlay = cover
-        // The source is hidden until the native pop, so its visibility is not
-        // a prerequisite. Its captured focused shape is already the right target.
         let validSource = source != nil && source?.itemKey == sourceKey
             && activationWindowSize == window.bounds.size
         let target = validSource ? activationGeometry : nil
@@ -1220,8 +1201,8 @@ public final class TVDetailEntranceSession {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            // DismissAction can animate a native pop despite disablesAnimations.
-            // Mutate the owning path only when the reverse cover is in place.
+            // DismissAction can animate a native pop despite disablesAnimations. Wait
+            // for the reverse cover before changing the owning path.
             if let pop {
                 if pop() { return }
                 PlozzLog.app.error("Detail return has no bound route; using native dismissal")
@@ -1258,14 +1239,10 @@ public final class TVDetailEntranceSession {
         stage = .complete
         blocksNavigation = false
         sequence = nil
-        // The popped page stays hidden for its remaining lifetime.
     }
 
     private func prepareReturnFocus(in window: UIWindow, under cover: DetailTransitionOverlay) {
         returnHandoffScheduled = true
-        // Navigation unlocks its focus tree after the Core Animation commit.
-        // Cross that boundary as soon as the pop finishes, while the reverse
-        // artwork is still moving, rather than adding this work after motion.
         returnFrame = DetailReturnFrame { [self] in
             returnFrame = nil
             guard isClosing, overlay === cover else { return }
@@ -1331,7 +1308,6 @@ public final class TVDetailEntranceSession {
         }
     }
 
-    /// A ready user action takes precedence over decorative entrance work.
     public func finishOpeningForPrimaryAction() {
         guard !isClosing, blocksNavigation else { return }
         finishImmediately(releaseInputImmediately: false)
@@ -1502,7 +1478,6 @@ private struct TVDetailStageReveal: ViewModifier {
 
     func body(content: Content) -> some View {
         let visible = reduceMotion || (session.map {
-            // An early navigation release must reveal the rail it just made focusable.
             let earlyEpisodes = stage == .episodes && $0.stage >= .controls && !$0.blocksNavigation
             return !$0.isClosing && ($0.stage >= stage || earlyEpisodes)
         } ?? true)
@@ -1675,8 +1650,6 @@ final class DetailTransitionOverlay: UIView {
         animation.addAnimations {
             self.cardContainer.frame = self.bounds
             self.cardContainer.layer.cornerRadius = 0
-            // The blend shares the zoom's clock and cancellation instead of
-            // continuing as a separate linear animation during an early Back.
             UIView.animateKeyframes(withDuration: duration, delay: 0, options: [.calculationModeLinear]) {
                 UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: 0.3) {
                     self.card.alpha = 0
@@ -1693,8 +1666,6 @@ final class DetailTransitionOverlay: UIView {
     }
 }
 
-/// A render-server snapshot avoids rasterizing the complete Home hierarchy on
-/// the main thread. Uniform scaling crops the snapshot instead of stretching it.
 @MainActor
 final class DetailTransitionSurface: UIView {
     private let capturedView: UIView
@@ -1773,7 +1744,93 @@ enum DetailTransitionSnapshot {
     }
 }
 
-/// Navigation is suppressed during entrance; a fresh Select can queue the destination's primary action.
+@MainActor
+package final class MovieOpeningPress: UIGestureRecognizer {
+    private let itemID: String
+    private let accountID: String?
+    package private(set) var pendingDown = false
+    package var onDown: (() -> Void)?
+    package var onUp: (() -> Void)?
+    package weak var waitingTarget: UIView? {
+        didSet {
+            if oldValue != nil && waitingTarget == nil && view != nil { expireIfUnclaimed() }
+        }
+    }
+    package weak var loadingTarget: UIView?
+    package var onStop: (() -> Void)? {
+        didSet {
+            if oldValue == nil, onStop != nil { expireIfUnclaimed() }
+        }
+    }
+    private var expiry: DispatchWorkItem?
+
+    init(item: MediaItem) {
+        itemID = item.id
+        accountID = item.sourceAccountID
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = []
+        allowedPressTypes = [UIPress.PressType.downArrow, .upArrow, .leftArrow, .rightArrow, .select, .menu]
+            .map { NSNumber(value: $0.rawValue) }
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    func install(in window: UIWindow) {
+        window.addGestureRecognizer(self)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(stop), name: UIApplication.willResignActiveNotification, object: nil
+        )
+        expireIfUnclaimed()
+    }
+
+    private func expireIfUnclaimed() {
+        expiry?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if let target = self.loadingTarget ?? self.waitingTarget, target.window === self.view { return }
+            self.stop()
+        }
+        expiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    package static func matching(_ item: MediaItem, in window: UIWindow) -> MovieOpeningPress? {
+        window.gestureRecognizers?.compactMap { $0 as? MovieOpeningPress }.first {
+            $0.itemID == item.id && ($0.accountID == nil || $0.accountID == item.sourceAccountID)
+        }
+    }
+
+    package override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        if loadingTarget != nil, presses.allSatisfy({ $0.type == .leftArrow || $0.type == .rightArrow }) {
+            state = .failed
+            return
+        }
+        pendingDown = presses.allSatisfy { $0.type == .downArrow }
+        if pendingDown {
+            expireIfUnclaimed()
+            onDown?()
+        } else if presses.contains(where: { $0.type == .upArrow }) {
+            onUp?()
+        }
+        state = .failed
+    }
+
+    @objc package func stop() {
+        expiry?.cancel()
+        expiry = nil
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+        pendingDown = false
+        loadingTarget = nil
+        onDown = nil
+        onUp = nil
+        view?.removeGestureRecognizer(self)
+        waitingTarget = nil
+        onStop?()
+        onStop = nil
+    }
+}
+
 @MainActor
 final class DetailTransitionInputGuard: UIGestureRecognizer {
     enum Phase { case opening, returning }
@@ -1836,8 +1893,6 @@ final class DetailTransitionInputGuard: UIGestureRecognizer {
         state = .ended
         guard releaseRequested, !removalScheduled else { return }
         removalScheduled = true
-        // Keep suppression visible to passive observers handling this same
-        // release event, including a swipe that began before visual completion.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             removalScheduled = false

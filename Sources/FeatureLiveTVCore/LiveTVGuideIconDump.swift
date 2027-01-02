@@ -2,10 +2,6 @@
 import Foundation
 import ImageIO
 
-/// Debug check for provider XMLTV channel icons, off unless launched with
-/// `-PlozzDumpGuideIcons 1`. After a guide publication it writes
-/// `<tmp>/guide-icons/summary.json` (hosts only, never full URLs) and, for up to
-/// `sampleLimit` matched CA|/US| channels, downloads the guide and playlist logos side by side.
 enum LiveTVGuideIconDump {
     static let launchArgument = "PlozzDumpGuideIcons"
     static let sampleLimit = 20
@@ -19,7 +15,6 @@ enum LiveTVGuideIconDump {
         var guideChannelsWithIcon: Int
         var iconHostCounts: [String: Int]
         var matchedChannelsGainingIcon: Int
-        /// Guide icon URL equals the playlist logo URL (no download needed to know).
         var gainedIconsSameURLAsPlaylistLogo: Int
         var samples: [Sample]
 
@@ -41,8 +36,8 @@ enum LiveTVGuideIconDump {
 
     @MainActor
     static func record(
-        guides: [LiveTVGuideImport], playlistChannels: [LiveTVPrototypeChannel],
-        publishedChannels: [LiveTVPrototypeChannel]
+        guides: [LiveTVGuideImport], playlistChannels: [LiveTVChannel],
+        publishedChannels: [LiveTVChannel]
     ) {
         guard isEnabled else { return }
         let original = Dictionary(playlistChannels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -98,7 +93,6 @@ enum LiveTVGuideIconDump {
                     to: directory.appendingPathComponent("summary.json"), options: .atomic
                 )
             } catch {
-                // Debug aid only: a failed dump must never affect the guide.
             }
         }
     }

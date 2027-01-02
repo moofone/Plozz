@@ -3,7 +3,6 @@ import CoreModels
 import CoreNetworking
 @testable import ProviderJellyfin
 
-/// Native count offsets and count-only compatibility for Jellyfin and Emby.
 final class JellyfinLetterIndexTests: XCTestCase {
     func testIgnoredAlphabetFiltersHideIndexAfterThreeScopedRequests() async throws {
         for kind in [ProviderKind.jellyfin, .emby] {
@@ -174,6 +173,10 @@ final class JellyfinLetterIndexTests: XCTestCase {
                             filters: .init(filter: .unwatched, genre: "Drama", year: 2025))
             )
             XCTAssertTrue(entries.isEmpty)
+            if kind == .jellyfin {
+                XCTAssertTrue(stub.sentPaths.isEmpty, "Server offsets include shows with only specials left.")
+                continue
+            }
             XCTAssertEqual(stub.sentPaths.count, 1)
             let query = try XCTUnwrap(stub.sentQueryItems.first)
             for item in [
@@ -347,7 +350,6 @@ final class JellyfinLetterIndexTests: XCTestCase {
             sort: CoreModels.SortDescriptor(field: .name, direction: .ascending)
         )
 
-        // Every letter A…Z must be probed with a NameLessThan count query.
         let nameLessThanValues = stub.sentQueryItems
             .compactMap { items in items.first(where: { $0.name == "NameLessThan" })?.value }
         let expected = (UnicodeScalar("A").value...UnicodeScalar("Z").value)
@@ -355,7 +357,6 @@ final class JellyfinLetterIndexTests: XCTestCase {
         XCTAssertEqual(Set(nameLessThanValues), Set(expected))
         XCTAssertEqual(nameLessThanValues.count, 26)
 
-        // Plus exactly one total-count query (no NameLessThan) for the upper bound.
         let totalQueries = stub.sentQueryItems.filter { items in
             !items.contains(where: { $0.name == "NameLessThan" || $0.name == "NameStartsWith" })
         }
@@ -364,7 +365,6 @@ final class JellyfinLetterIndexTests: XCTestCase {
             $0.contains(.init(name: "NameStartsWith", value: "Z"))
         }.count, 1, "Separate Z from a trailing non-Latin bucket")
 
-        // Count queries must scope to the library and request no rows.
         for items in stub.sentQueryItems {
             XCTAssertTrue(items.contains(URLQueryItem(name: "ParentId", value: "lib1")))
             XCTAssertTrue(items.contains(URLQueryItem(name: "Limit", value: "0")))

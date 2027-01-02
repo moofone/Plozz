@@ -4,22 +4,16 @@ import Foundation
 import os
 
 extension IPTVMatchQuery {
-    /// Identifies the search, so a renamed listing entry is searched again.
     var storageKey: String {
         [title, nativeTitle ?? "", year.map(String.init) ?? ""].joined(separator: "\u{1F}")
     }
 }
 
-/// Gives movies and series the panel lists without a TMDB, TheTVDB or IMDb id the TMDB id of the one title that
-/// matches exactly. Found ids are saved in the catalogue and added to every page, so the artwork chain and details
-/// use TMDB; a title with no exact match keeps the panel's poster.
 extension IPTVClient {
-    /// A title TMDB had no exact match for is searched again after this long.
     static let titleMatchRetryInterval: TimeInterval = 30 * 86_400
-    /// The pass runs at most this often per provider (a listing refresh adds titles).
     static let titleMatchPassInterval: TimeInterval = 6 * 3_600
+    static let titleMatchPassLimit = 1_000
 
-    /// Starts a pass in the background unless one ran recently. Returns at once.
     func startTitleMatching(_ matcher: any CatalogTitleMatching, pause: Duration = .milliseconds(120)) {
         guard titleMatching == nil, credential.mode == .xtream else { return }
         if let started = titleMatchingStartedAt, Date().timeIntervalSince(started) < Self.titleMatchPassInterval { return }
@@ -37,10 +31,11 @@ extension IPTVClient {
 
     func waitForTitleMatching() async { await titleMatching?.value }
 
-    private func finishTitleMatching() { titleMatching = nil }
+    private func finishTitleMatching() {
+        if titleMatching?.isCancelled == true { titleMatchingStartedAt = nil }
+        titleMatching = nil
+    }
 
-    /// One pass over the movie and series listings. Each distinct search is sent once; a failed request ends the
-    /// pass without saving anything for the titles left, so they are searched next time.
     func matchTitles(
         _ matcher: any CatalogTitleMatching, pause: Duration = .zero, pageSize: Int = 2_000,
         now: @Sendable () -> Date = Date.init
@@ -52,8 +47,6 @@ extension IPTVClient {
         var after = ""
         while true {
             try Task.checkCancellation()
-            // Keyset paging walks the primary key (`+live` keeps the planner off the live index); an OFFSET
-            // re-sorted every payload per page and held this actor for minutes on a large panel.
             let page = try catalog.records(
                 where: "kind IN ('movie','series') AND +live = 0 AND id > ?", values: [after], order: "id",
                 limit: pageSize
@@ -61,21 +54,23 @@ extension IPTVClient {
             after = page.last?.item.id ?? after
             for record in page {
                 let item = record.item
-                guard ["tmdb", "tvdb", "imdb"].allSatisfy({ item.providerIDs[$0]?.isEmpty != false }),
-                      let name = record.listingName, let query = IPTVTitleParser.matchQuery(name) else { continue }
+                guard [ProviderIDNamespace.tmdb, .tvdb, .imdb].allSatisfy({ item.providerID($0) == nil }),
+                      let name = record.listingName, let query = IPTVTitleParser.matchQuery(
+                        name, wordPrefixIsCode: IPTVTitleParser.wordPrefix(name).map { !item.title.hasPrefix($0) } ?? true
+                      ) else { continue }
                 let key = "\(item.kind == .series ? "tv" : "movie")\u{1F}\(query.storageKey)"
                 if let previous = saved[item.id], previous.query == key,
                    previous.tmdb != nil || now().timeIntervalSince(previous.checked) < Self.titleMatchRetryInterval {
                     continue
                 }
                 if pending[key] == nil {
+                    guard order.count < Self.titleMatchPassLimit else { continue }
                     pending[key] = (query, item.kind == .series, [])
                     order.append(key)
                 }
                 pending[key]?.ids.append(item.id)
             }
             if page.count < pageSize { break }
-            // Live TV and browsing share this actor; let them run between pages of a background pass.
             await Task.yield()
         }
         var matched = 0
@@ -86,6 +81,7 @@ extension IPTVClient {
                 title: entry.query.title, alternateTitle: entry.query.nativeTitle,
                 year: entry.query.year, isSeries: entry.isSeries
             ))
+            try Task.checkCancellation()
             let tmdb: String?
             switch answer {
             case .matched(let id): tmdb = id; matched += 1
@@ -96,17 +92,13 @@ extension IPTVClient {
             }
             let checked = now()
             for id in entry.ids { try catalog.storeTitleMatch(id: id, query: key, tmdb: tmdb, checked: checked) }
-            if pause > .zero { try await Task.sleep(for: pause) }
+            try Task.checkCancellation()
+            if pause > .zero { try await LiveTVTimer.sleep(for: pause) }
         }
         PlozzLog.networking.info("IPTV title matching searched=\(order.count) matched=\(matched)")
     }
 
-    /// TMDB ids the pass found, by item id.
-    func matchedTMDBIDs(for items: [MediaItem]) throws -> [String: String] {
-        let titles = items.filter {
-            ($0.kind == .movie || $0.kind == .series) && $0.providerIDs["tmdb"]?.isEmpty != false
-        }
-        guard !titles.isEmpty else { return [:] }
-        return try catalog.matchedTMDBIDs(ids: titles.map(\.id))
+    nonisolated func matchedTMDBIDs(for items: [MediaItem]) async throws -> [String: String] {
+        try catalogReader.matchedTMDBIDsOffActor(for: items)
     }
 }

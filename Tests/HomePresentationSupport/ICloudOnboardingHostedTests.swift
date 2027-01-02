@@ -80,7 +80,6 @@ final class ICloudOnboardingHostedTests: XCTestCase {
            !UIAccessibility.isReduceMotionEnabled {
             try await waitUntil { !spinners(in: window).isEmpty }
         }
-        // Only the native indeterminate spinner is allowed to keep animating during capture.
         try await waitForHostedLayout(window, ignoringAnimationIn: spinners(in: window).map(\.layer))
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
@@ -89,13 +88,26 @@ final class ICloudOnboardingHostedTests: XCTestCase {
         attachment.name = "iCloud-onboarding-\(Int(width))-\(typeSize)-\(scheme)-\(String(describing: restorationPhase))-\(restorationActivity)"
         attachment.lifetime = .keepAlways
         add(attachment)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        let observations = request.results ?? []
-        let strings = observations.compactMap { $0.topCandidates(1).first?.string }
-        let text = strings.joined(separator: " ")
+        func recognizedText(_ image: CGImage) throws -> [VNRecognizedTextObservation] {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]
+            request.customWords = ["iCloud", "iCloud Sync"]
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return request.results ?? []
+        }
+        let bitmap = try XCTUnwrap(image.cgImage)
+        let observations = try recognizedText(bitmap)
+        var text = observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        #if os(iOS)
+        if restorationPhase == .slow || restorationPhase == .unavailable,
+           !text.contains("iCloud Sync stays on") {
+            let footer = try XCTUnwrap(bitmap.cropping(to: CGRect(
+                x: 0, y: bitmap.height / 2, width: bitmap.width, height: bitmap.height / 2
+            )))
+            text += " " + (try recognizedText(footer)).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+        #endif
         let labels: [String]
         if let restorationPhase {
             labels = switch restorationPhase {
@@ -155,8 +167,6 @@ final class ICloudOnboardingHostedTests: XCTestCase {
             environment = current.parentFocusEnvironment
         }
         let nativeFrame = try XCTUnwrap(focusedFrame)
-        // SwiftUI's virtual focus frame can exclude part of a centered glass label.
-        // Each action owns a separate row; overlap must identify only the intended action.
         XCTAssertTrue(nativeFrame.intersects(frame(button)), "\(expectedFocus) must receive initial focus.")
         for observation in observations {
             guard let label = observation.topCandidates(1).first?.string,

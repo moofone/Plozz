@@ -2,9 +2,6 @@
 import FeatureLiveTVCore
 import SwiftUI
 
-/// The guide's selection: the focused channel and row, and the focused programme. The screen owns it but never reads it
-/// in its own body; only `LiveTVGuideHeroSlot`s do, so a focus move redraws the hero and nothing else. Every Up/Down
-/// lands a new selection: when the screen's body read it, each one re-rendered the whole screen and dropped a frame.
 @MainActor
 @Observable
 final class LiveTVGuideHeroSelection {
@@ -12,8 +9,7 @@ final class LiveTVGuideHeroSelection {
         didSet { if oldValue != channelID { channelChanged?(channelID) } }
     }
     var rowID: LiveTVGuideRowID?
-    var program: LiveTVPrototypeProgram?
-    /// The focused channel changed (the screen points playback's preview at it).
+    var program: LiveTVProgram?
     @ObservationIgnored var channelChanged: (@MainActor (String?) -> Void)?
 
     init(channelID: String? = nil, rowID: LiveTVGuideRowID? = nil) {
@@ -21,8 +17,7 @@ final class LiveTVGuideHeroSelection {
         self.rowID = rowID
     }
 
-    /// The selection read without observation, for bookkeeping that must not redraw anything when it changes.
-    var untracked: (channelID: String?, rowID: LiveTVGuideRowID?, program: LiveTVPrototypeProgram?) {
+    var untracked: (channelID: String?, rowID: LiveTVGuideRowID?, program: LiveTVProgram?) {
         (_channelID, _rowID, _program)
     }
 
@@ -34,13 +29,11 @@ final class LiveTVGuideHeroSelection {
         if rowID != row { rowID = row }
     }
 
-    func setProgram(_ program: LiveTVPrototypeProgram?) {
+    func setProgram(_ program: LiveTVProgram?) {
         if self.program != program { self.program = program }
     }
 }
 
-/// Draws `content` in a body of its own, so what it reads from the selection (through the screen's accessors) is tracked
-/// here and a change redraws only this slot.
 struct LiveTVGuideHeroSlot<Content: View>: View {
     let selection: LiveTVGuideHeroSelection
     @ViewBuilder let content: () -> Content

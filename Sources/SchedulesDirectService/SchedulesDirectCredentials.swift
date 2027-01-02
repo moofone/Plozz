@@ -4,8 +4,6 @@ import CoreModels
 import CryptoKit
 #endif
 
-/// A Schedules Direct login. The password is stored only as the lowercase SHA1
-/// hex digest the API requires; the plaintext never leaves ``init(username:password:)``.
 public struct SchedulesDirectCredentials: Codable, Equatable, Sendable, CustomStringConvertible {
     public let username: String
     public let passwordHash: String
@@ -20,9 +18,6 @@ public struct SchedulesDirectCredentials: Codable, Equatable, Sendable, CustomSt
         self.passwordHash = passwordHash
     }
 
-    /// Stable identifier for the account (not reversible to the username). The
-    /// token, the request ledger and the guide cache are shared by every profile
-    /// that signs in with the same account.
     public var accountKey: String {
         String(Self.sha1Hex(username.lowercased()).prefix(20))
     }
@@ -35,8 +30,6 @@ public struct SchedulesDirectCredentials: Codable, Equatable, Sendable, CustomSt
     }
 }
 
-/// Per-profile credential storage in the Keychain (`SecureStoring`; production
-/// uses `KeychainStore`, which writes `…AfterFirstUnlockThisDeviceOnly`).
 public struct SchedulesDirectCredentialStore: Sendable {
     private let secureStore: any SecureStoring
     private let namespace: String?
@@ -69,9 +62,9 @@ public struct SchedulesDirectCredentialStore: Sendable {
 struct SchedulesDirectStoredToken: Codable, Equatable, Sendable {
     let token: String
     let expires: Date
+    var passwordHash: String?
 }
 
-/// The one token per account, shared by every profile using that account.
 struct SchedulesDirectTokenStore: Sendable {
     let secureStore: any SecureStoring
 

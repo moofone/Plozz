@@ -1,6 +1,7 @@
 import CoreModels
 import CoreSecureStore
 import CoreUI
+import EngineTransport
 import FeatureAuth
 import AVFoundation
 import notify
@@ -22,6 +23,15 @@ fileprivate final class HeldHomeArtworkState {
     var completed = 0
 }
 
+private struct HeldHomeArtworkCounts: View {
+    var body: some View {
+        Text(verbatim: "\(HeldHomeArtworkState.shared.started)")
+            .accessibilityIdentifier("home-held-artwork-started")
+        Text(verbatim: "\(HeldHomeArtworkState.shared.completed)")
+            .accessibilityIdentifier("home-held-artwork-completed")
+    }
+}
+
 private actor HeldHomeArtworkLoader: ArtworkNetworkFileLoading {
     func loadArtwork(_ reference: NetworkArtworkReference, maximumBytes: Int) async throws -> Data {
         await MainActor.run { HeldHomeArtworkState.shared.started += 1 }
@@ -31,8 +41,6 @@ private actor HeldHomeArtworkLoader: ArtworkNetworkFileLoading {
     }
 }
 
-/// #472: keep the first shelf's SwiftUI focus report pending across both remote
-/// presses. The real row controller still receives UIKit's focus commit.
 struct StaleShowcaseEntryFixture: View {
     @Namespace private var heroFocusScope
     @State private var trailer = HeroTrailerController()
@@ -102,8 +110,6 @@ struct StaleShowcaseEntryFixture: View {
     }
 }
 
-/// Only the account and its catalog are fixtures. RootView owns the title push,
-/// native sidebar, destination handoff and Settings navigation.
 struct NativeSidebarDetailFixture: View {
     @State private var app: AppState?
     @State private var searchInbox = TVSearchIntentInbox()
@@ -203,7 +209,6 @@ struct ProductionHomeFixture: View {
     @State private var heroBoundaryLatencyReport = "waiting"
 
     private var isPinned: Bool { ProcessInfo.processInfo.arguments.contains("--pinned-home") }
-    /// `--focus-style=<name>` picks a card focus style; native system focus otherwise.
     private static var focusStyle: CardFocusStyle {
         ProcessInfo.processInfo.arguments
             .first { $0.hasPrefix("--focus-style=") }
@@ -258,8 +263,6 @@ struct ProductionHomeFixture: View {
                                 )
                                 .environment(\.plozzTopNavigationScroll, nativeSidebarScroll)
                                 .background {
-                                    // Native tabs can share a hosting ancestor. Keep the
-                                    // measured hero region disjoint from Settings' target.
                                     GeometryReader { geometry in
                                         NativeFocusRegionObserver {
                                             if expectedNativeDestination == .settings {
@@ -422,10 +425,7 @@ struct ProductionHomeFixture: View {
                                 .accessibilityIdentifier("home-native-focus-history")
                         }
                         if ProcessInfo.processInfo.arguments.contains("--held-home-artwork") {
-                            Text(verbatim: "\(HeldHomeArtworkState.shared.started)")
-                                .accessibilityIdentifier("home-held-artwork-started")
-                            Text(verbatim: "\(HeldHomeArtworkState.shared.completed)")
-                                .accessibilityIdentifier("home-held-artwork-completed")
+                            HeldHomeArtworkCounts()
                         }
                         if ProcessInfo.processInfo.arguments.contains("--library-detail-sequence") {
                             Text(verbatim: "\(libraryPath.count)")
@@ -461,8 +461,8 @@ struct ProductionHomeFixture: View {
             }
         }
         .environment(\.plozzCardFocusStyle, Self.focusStyle)
-        .environment(\.heroTrailerPlayerFactory, HeroTrailerPlayerFactory { player, surface, title, showsControls, dismiss in
-            BorrowedTrailerPlayer(player: player, surface: surface, title: title, showsControls: showsControls, onDismiss: dismiss)
+        .environment(\.heroTrailerPlayerFactory, HeroTrailerPlayerFactory { player, title, showsControls, dismiss in
+            BorrowedTrailerPlayer(player: player, title: title, showsControls: showsControls, onDismiss: dismiss)
         })
         .environment(\.gradientBackgroundsEnabled, !ProcessInfo.processInfo.arguments.contains("--gradient-off"))
         .environment(\.themePalette, ProcessInfo.processInfo.arguments.contains("--gradient-black") ? .pureBlack : .dark)
@@ -489,6 +489,7 @@ struct ProductionHomeFixture: View {
         }
         .task {
             guard fixture == nil else { return }
+            FocusTrailRecorder.shared.start()
             fixture = await ProductionHomeState.load()
         }
         .task {
@@ -1122,7 +1123,6 @@ struct ProductionHomeFixture: View {
             let delayThisMove = delayedCommit && firstMove
             firstMove = false
             if delayThisMove {
-                // Model cold layout/focus work before the run loop submits its transaction.
                 CATransaction.begin()
                 stage.present(expanded: expanded, focus: !geometryOnly)
                 Thread.sleep(forTimeInterval: 0.5)
@@ -1265,6 +1265,9 @@ private struct ProductionHomeContent: View {
                                     ? .tabBar : .default)),
                         onSelectItem: { selection in
                             lastDetailRoute = "browse"
+                            if fixture.background.settings.detailTrailerEnabled {
+                                fixture.trailer.handoffToDetail(itemID: selection.initialEpisode?.id ?? selection.item.id)
+                            }
                             selection.open(in: $path) { item in
                                 withCinematicDetailNavigation(for: item) { path.append(item) }
                             }
@@ -1385,13 +1388,19 @@ private struct ProductionHomeContent: View {
 @MainActor
 private final class ProductionHomeActions: MediaItemActionHandling {
     private(set) var performed: [MediaItemAction] = []
+    weak var home: HomeViewModel?
 
     func actions(for item: MediaItem, context: MediaItemActionContext) -> [MediaItemAction] {
-        MediaItemActionCatalog.actions(for: item, supportsWatchState: true, supportsWatchlist: true, context: context)
+        let actions = MediaItemActionCatalog.actions(for: item, supportsWatchState: true, supportsWatchlist: true, context: context)
+        return ProcessInfo.processInfo.arguments.contains("--remove-only-menu")
+            ? actions.filter { $0 == .removeFromContinueWatching } : actions
     }
 
     func perform(_ action: MediaItemAction, on item: MediaItem, context: MediaItemActionContext) {
         performed.append(action)
+        if action == .removeFromContinueWatching {
+            home?.applyWatchedState(.init(itemIDs: [item.id], resumePosition: 0, item: item))
+        }
     }
 }
 
@@ -1420,7 +1429,8 @@ private final class ProductionHomeState {
     let detailDepth = DetailStackDepth()
     let trailerURL: URL?
     let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(
-        namespace: ProcessInfo.processInfo.arguments.contains("--showcase-series-hubs") ? "ShowcaseSeriesHubs" : nil
+        namespace: ProcessInfo.processInfo.arguments.contains("--featured-row") ? "FeaturedRow"
+            : ProcessInfo.processInfo.arguments.contains("--showcase-series-hubs") ? "ShowcaseSeriesHubs" : nil
     ))
     let heroSettings = HeroSettingsModel()
     let background = HeroBackgroundSettingsModel()
@@ -1434,7 +1444,6 @@ private final class ProductionHomeState {
     private let provider: ProductionHomeProvider
     private var details: [String: ItemDetailViewModel] = [:]
 
-    /// Read-only decoded-memory witness; never starts an artwork request.
     func decodedPosters(_ ids: String) -> String {
         let resident = ids.split(separator: ",").compactMap { Int($0) }.filter { index in
             let url = ProductionHomeProvider.artworkURL(provider.poster, index: index)
@@ -1480,7 +1489,14 @@ private final class ProductionHomeState {
         for row in HomeGlobalRow.allCases {
             visibility.setGlobalRowEnabled(!libraryRows || row == .continueWatching, for: row)
         }
-        if ProcessInfo.processInfo.arguments.contains("--home-browse-fixture") {
+        if ProcessInfo.processInfo.arguments.contains("--featured-row") {
+            visibility.useRowDefaults(.combined)
+            for row in HomeGlobalRow.allCases {
+                visibility.setGlobalRowEnabled(row == .watchlist || row == .recentlyAdded, for: row)
+            }
+            visibility.setHomeRowAppearance(.init(style: .featured), for: .global(.watchlist))
+            visibility.setHomeRowAppearance(.init(style: .poster), for: .global(.recentlyAdded))
+        } else if ProcessInfo.processInfo.arguments.contains("--home-browse-fixture") {
             visibility.useRowDefaults(.combined)
             let selected: HomeGlobalRow = ProcessInfo.processInfo.arguments.contains("--home-browse-watchlist")
                 ? .watchlist : .recentlyAdded
@@ -1524,7 +1540,6 @@ private final class ProductionHomeState {
             contentStore: InMemoryHomeContentStore(),
             currentVisibility: { visibility.visibility },
             recentlyAppliedRecency: {
-                // Four successful detail feeds reconcile before the merged row.
                 if partialFailure, await reads.next() > 4 {
                     await MainActor.run { resumePublication.isWaiting = true }
                     await provider.waitForResumePublication()
@@ -1533,6 +1548,7 @@ private final class ProductionHomeState {
                 return [:]
             }
         )
+        actions.home = model
         var settings = heroSettings.settings
         settings.isEnabled = !ProcessInfo.processInfo.arguments.contains("--hero-disabled-home")
         settings.sources = [.continueWatching, .recentlyAdded]
@@ -1541,7 +1557,7 @@ private final class ProductionHomeState {
             settings.sources = [.continueWatching]
         }
         if ProcessInfo.processInfo.arguments.contains("--held-random-hero") {
-            settings.sources = [.continueWatching, .randomFromLibrary]
+            settings.sources = [.continueWatching, .recentlyAdded, .randomFromLibrary]
         }
         if ProcessInfo.processInfo.arguments.contains("--pending-featured-hero") {
             settings.sources = [.featured]
@@ -1553,7 +1569,6 @@ private final class ProductionHomeState {
             settings.autoAdvanceSeconds = 8
         }
         settings.trailersEnabled = false
-        // Settings persist between launches, so every launch picks its layout.
         settings.style = ProcessInfo.processInfo.arguments.contains("--hero-showcase-home")
             ? .heroShowcase
             : ProcessInfo.processInfo.arguments.contains("--immersive-home") ? .followsFocus : .carousel
@@ -1619,7 +1634,9 @@ private final class ProductionHomeState {
             color: .white
         )
         let trailerURL: URL?
-        if ProcessInfo.processInfo.arguments.contains("--library-detail-sequence")
+        if ProcessInfo.processInfo.arguments.contains("--software-hero-trailer") {
+            trailerURL = Bundle.main.url(forResource: "active-picture", withExtension: "webm")
+        } else if ProcessInfo.processInfo.arguments.contains("--library-detail-sequence")
             || ProcessInfo.processInfo.arguments.contains("--hero-trailer-controls") {
             do {
                 trailerURL = try await makeTrailerVideo()
@@ -1643,7 +1660,6 @@ private final class ProductionHomeState {
         }
         if ProcessInfo.processInfo.arguments.contains("--slow-home-load")
             || ProcessInfo.processInfo.arguments.contains("--progressive-home-load") {
-            // Show Home at once and let its rows arrive late, over the skeleton.
             Task { await state.model.load() }
         } else {
             await state.model.load()
@@ -1792,7 +1808,6 @@ private struct ProductionHomeProvider: MediaTagProviding, WatchlistProviding {
     func waitForResumePublication() async { await resumePublicationGate.wait() }
 
     func featuredContent(limit: Int) async -> [MediaItem] {
-        // A cancelled curation must not release the next pending-Hero request.
         let gate = ProcessInfo.processInfo.arguments.contains("--pending-featured-hero")
             ? FixtureLoadGate(notificationKey: "PLOZZ_HOME_DISCOVER_RELEASE_NOTIFICATION")
             : discoverGate
@@ -1956,7 +1971,6 @@ private struct ProductionHomeProvider: MediaTagProviding, WatchlistProviding {
         if ProcessInfo.processInfo.arguments.contains("--failed-home-browse") { throw AppError.serverUnreachable }
         return try await homeRowPrefixPage(feed, startIndex: startIndex, limit: limit)
     }
-    /// Keeps Home on its loading skeleton for a while so it can be captured.
     private func holdForSlowLoad() async throws {
         guard ProcessInfo.processInfo.arguments.contains("--slow-home-load") else { return }
         try await Task.sleep(for: .seconds(6))

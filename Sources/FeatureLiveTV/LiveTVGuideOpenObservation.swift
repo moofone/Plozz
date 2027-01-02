@@ -4,11 +4,9 @@ import FeatureLiveTVCore
 import SwiftUI
 import UIKit
 
-/// Test-only observation of when the real glass guide first mounts a channel plate and a programme title.
-/// Absent (nil) outside tests; it reads, never changes, what the rows draw.
 struct LiveTVGuideOpenObserver {
-    var plateAppeared: @MainActor (LiveTVPrototypeChannel, LiveTVGuideStationMarkRead) -> Void
-    var programmeAppeared: @MainActor (LiveTVPrototypeProgram) -> Void
+    var plateAppeared: @MainActor (LiveTVChannel, LiveTVGuideStationMarkRead) -> Void
+    var programmeAppeared: @MainActor (LiveTVProgram) -> Void
 }
 
 private struct LiveTVGuideOpenObserverKey: EnvironmentKey {
@@ -22,7 +20,6 @@ extension EnvironmentValues {
     }
 }
 
-/// Observes the actual hosted cells after a natural native layout pass, not the requested offset.
 struct LiveTVGuideViewportObserver {
     struct HostedCell {
         let channelID: String
@@ -44,7 +41,7 @@ extension EnvironmentValues {
 }
 
 private struct ObservesGuidePlate: ViewModifier {
-    let channel: LiveTVPrototypeChannel
+    let channel: LiveTVChannel
     @Environment(\.liveTVGuideOpenObserver) private var observer
     @Environment(\.liveTVGuideStationMarks) private var stationMarks
 
@@ -54,7 +51,7 @@ private struct ObservesGuidePlate: ViewModifier {
 }
 
 private struct ObservesGuideProgramme: ViewModifier {
-    let program: LiveTVPrototypeProgram
+    let program: LiveTVProgram
     @Environment(\.liveTVGuideOpenObserver) private var observer
 
     func body(content: Content) -> some View {
@@ -63,11 +60,11 @@ private struct ObservesGuideProgramme: ViewModifier {
 }
 
 extension View {
-    func observesGuidePlate(_ channel: LiveTVPrototypeChannel) -> some View {
+    func observesGuidePlate(_ channel: LiveTVChannel) -> some View {
         modifier(ObservesGuidePlate(channel: channel))
     }
 
-    func observesGuideProgramme(_ program: LiveTVPrototypeProgram) -> some View {
+    func observesGuideProgramme(_ program: LiveTVProgram) -> some View {
         modifier(ObservesGuideProgramme(program: program))
     }
 }

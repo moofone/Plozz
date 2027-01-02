@@ -16,7 +16,9 @@ final class IPTVTitleMatchTests: XCTestCase {
         }
     }
 
-    private func provider(_ matcher: StubMatcher, root: URL) async throws -> IPTVProvider {
+    private func provider(
+        _ matcher: StubMatcher, root: URL, history: TrackerWatchHistory? = nil
+    ) async throws -> IPTVProvider {
         let movies = """
         [{"stream_id":"1","name":"EN - Rescue  (2022)"},
          {"stream_id":"2","name":"FR - Rescue (2022)"},
@@ -51,9 +53,10 @@ final class IPTVTitleMatchTests: XCTestCase {
         )
         return try IPTVProvider(
             context: .init(session: session, accountID: "account", credentialRevision: .init(),
-                           localMediaContext: .init(accountID: "account", profileID: "fixture", profileNamespace: nil)),
+                           localMediaContext: .init(accountID: "account", profileID: "fixture", profileNamespace: nil),
+                           trackerWatchHistory: history),
             cacheDirectory: root, configuration: IPTVFixture.configuration(),
-            artworkSources: { .default }, titleMatcher: matcher
+            titleMatcher: matcher
         )
     }
 
@@ -90,6 +93,24 @@ final class IPTVTitleMatchTests: XCTestCase {
         XCTAssertEqual(detail.providerIDs["tmdb"], "900")
     }
 
+    /// Tracker watch history replaces the local watch state only; the rest of the item is presented the same.
+    func testMatchesReachItemsWhenATrackerSuppliesWatchHistory() async throws {
+        IPTVFixture.state.reset()
+        defer { IPTVFixture.state.reset() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let provider = try await provider(
+            StubMatcher(["Rescue": .matched(tmdbID: "900")]), root: root, history: TrackerWatchHistory(enabled: true)
+        )
+        addTeardownBlock { await provider.teardown() }
+        _ = try await provider.items(in: "movies", kind: .movie, page: .init(limit: 50))
+        await provider.waitForTitleMatching()
+        let items = try await provider.items(in: "movies", kind: .movie, page: .init(limit: 50)).items
+        let movie = try XCTUnwrap(items.first { $0.id == "movie:1" })
+        XCTAssertEqual(movie.providerIDs["tmdb"], "900")
+        XCTAssertEqual(movie.sourceAccountID, "account")
+    }
+
     func testAMissIsNotSearchedAgainButAnUnavailableAnswerIs() async throws {
         IPTVFixture.state.reset()
         defer { IPTVFixture.state.reset() }
@@ -114,6 +135,33 @@ final class IPTVTitleMatchTests: XCTestCase {
         XCTAssertEqual(later.asked.withLock { $0.count }, searched, "…then searched again.")
     }
 
+    /// Suspension cancels a pass part-way. The titles it left must not wait for the next six-hour slot.
+    func testACancelledPassStartsAgain() async throws {
+        IPTVFixture.state.reset()
+        defer { IPTVFixture.state.reset() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let provider = try await provider(StubMatcher([:]), root: root)
+        addTeardownBlock { await provider.teardown() }
+        let client = await provider.clientForTesting
+        let interrupted = StubMatcher([:])
+        await client.startTitleMatching(interrupted, pause: .seconds(600))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while interrupted.asked.withLock({ $0.isEmpty }), ContinuousClock.now < deadline { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(50))
+        await client.titleMatching?.cancel()
+        await client.waitForTitleMatching()
+
+        let resumed = StubMatcher([:])
+        await client.startTitleMatching(resumed, pause: .zero)
+        await client.waitForTitleMatching()
+        XCTAssertEqual(interrupted.asked.withLock { $0.count }, 1)
+        XCTAssertEqual(resumed.asked.withLock { $0.count }, 3, "Only the titles left are searched.")
+        await client.startTitleMatching(resumed, pause: .zero)
+        await client.waitForTitleMatching()
+        XCTAssertEqual(resumed.asked.withLock { $0.count }, 3, "A finished pass still waits for its interval.")
+    }
+
     /// Guards the Living Room report: a whole-panel pass paged with OFFSET held the IPTV actor, so Live TV never got
     /// past its 150 saved rows. One-row pages still visit every title exactly once.
     func testOneRowPagesVisitEveryTitleOnce() async throws {
@@ -128,5 +176,77 @@ final class IPTVTitleMatchTests: XCTestCase {
         try await client.matchTitles(matcher, pageSize: 1)
         let asked = matcher.asked.withLock { $0.map(\.title) }
         XCTAssertEqual(asked.sorted(), ["Khafaghan", "Nothing Like It", "Qegħdin Sew", "Rescue"])
+    }
+
+    func testCancelledMatchDoesNotStoreTitleMatch() async throws {
+        final class CancellingMatcher: CatalogTitleMatching {
+            private struct Gate {
+                var didStart = false
+                var started: CheckedContinuation<Void, Never>?
+                var didRelease = false
+                var release: CheckedContinuation<Void, Never>?
+            }
+            private let gate = Mutex(Gate())
+
+            func waitUntilStarted() async {
+                await withCheckedContinuation { cont in
+                    let ready = gate.withLock { state -> Bool in
+                        if state.didStart { return true }
+                        state.started = cont
+                        return false
+                    }
+                    if ready { cont.resume() }
+                }
+            }
+
+            func resumeMatch() {
+                let cont = gate.withLock { state -> CheckedContinuation<Void, Never>? in
+                    state.didRelease = true
+                    defer { state.release = nil }
+                    return state.release
+                }
+                cont?.resume()
+            }
+
+            func match(_ query: CatalogTitleQuery) async -> CatalogTitleMatch {
+                let startedCont = gate.withLock { state -> CheckedContinuation<Void, Never>? in
+                    state.didStart = true
+                    defer { state.started = nil }
+                    return state.started
+                }
+                startedCont?.resume()
+                await withCheckedContinuation { cont in
+                    let ready = gate.withLock { state -> Bool in
+                        if state.didRelease { return true }
+                        state.release = cont
+                        return false
+                    }
+                    if ready { cont.resume() }
+                }
+                return .notFound
+            }
+        }
+
+        IPTVFixture.state.reset()
+        defer { IPTVFixture.state.reset() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let provider = try await provider(StubMatcher([:]), root: root)
+        addTeardownBlock { await provider.teardown() }
+        let client = await provider.clientForTesting
+
+        let cancelling = CancellingMatcher()
+        let task = Task { try await client.matchTitles(cancelling) }
+        await cancelling.waitUntilStarted()
+        task.cancel()
+        cancelling.resumeMatch()
+        do {
+            try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+
+        let followUp = StubMatcher([:])
+        try await client.matchTitles(followUp)
+        XCTAssertEqual(followUp.asked.withLock { $0.count }, 4)
     }
 }

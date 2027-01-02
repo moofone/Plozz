@@ -1,13 +1,6 @@
 import Foundation
 
-/// Place names that can stand for a regional channel feed, with the canonical name shown to people ("Montreal" is shown as "Montréal").
-/// One `term|Canonical name|type` per line; type `s` is a state or province, `m` a metropolitan area that covers the city next to it,
-/// `p` any other place. Sources (public lists, nothing taken from provider data): Canadian census metropolitan areas, CRTC broadcast
-/// markets and provinces; the Nielsen designated market areas (210) and their principal cities; US states; the cities of licence of US
-/// television stations (Wikipedia, "List of television stations in the United States by call sign"); feed words (East, West, Pacific).
-/// Also a few provider abbreviations of a place ("CB-Yukon") and misspellings seen in the export ("Mt Verno").
 enum LiveTVPlaceNames {
-    /// The canonical places that can tag a channel (states, provinces, metropolitan areas and cities, not the feed words), sorted.
     static let tagPlaces: [String] = {
         var places = Set<String>()
         for source in [table] + countryTables.values {
@@ -16,7 +9,6 @@ enum LiveTVPlaceNames {
                 if parts.count == 3, parts[2] != "f" { places.insert(String(parts[1])) }
             }
         }
-        // Two spellings of one place ("Tri State", "Tri-State") are one tag; the first in sorted order is its title.
         var seen = Set<String>()
         return places.sorted().filter { seen.insert(LiveTVFilterTagCatalog.regionTagID($0)).inserted }
     }()
@@ -1059,9 +1051,6 @@ Marietta|Marietta|p
 Trinidad|Trinidad|p
 """
 
-    /// French broadcast regions, local news markets, and Outre-Mer territories (France 3 regional editions, BFM local stations,
-    /// La 1ère overseas services). Scoped strictly to French (`FR`) channels so names like "Nice", "Paris", or "Centre" never
-    /// collide with North American or UK channels.
     static let frenchTable = """
 Paris|Paris Île-de-France|p
 Paris IDF|Paris Île-de-France|p
@@ -1160,8 +1149,6 @@ Nouvelle-Caledonie|Nouvelle-Calédonie|s
 Kourou|Guyane|p
 """
 
-    /// Country-scoped broadcast region tables keyed by ISO 3166 alpha-2 code (excluding US/CA, which use `table` above).
-    /// Each table is checked ONLY for channels of that country so names never collide across countries.
     static let countryTables: [String: String] = [
         "FR": frenchTable,
         "GB": ukTable,

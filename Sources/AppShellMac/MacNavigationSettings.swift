@@ -5,17 +5,15 @@ import SwiftUI
 
 extension MacLibrary {
     var navigationLibraries: [AggregatedLibrary] {
-        ([self] + additional).filter(\.active).flatMap { owner in
-            owner.accountLibraries.filter {
-                home.isEnabled($0.key) && !$0.isRetiredCollectionShortcut
-                    && (!$0.library.isMusic || owner.provider is any MusicProvider)
-            }
+        let owners = ([self] + additional).filter(\.active)
+        let entries = owners.flatMap { owner in
+            owner.accountLibraries.filter { !$0.library.isMusic || owner.provider is any MusicProvider }
         }
+        return NavigationRailPlan.includedLibraries(entries, accountIDs: Set(owners.map(\.account.id)),
+                                                    visibility: home.visibility)
     }
 }
 
-/// The editor and the sidebar resolve the same live inventory. Music and Live TV
-/// each have one layout preference, but keep a distinct route for each source.
 @MainActor
 struct MacNavigationPlan {
     typealias Destination = MacBrowser.Destination
@@ -29,9 +27,15 @@ struct MacNavigationPlan {
 
     struct Shortcut: Identifiable {
         let id: String
-        let title: Text
+        let name: SettingsSearchLabel
         let symbol: String
         let rows: [Row]
+        var title: Text {
+            switch name {
+            case .localized(let title): Text(title)
+            case .verbatim(let title): Text(verbatim: title)
+            }
+        }
     }
 
     let navigation: NavigationStyleSettingsModel
@@ -50,52 +54,54 @@ struct MacNavigationPlan {
         let navigation = library.viewer.navigation
         let layout = navigation.libraryLayout
         var items: [String: Shortcut] = [:]
-        func add(_ key: String, _ name: Text, _ symbol: String, _ rows: [Row]) {
+        func add(_ key: String, _ name: SettingsSearchLabel, _ symbol: String, _ rows: [Row]) {
             guard !rows.isEmpty else { return }
             let custom = layout.customName(for: key, homeVisibility: library.home.visibility)
-            items[key] = Shortcut(id: key, title: custom.map { Text(verbatim: $0) } ?? name, symbol: symbol, rows: rows)
+            items[key] = Shortcut(id: key, name: custom.map(SettingsSearchLabel.verbatim) ?? name, symbol: symbol, rows: rows)
+        }
+        func name(_ entry: AggregatedLibrary) -> SettingsSearchLabel {
+            entry.library.localizedTitle.map(SettingsSearchLabel.localized) ?? .verbatim(entry.library.title)
         }
         let hasVideoSource = owners.contains { $0.provider.kind != .subsonic }
         if hasVideoSource || music.isEmpty {
-            add(Key.homeKey, Text("Home"), "house", [.init(id: .home)])
+            add(Key.homeKey, .localized("Home"), "house", [.init(id: .home)])
         }
         if hasVideoSource {
-            add(Key.searchKey, Text("Search"), "magnifyingglass", [.init(id: .search)])
+            add(Key.searchKey, .localized("Search"), "magnifyingglass", [.init(id: .search)])
             if !library.downloadSources.isEmpty {
-                add(Key.downloadsKey, Text("Downloads"), "arrow.down.circle", [.init(id: .downloads)])
+                add(Key.downloadsKey, .localized("Downloads"), "arrow.down.circle", [.init(id: .downloads)])
             }
             if library.hasWatchlist {
-                add(Key.watchlistKey, Text(HomeGlobalRow.watchlist.title), "bookmark", [.init(id: .watchlist)])
+                add(Key.watchlistKey, .localized(HomeGlobalRow.watchlist.title), "bookmark", [.init(id: .watchlist)])
             }
             let live = library.liveTVAccounts
-            add(Key.liveTVKey, Text("Live TV"), "antenna.radiowaves.left.and.right", live.map { owner in
-                Row(id: .live(owner.account.id), title: live.count > 1
-                    ? Text(verbatim: owner.sourceLabel) : nil)
+            add(Key.liveTVKey, .localized("Live TV"), "antenna.radiowaves.left.and.right", live.map { owner in
+                Row(id: .live(owner.account.id), source: live.count > 1 ? owner.sourceLabel : nil)
             })
         }
+        let showLibrarySource = Set(entries.map(\.accountID)).count > 1
         func row(_ entry: AggregatedLibrary, title: Text? = nil) -> Row {
             Row(id: .library(entry.accountID, entry.library.id), title: title,
-                source: owners.count > 1 ? "\(entry.serverName) · \(entry.accountName)" : nil)
+                source: showLibrarySource ? "\(entry.serverName) · \(entry.accountName)" : nil)
         }
-        add(Key.musicKey, Text("Music"), "music.note", music.map {
-            row($0, title: $0.library.displayName)
+        let musicTitle = music.count == 1 ? name(music[0]) : .localized("Music")
+        add(Key.musicKey, musicTitle, "music.note", music.map {
+            row($0, title: music.count > 1 ? $0.library.displayName : nil)
         })
         if video.count > 1 {
-            add(Key.allLibrariesKey, Text(AllLibrariesBrowse.title), "square.stack.3d.up", [.init(id: .allLibraries)])
+            add(Key.allLibrariesKey, .localized(AllLibrariesBrowse.title), "square.stack.3d.up", [.init(id: .allLibraries)])
         }
         for entry in video {
-            add(entry.key, entry.library.displayName, entry.library.navigationSymbolName, [row(entry)])
+            add(entry.key, name(entry), entry.library.navigationSymbolName, [row(entry)])
         }
 
-        // Keep the Mac's existing Watchlist, Live TV and trailing Music section.
-        // Library shortcuts opt in just like iPad; Settings stays in the footer.
         var keys = NavigationDestinationDefaults.iOS(visibleLibraries: video).filter { items[$0] != nil }
         if !music.isEmpty { keys.append(Key.musicKey) }
         let hidden = NavigationDestinationDefaults.iOSAutomaticallyHiddenKeys(available: keys)
             .subtracting([Key.watchlistKey, Key.liveTVKey])
         var sections = navigation.librarySections(available: keys, automaticallyHiddenKeys: hidden)
-        // A synced arrangement can contain only destinations unavailable on this Mac.
-        // Don't write that temporary fallback into the profile.
+        // A synced layout may enable only destinations unavailable on this Mac. Saving the
+        // local fallback would overwrite the viewer's choices.
         if sections.enabled.isEmpty, let first = keys.first {
             sections = OrderedVisibilityList.enabling(first, in: sections)
         }
@@ -106,7 +112,6 @@ struct MacNavigationPlan {
         automaticallyHidden = hidden
         self.sections = sections
         var visible = sections.enabled.compactMap { items[$0] }
-        // A Home tile or a music link can open content without pinning its shortcut.
         if let explicit, let item = sections.disabled.compactMap({ items[$0] }).first(where: {
             $0.rows.contains { $0.id == explicit }
         }) {
@@ -141,16 +146,24 @@ struct MacNavigationPlan {
         guard next != sections, !next.enabled.isEmpty else { return }
         navigation.applyLibrarySections(next, available: available, automaticallyHiddenKeys: automaticallyHidden)
     }
+
+    @discardableResult
+    func move(_ key: String, to target: String, session: MacSession, library: MacLibrary) -> Bool {
+        guard MacNavigationSettings.canEdit(session), session.library === library,
+              library.viewer.navigation === navigation, MacNavigationPlan(library: library).sections == sections,
+              key != target, let from = sections.enabled.firstIndex(of: key),
+              let to = sections.enabled.firstIndex(of: target) else { return false }
+        move(from: IndexSet(integer: from), to: from < to ? to + 1 : to)
+        return true
+    }
 }
 
 struct MacNavigationSettings: View {
     let session: MacSession
 
     static func canEdit(_ session: MacSession) -> Bool {
-        guard let library = session.library, library.active, session.viewer === library.viewer,
-              session.profileID == library.profileID, session.canManageProfiles,
-              session.activeProfile?.isKids == false else { return false }
-        return true
+        guard !session.switchingProfile, let library = session.library, library.active else { return false }
+        return session.viewer === library.viewer && session.activeProfile?.id == library.profileID
     }
 
     var body: some View {
@@ -180,12 +193,16 @@ private struct MacNavigationEditor: View {
     var body: some View {
         Group {
             MacSettingsSection(title: "Show in Sidebar", systemImage: "sidebar.left") {
-                ForEach(plan.visible) { item in
-                    row(item, enabled: true)
-                }
-                .onMove { offsets, destination in
+                MacReorderRows(order: plan.sections.enabled) { key, locale in
+                    guard let item = plan.shortcuts[key] else { return nil }
+                    let title = item.name.resolved(locale: locale)
+                    if item.rows.count == 1, let source = item.rows.first?.source { return "\(title) · \(source)" }
+                    return title
+                } move: { offsets, destination in
                     guard isCurrent, MacNavigationPlan(library: library).sections == plan.sections else { return }
                     plan.move(from: offsets, to: destination)
+                } content: { key in
+                    if let item = plan.shortcuts[key] { row(item, enabled: true) }
                 }
             }
             .macSetting("navigation-order")
@@ -228,8 +245,6 @@ private struct MacNavigationEditor: View {
 
     private func row(_ item: MacNavigationPlan.Shortcut, enabled: Bool) -> some View {
         let key = item.id
-        let first = plan.sections.enabled.first == key
-        let last = plan.sections.enabled.last == key
         func move(_ action: OrderedVisibilityList.Action) {
             guard isCurrent else { return }
             MacNavigationPlan(library: library).apply(action, to: key)
@@ -248,17 +263,11 @@ private struct MacNavigationEditor: View {
             }
             .disabled(enabled && plan.sections.enabled.count == 1)
             .accessibilityIdentifier("navigation-visible-\(key)")
-            Button("Rename", systemImage: "pencil") {
+            MacSettingsIconButton(title: "Rename", systemImage: "pencil") {
                 name = plan.navigation.libraryLayout.customName(for: key, homeVisibility: library.home.visibility) ?? ""
                 renaming = item
             }
-            .labelStyle(.iconOnly).help("Rename").accessibilityHint(item.title)
-            if enabled {
-                Button("Move Up", systemImage: "chevron.up") { move(.moveUp) }
-                    .labelStyle(.iconOnly).help("Move Up").accessibilityHint(item.title).disabled(first)
-                Button("Move Down", systemImage: "chevron.down") { move(.moveDown) }
-                    .labelStyle(.iconOnly).help("Move Down").accessibilityHint(item.title).disabled(last)
-            }
+            .accessibilityHint(item.title)
         }
     }
 }

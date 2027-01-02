@@ -54,6 +54,10 @@ final class IPTVStreamFactsTests: XCTestCase {
         XCTAssertEqual(item.technicalBadges.map(\.accessibilityText), ["4K", "HDR10", "Dolby Digital+ 5.1"])
     }
 
+    func testImpossibleBitrateIsDroppedInsteadOfOverflowing() throws {
+        XCTAssertNil(try Self.episode(#"{"bitrate":"9223372036854775807"}"#).mediaInfo?.bitrate)
+    }
+
     func testStandardDynamicRangeEpisodeReadsItsRealResolution() throws {
         let item = try Self.episode(#"""
         {"bitrate":2198,
@@ -197,7 +201,7 @@ final class IPTVStreamFactsTests: XCTestCase {
         XCTAssertNil(real.mediaInfo?.declaredResolution)
     }
 
-    /// 21 of 1,754 sampled episodes reported the file's embedded cover picture as the video stream.
+    /// Some panels report a file's embedded cover picture as the video stream.
     func testEmbeddedCoverPictureIsNotTheVideo() throws {
         for picture in [
             #"{"codec_name":"png","width":5759,"height":3239}"#,
@@ -247,9 +251,24 @@ final class IPTVStreamFactsTests: XCTestCase {
         var none = IPTVCopySupersession()
         none.add(record("movie:only-avi", tmdb: "8"), isLowGrade: true)
         XCTAssertEqual(none.superseded(), [], "A title's only copy is kept, whatever its grade.")
+
+        var upperItem = MediaItem(id: "movie:upper-mkv", title: "Upper", kind: .movie, libraryID: "movies")
+        upperItem.providerIDs["Tmdb"] = "11"
+        var mixed = IPTVCopySupersession()
+        mixed.add(record("movie:lower-avi", tmdb: "11"), isLowGrade: true)
+        mixed.add(IPTVRecord(item: upperItem), isLowGrade: false)
+        XCTAssertEqual(mixed.superseded(), ["movie:lower-avi"], "Case-variant Tmdb keys must still match")
     }
 
-    /// 101 of 114 sampled episodes tag their audio's language, as `language` or `LANGUAGE`; `und` says nothing.
+    func testEnrichNormalizesUppercaseIMDbIDsAndRejectsMalformedOnes() throws {
+        let movie = try IPTVMapping.listEntry(["stream_id": .text("1"), "name": .text("Matrix")], library: "movies")
+        let upper = IPTVMapping.enrich(movie, with: try Self.object(#"{"imdb_id":"TT0133093"}"#))
+        XCTAssertEqual(upper.item.providerID(.imdb), "tt0133093")
+        let bad = IPTVMapping.enrich(movie, with: try Self.object(#"{"imdb_id":"tt-not-numeric"}"#))
+        XCTAssertNil(bad.item.providerID(.imdb))
+    }
+
+    /// Most episodes tag their audio's language, as `language` or `LANGUAGE`; `und` says nothing.
     func testEpisodeAudioLanguageIsKept() throws {
         let tagged = try Self.episode(#"{"audio":{"codec_name":"aac","channels":2,"tags":{"LANGUAGE":"TUR","title":"Türkçe"}}}"#)
         XCTAssertEqual(tagged.mediaInfo?.audio?.language, "tur")

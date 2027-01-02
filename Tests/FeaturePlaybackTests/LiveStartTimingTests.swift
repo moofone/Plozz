@@ -141,5 +141,62 @@ final class LiveStartTimingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(scope.targetSeconds(), 4)
     }
+
+    @MainActor
+    func testChangingSourceUpdatesBufferAdaptationScopeAndDynamicCushion() async throws {
+        let suite = "LiveStartTimingTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LiveBufferAdaptationStore(defaults: defaults)
+        let scopeA = LiveBufferAdaptationScope(namespace: "profile", sourceID: "source-a", store: store)
+        let scopeB = LiveBufferAdaptationScope(namespace: "profile", sourceID: "source-b", store: store)
+        let outputGroup = LiveChannelOutputGroup()
+        let paneID = UUID()
+        var clock: TimeInterval = 100
+        let engine = LiveEngineSpy()
+        var cushionsSeenAtLoad: [TimeInterval?] = []
+        engine.onLoad = {
+            cushionsSeenAtLoad.append(outputGroup.adaptiveCushionSeconds(for: paneID))
+        }
+        let inputA = LiveChannelInput.stream(url: try XCTUnwrap(URL(string: "https://example.invalid/a.m3u8")), httpHeaders: [:])
+        let inputB = LiveChannelInput.stream(url: try XCTUnwrap(URL(string: "https://example.invalid/b.m3u8")), httpHeaders: [:])
+        let model = LiveChannelPlayerModel(
+            engine: engine, channelID: "a", input: inputA,
+            uptime: { clock }, outputGroup: outputGroup, outputID: paneID,
+            bufferAdaptation: scopeA
+        )
+        defer { model.stop() }
+        await model.start()
+        engine.liveSnapshot.firstFrameReady = true
+        engine.liveSnapshot.phase = .playing
+        model.refreshFromEngine()
+
+        await model.changeSource(channelID: "b", input: inputB, bufferAdaptation: scopeB)
+        engine.liveSnapshot.phase = .playing
+        model.refreshFromEngine()
+        engine.liveSnapshot.phase = .rebuffering
+        model.refreshFromEngine()
+        clock += 3
+        model.refreshFromEngine()
+
+        XCTAssertNil(scopeA.targetSeconds())
+        XCTAssertEqual(scopeB.targetSeconds(), 4)
+        XCTAssertEqual(outputGroup.adaptiveCushionSeconds(for: paneID), 4)
+
+        await model.changeSource(channelID: "a", input: inputA, bufferAdaptation: scopeA)
+        await model.changeSource(channelID: "b", input: inputB, bufferAdaptation: scopeB)
+        XCTAssertEqual(cushionsSeenAtLoad, [nil, nil, nil, 4])
+
+        model.setBufferAdaptation(nil)
+        XCTAssertNil(outputGroup.adaptiveCushionSeconds(for: paneID))
+        clock += 70
+        engine.liveSnapshot.phase = .playing
+        model.refreshFromEngine()
+        engine.liveSnapshot.phase = .rebuffering
+        model.refreshFromEngine()
+        clock += 3
+        model.refreshFromEngine()
+        XCTAssertEqual(scopeB.targetSeconds(), 4)
+    }
 }
 #endif

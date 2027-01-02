@@ -3,12 +3,12 @@ import UIKit
 import XCTest
 
 /// Phase C of the Live TV remote map (`.pi-brief/remote-nav-brief.md`): reminders (G7, I1 reminder part, S1–S5). Drives the production
-/// `LiveTVPrototypeView` (`--live-root-fixture --visual-focus-fixture --live-root-pinned-guide`) with `XCUIRemote` only.
+/// `LiveTVView` (`--live-root-fixture --visual-focus-fixture --live-root-pinned-guide`) with `XCUIRemote` only.
 /// `--live-root-upcoming` gives every channel later programmes ("Evening Highlights", "Late Night Sports Roundup Extended Edition",
 /// "Overnight Replay") on shared start times, and hosts the app's transient toast, whose words are read from `reminder-toast-probe`.
 /// Reminders are UI and session state only: nothing here expects a notification, a persisted reminder or a channel switch.
 ///
-/// Every press asserts the focused identifier; every focused element is also checked against the owner's focus-rendering gate
+/// Every press asserts the focused identifier; every focused element is also checked against the focus-rendering gate
 /// (hard gate check 2): the focus fill sampled across its full width in the screenshot must be uniform (no grey part, no split).
 /// One screenshot per map row's end state is attached (`shot-<row>`), with the trace in `live-tv-reminder-trace`.
 @MainActor
@@ -36,8 +36,9 @@ final class LiveTVReminderRemoteTests: XCTestCase {
     private var trace: [String] = []
     private var app: XCUIApplication!
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipIf(true, "Reminders are hidden until something delivers them (`LiveTVReminders.isAvailable`).")
         continueAfterFailure = false
         trace = []
     }

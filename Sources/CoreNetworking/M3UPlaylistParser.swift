@@ -87,8 +87,8 @@ public struct M3UPlaylistParser: Sendable {
     public static let maximumBytes = 128 * 1_024 * 1_024
     public static let maximumEntries = 100_000
     public static let maximumLineBytes = 64 * 1_024
-    // IPTV generators also emit EXT-X metadata, notably XUI SESSION-DATA.
-    // Recognize actual HLS directives rather than reserving the entire prefix.
+    // IPTV lists can include EXT-X metadata such as XUI SESSION-DATA, so the prefix alone does
+    // not identify an HLS manifest.
     private static let hlsManifestTags: Set<String> = [
         "#EXT-X-TARGETDURATION", "#EXT-X-STREAM-INF", "#EXT-X-MEDIA",
         "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-DISCONTINUITY-SEQUENCE",
@@ -101,15 +101,12 @@ public struct M3UPlaylistParser: Sendable {
         "#EXT-X-PRELOAD-HINT", "#EXT-X-RENDITION-REPORT", "#EXT-X-SKIP",
         "#EXT-X-CONTENT-STEERING"
     ]
-    // Contrast hints must not pull the regression channel catalog into shipping builds.
     private static let darkLogoURLs = Set(
         ["https://i.imgur.com/xP7Ehn8.png"].compactMap { URL(string: $0) }
     )
 
     private let baseURL: URL?
     private let permitsAuthenticationHeaders: Bool
-    /// Whether `tvg-logo` / `logo` attributes are read into `logoURL`. Live TV never draws a playlist provider's logo, so its
-    /// import turns this off and skips the URL parse and the retained URL for every entry.
     private let readsLogos: Bool
 
     public init(baseURL: URL? = nil, permitsAuthenticationHeaders: Bool = false, readsLogos: Bool = true) {
@@ -139,8 +136,6 @@ public struct M3UPlaylistParser: Sendable {
 
     public func makeStream() -> Stream { Stream(parser: self) }
 
-    /// Consumers must drain entries after each bounded input chunk and persist
-    /// them in an index. This mode never accumulates the complete catalogue.
     public func makeCatalogStream() -> Stream { Stream(parser: self, indexesCatalog: true) }
 
     public struct CatalogEntry: Sendable {
@@ -154,8 +149,6 @@ public struct M3UPlaylistParser: Sendable {
         private let parser: M3UPlaylistParser
         private let indexesCatalog: Bool
         private var catalogEntries: [CatalogEntry] = []
-        // Avoid Foundation Data mutation for every byte of large imports.
-        // The existing line cap and separator state remain unchanged.
         private var lineBuffer: [UInt8] = []
         private var lineByteCount = 0
         private var previousByte: UInt8 = 0
@@ -172,7 +165,6 @@ public struct M3UPlaylistParser: Sendable {
         private var headerCatchupCorrection: String?
         private var entryCount = 0
         private var skippedEntryCount = 0
-        /// Films and episodes a live list leaves out: neither channels nor counted against the entry limit.
         private var onDemandCount = 0
         private var fallbackNumber = 0
         private var importedIndexes: [String: Int] = [:]
@@ -245,8 +237,6 @@ public struct M3UPlaylistParser: Sendable {
                 let directive = parser.directive(in: String(decoding: lineBuffer.prefix(64), as: UTF8.self))
                 if !hasPlaylistStart {
                     if indexesCatalog, directive == "#EXTM3U" {
-                        // Optional guide declarations can exceed the line budget;
-                        // they must not reject an otherwise valid channel list.
                         try consumeLine("#EXTM3U")
                         headerCatchupCorrection = "" // Unknown header defaults; require an explicit per-entry correction.
                         PlozzLog.networking.error("IPTV header metadata exceeded the line limit; add a guide URL explicitly")
@@ -334,8 +324,8 @@ public struct M3UPlaylistParser: Sendable {
             }
             guard !line.hasPrefix("#") else { return }
             if !awaitingURL {
-                // Without EXTINF, only an absolute HTTP URL establishes a channel.
-                // Arbitrary text must never become a relative URL from an error page.
+                // Without EXTINF, text from an HTTP error page can parse as a
+                // relative channel URL. Require an absolute HTTP address.
                 guard parser.isAbsoluteHTTPAddress(line) else {
                     if !hasPlaylistStart || entryCount == 0 { throw LiveTVSourceImportError.invalidPlaylist }
                     return
@@ -436,7 +426,6 @@ public struct M3UPlaylistParser: Sendable {
 
         private mutating func countEntry() throws {
             entryCount += 1
-            // This entry may still prove to be a film, so it alone may pass the limit until it is read.
             try checkLimit(M3UPlaylistParser.maximumEntries + 1)
         }
 
@@ -449,8 +438,6 @@ public struct M3UPlaylistParser: Sendable {
 
     private static let fileContainers: Set<String> = ["mkv", "mp4", "avi", "m4v", "mov", "wmv", "mpg", "mpeg", "flv", "webm"]
 
-    /// Whether an entry is a film or episode. What the list states wins; a stored file counts only with a running time, since a
-    /// channel can loop a file.
     static func isOnDemand(attributes: [String: String], url: URL, duration: TimeInterval?) -> Bool {
         for key in ["tvg-type", "type"] {
             switch (attributes[key] ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
@@ -462,7 +449,6 @@ public struct M3UPlaylistParser: Sendable {
         let path = url.path.lowercased()
         if path.contains("/live/") { return false }
         let isFile = fileContainers.contains(url.pathExtension.lowercased())
-        // A channel can stream from a folder named for its genre (`/movie/cinema-one/index.m3u8`); a stored title is a file or a number.
         if path.contains("/movie/") || path.contains("/series/") {
             return isFile || url.deletingPathExtension().lastPathComponent.allSatisfy(\.isNumber)
         }
@@ -530,7 +516,6 @@ public struct M3UPlaylistParser: Sendable {
             let character = text[index]
             if (character == "\"" || character == "'") && !escaped {
                 if quote == character { quote = nil }
-                // Only a value opens a quote; the apostrophe of `group-title=Children's` is text.
                 else if quote == nil, previous == "=" { quote = character }
             }
             if !character.isWhitespace { previous = character }
@@ -563,7 +548,6 @@ public struct M3UPlaylistParser: Sendable {
                 index = text.index(after: index)
             }
             guard index < text.endIndex, text[index] == "=" else {
-                // A bare duration/token must not consume the attribute after it.
                 index = keyEnd
                 continue
             }
@@ -648,7 +632,6 @@ public struct M3UPlaylistParser: Sendable {
 
     private func header(named name: String, value: String) -> (name: String, value: String)? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Scalars, not Characters: "\r\n" is one grapheme and would slip past `contains("\r")`.
         guard !value.isEmpty, value.count <= 4_096,
               !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { return nil }
@@ -679,7 +662,6 @@ public struct M3UPlaylistParser: Sendable {
     }
 
     private func supportedURL(_ text: String, relativeTo baseURL: URL?) -> URL? {
-        // Availability notices are not relative paths, even when Foundation can encode them as one.
         guard text.count <= 16_384,
               !(text.hasPrefix("[") && text.hasSuffix("]")),
               !(!text.contains("://") && LiveTVDiscontinuedChannel.isDiscontinuedNoticeText(text)),

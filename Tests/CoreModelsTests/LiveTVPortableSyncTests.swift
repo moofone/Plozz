@@ -1346,7 +1346,7 @@ final class LiveTVPortableSyncTests: XCTestCase {
             records.merge(batch, uniquingKeysWith: { _, new in new })
         }
         XCTAssertGreaterThan(records.values.reduce(0) { $0 + $1.count }, 64 * 1_024 * 1_024)
-        // Recreate a shipped journal, just beyond 128 MiB in v1 but under budget without Base64.
+        // Base64 pushes this legacy journal over 128 MiB even though its raw payload fits.
         let directory = try journalRecordURL(in: fixture).deletingLastPathComponent()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -2511,6 +2511,20 @@ final class LiveTVPortableSyncTests: XCTestCase {
             try XCTUnwrap(published[recordKey(.channel, "shared").recordName]), key: recordKey(.channel, "shared"))
         XCTAssertEqual(sharedRecord.channel?.number, 1)
         XCTAssertEqual(sharedRecord.channel?.numberAssignedAt, Int(base.timeIntervalSince1970))
+    }
+
+    func testAPlaylistChannelsNumberIsSentOnlyWithItsOtherState() throws {
+        let fixture = try makeFixture()
+        let ids = (0..<3).map { _ in "channel-" + UUID().uuidString.lowercased() }
+        let numbers = LiveTVStableChannelNumbers.empty.assigning(
+            orderedChannelIDs: ids, at: Date(timeIntervalSince1970: 1_800_000_000))
+        try fixture.preferences.save(LiveTVPreferences(favoriteIDs: [ids[1]], stableChannelNumbers: numbers))
+        let records = try fixture.adapter.capture(sourceStore: fixture.sources, fallback: [:])
+        let key = recordKey(.channel, ids[1])
+        XCTAssertEqual(Array(records.keys), [key.recordName])
+        XCTAssertEqual(
+            try LiveTVPortableRecord.decode(XCTUnwrap(records[key.recordName]), key: key).channel?.number, 2)
+        XCTAssertEqual(try fixture.preferences.load().stableChannelNumbers, numbers)
     }
 
     func testStableNumbersStayReservedWhenARecordHasNoNumberOrIsDeleted() throws {

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Xtream list endpoints are unpaged JSON arrays. Retain one object, not the
-/// entire response; punctuation inside quoted strings never changes nesting.
 struct IPTVJSONArrayStream {
     private var started = false
     private var ended = false
@@ -10,8 +8,6 @@ struct IPTVJSONArrayStream {
     private var depth = 0
     private var quoted = false
     private var escaped = false
-    // Native byte storage avoids a Foundation Data mutation for every input byte.
-    // Materialize Data only at the complete-record boundary required by the decoder.
     private var record: [UInt8] = []
     private let maximumRecordBytes = 8 * 1_024 * 1_024
 

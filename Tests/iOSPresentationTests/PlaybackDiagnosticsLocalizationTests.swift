@@ -671,8 +671,6 @@ final class PlaybackDiagnosticsLocalizationTests: XCTestCase {
         attachment.name = "Diagnostics \(locale)"
         attachment.lifetime = .keepAlways
         add(attachment)
-        // Vision downsamples tall or TV-wide panels. Overlapping tiles retain
-        // the rendered font size and complete words in both presentations.
         var lines: [String] = []
         for y in stride(from: 0, to: image.height, by: 1000) {
             for x in stride(from: 0, to: image.width, by: 600) {
@@ -684,7 +682,21 @@ final class PlaybackDiagnosticsLocalizationTests: XCTestCase {
                 let supported = try request.supportedRecognitionLanguages()
                 request.recognitionLanguages = locale == "cs" && supported.contains("cs-CZ") ? ["cs-CZ", "en-US"] : ["en-US"]
                 try VNImageRequestHandler(cgImage: tile).perform([request])
-                lines += (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                let observations = request.results ?? []
+                lines += observations.compactMap { $0.topCandidates(1).first?.string }
+                for observation in observations where observation.topCandidates(1).first?.string.hasPrefix("Local ") == true {
+                    let box = observation.boundingBox
+                    let rect = CGRect(x: box.minX * CGFloat(tile.width), y: (1 - box.maxY) * CGFloat(tile.height),
+                                      width: box.width * CGFloat(tile.width), height: box.height * CGFloat(tile.height))
+                    let crop = try XCTUnwrap(tile.cropping(to: rect.insetBy(dx: -8, dy: -8)))
+                    let enlarged = CIImage(cgImage: crop).applyingFilter(
+                        "CILanczosScaleTransform", parameters: [kCIInputScaleKey: 3]
+                    )
+                    for image in [enlarged, enlarged.applyingFilter("CIColorInvert")] {
+                        try VNImageRequestHandler(ciImage: image).perform([request])
+                        lines += (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                    }
+                }
             }
         }
         return lines.joined(separator: " ")

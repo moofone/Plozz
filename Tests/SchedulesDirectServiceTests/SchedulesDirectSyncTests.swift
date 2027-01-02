@@ -148,6 +148,15 @@ final class SchedulesDirectSyncTests: XCTestCase {
         XCTAssertEqual(saved.days["S1"]?["2027-01-15"]?.programs.map(\.programID), ["NOW"])
         XCTAssertEqual(Set(saved.programs.keys), ["NOW"])
 
+        // The last day in the window keeps its evening: its unchanged MD5 would never bring those programmes back.
+        let lastDay = String(iso(now.addingTimeInterval(72 * 3600)).prefix(10))
+        cache.days["S1"] = [lastDay: SchedulesDirectCachedDay(md5: "b", programs: [
+            SchedulesDirectScheduleProgram(programID: "EVENING", airDateTime: lastDay + "T23:30:00Z", duration: 1800, md5: "x")
+        ])]
+        cache.programs = ["EVENING": .init(programID: "EVENING")]
+        let edge = try store.save(cache, accountKey: "k3", now: now)
+        XCTAssertEqual(edge.days["S1"]?[lastDay]?.programs.map(\.programID), ["EVENING"])
+
         var tiny = SchedulesDirectCacheLimits()
         tiny.maxBytes = 2_000
         var big = SchedulesDirectGuideCache()

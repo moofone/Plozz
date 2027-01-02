@@ -249,7 +249,7 @@ final class TraktHistoryExportAdapter {
         for namespace in namespaces {
             guard let value = item.providerID(namespace) else { continue }
             if namespace == .imdb {
-                if value.range(of: #"\Att[0-9]{1,16}\z"#, options: .regularExpression) != nil { return ("imdb", value) }
+                if let imdb = item.canonicalIMDbID(.imdb), imdb.count <= 18 { return ("imdb", imdb) }
             } else if let id = Int(value), id > 0 {
                 return (namespace.rawValue, String(id))
             }

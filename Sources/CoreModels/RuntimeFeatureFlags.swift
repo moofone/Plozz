@@ -4,14 +4,9 @@ public enum RuntimeFeatureFlag: String, CaseIterable, Codable, Hashable, Sendabl
     case universalWatchlist
     case wetrakr
     case offlineMode
-    /// Schedules Direct guide-data account. Off in release builds until the
-    /// provider approves Plozz in writing; on in DEBUG builds for research.
     case schedulesDirect
 }
 
-/// Typed runtime rollout values shared by both application shells. The flag
-/// controls exposure and integration only; durable content stores never read
-/// it, so disabling the feature cannot erase local state.
 public struct RuntimeFeatureFlags: Codable, Hashable, Sendable {
     private var enabled: Set<RuntimeFeatureFlag>
 

@@ -27,9 +27,8 @@ public enum PlayerTouchLevel: Equatable, Sendable {
 
 public struct PlayerTouchLevelFeedback: Equatable, Sendable {
     public let kind: PlayerTouchLevel
-    /// Nil means this output cannot currently be adjusted.
     public let value: Double?
-    /// Points dragged past a limit: positive above full, negative below zero.
+    /// Overshoot is in drag points, positive above full and negative below zero.
     public let overshoot: Double
     public let isDragging: Bool
     public let isDirectInteraction: Bool
@@ -78,14 +77,12 @@ struct PlayerTouchLevelDrag {
             lastFeedbackValue = value
             return .limit
         }
-        // Measure from the last tick so small reversals around a boundary cannot buzz.
         guard abs(value - lastFeedbackValue) >= 0.05 else { return nil }
         lastFeedbackValue = value
         return .step
     }
 }
 
-/// Keeps rapid taps relative to the requested position, not a lagging playback clock.
 @MainActor
 @Observable
 public final class PlayerTouchGestureState {
@@ -100,7 +97,8 @@ public final class PlayerTouchGestureState {
 
     public init() {}
 
-    public var isActive: Bool { skip != nil || boostRate != nil || isPinching || level != nil }
+    public var isAdjustingTabletopLevel = false
+    public var isActive: Bool { skip != nil || boostRate != nil || isPinching || level != nil || isAdjustingTabletopLevel }
 
     public func showLevel(
         _ kind: PlayerTouchLevel, value: Double?, overshoot: Double = 0, isDirectInteraction: Bool = false

@@ -2,7 +2,6 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// Verifies catalog candidates against the current viewer's live library records.
 package struct HeroLibraryResolver: Sendable {
     private struct LookupKey: Hashable, Sendable {
         let accountID: String
@@ -33,7 +32,6 @@ package struct HeroLibraryResolver: Sendable {
         self.allowsDiscovery = allowsDiscovery
     }
 
-    /// Reuses the same live identity verification for dedicated discovery feeds.
     package func resolveLibrarySources(
         in candidates: [MediaItem], hideWatched: Bool = false,
         visibility: HomeLibraryVisibility = .default
@@ -58,8 +56,6 @@ package struct HeroLibraryResolver: Sendable {
             var sources = identitySources(item)
             if sources.isEmpty, canVerifyPremiere, item.kind == .series,
                item.productionYear != nil, item.releaseDate != nil {
-                // A bad series year can hide a correct ID. A yearless lookup is
-                // only a lead: the live series AND its first episode must agree.
                 var probe = item
                 probe.productionYear = nil
                 sources = identitySources(probe).filter {
@@ -91,10 +87,11 @@ package struct HeroLibraryResolver: Sendable {
             guard !Task.isCancelled else { return [] }
             var owned: [MediaItem] = []
             for key in references[index] {
-                guard let record = resolved[key], let account = accountsByID[key.accountID] else { continue }
+                guard var record = resolved[key], let account = accountsByID[key.accountID] else { continue }
                 guard record.id == key.itemID,
                       record.kind == item.kind,
                       record.locallyValidatedPlayableSource,
+                      !record.opensExternalSource, !record.isUpcomingUnaired, !record.isTrailer, !record.isExtra,
                       HeroDiscoveryIdentityVerification.matches(item, record),
                       !owned.contains(where: {
                           HeroDiscoveryIdentityVerification.hasConflictingStrongIdentity($0, record)
@@ -107,6 +104,22 @@ package struct HeroLibraryResolver: Sendable {
                     visibility: visibility
                 )
                 guard library.isEligible else { continue }
+                if case .streamPointer = record.filePresentationEvidence, record.kind == .movie {
+                    guard !Task.isCancelled, await allowsDiscovery() else { return [] }
+                    do {
+                        let playable = try await account.provider.playbackItem(id: key.itemID)
+                        guard playable.id == record.id, playable.kind == record.kind,
+                              playable.locallyValidatedPlayableSource, !playable.opensExternalSource,
+                              !playable.versions.isEmpty,
+                              !HeroDiscoveryIdentityVerification.hasConflictingStrongIdentity(record, playable) else { continue }
+                        record.versions = playable.versions
+                        record.filePresentationEvidence = playable.filePresentationEvidence
+                    } catch {
+                        guard !Task.isCancelled else { return [] }
+                        PlozzLog.app.error("Discovery could not verify the movie's playback inventory.")
+                        continue
+                    }
+                }
                 if requiresPremiereProof.contains(index) {
                     let title = MediaItemIdentity.normalizedTitle(item.title)
                     guard !title.isEmpty, title == MediaItemIdentity.normalizedTitle(record.title),
@@ -137,8 +150,6 @@ package struct HeroLibraryResolver: Sendable {
             merged.discoverySources = HeroDiscoverySource.normalized(
                 merged.discoverySources + item.discoverySources
             )
-            // Filling presentation may copy discovery availability into a nil
-            // field. Live library proof, not a global availability flag, owns it.
             merged.availability = nil
             merged.downloadProgress = nil
             merged.hasRequestDownloadActivity = nil
@@ -169,7 +180,9 @@ package struct HeroLibraryResolver: Sendable {
                 group.addTask {
                     do {
                         try Task.checkCancellation()
-                        let item = try await provider.item(id: key.itemID)
+                        let item = try await HomeRecommendationScope.$isPreparingHero.withValue(true) {
+                            try await provider.item(id: key.itemID)
+                        }
                         try Task.checkCancellation()
                         return LookupResult(key: key, item: item, failed: false)
                     } catch {
@@ -237,17 +250,14 @@ package struct HeroLibraryResolver: Sendable {
         if let libraryID = record.libraryID {
             return (visibility.isEnabled("\(key.accountID):\(libraryID)"), libraryID)
         }
-        // Sparse detail payloads may omit their library. Keep known provenance
-        // from the index or this exact copy's self-ref; a foreign copy's visible
-        // library must not make a disabled local copy eligible.
+        // Sparse detail responses may omit library IDs. Another copy's visible library must
+        // not qualify a copy from a disabled library.
         let selfLibraries = record.sources.filter {
             $0.accountID == key.accountID && $0.itemID == key.itemID
                 && ($0.kind == nil || $0.kind == record.kind)
         }.compactMap(\.libraryID)
         let known = selfLibraries.isEmpty ? indexedLibraries : Set(selfLibraries)
         guard !known.isEmpty else {
-            // An unrestricted account needs no library proof. Once any of its
-            // libraries is disabled, unknown provenance cannot safely earn Play.
             let requiresProvenance = visibility.disabledKeys.contains {
                 $0.hasPrefix("\(key.accountID):")
             }
@@ -270,8 +280,6 @@ package struct HeroLibraryResolver: Sendable {
         owned.downloadProgress = nil
         owned.hasRequestDownloadActivity = nil
         owned.hasBeenPlayed = record.hasBeenPlayed || record.isPlayed
-        // Neither the index's resume positions nor refs carried by a provider
-        // response may import another account/profile's cached watch state.
         owned.sources = [MediaSourceRef(
             accountID: account.account.id,
             itemID: record.id,
@@ -298,8 +306,8 @@ package struct HeroLibraryResolver: Sendable {
             || owned.fallbackArtworkURL != nil || owned.artworkSelections.contains {
                 ($0.placement == .homeHero || $0.placement == .detailBackdrop) && !$0.references.isEmpty
             }
-        // An external heroBackdropURL outranks a server's plain backdropURL in
-        // rendering, even though filling the nil field looks like a harmless fill.
+        // A donor's heroBackdropURL takes precedence over the server's backdropURL even
+        // when it only fills a nil field.
         if hasServerBackdrop {
             donor.heroBackdropURL = nil
             donor.backdropURL = nil
@@ -329,8 +337,6 @@ package struct HeroLibraryResolver: Sendable {
     }
 }
 
-/// Recovers only curated hero titles missing from the index, never the full
-/// Discovery candidate feed. Search suggestions still require live verification.
 package func makeHeroLibraryTargetResolver(
     in accounts: [ResolvedAccount],
     identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
@@ -384,8 +390,6 @@ package func makeHeroLibraryTargetResolver(
                         )
                         return verified.first(where: \.locallyValidatedPlayableSource)
                     }
-                    // Each account shares one budget across title variants and
-                    // verification. A slow account cannot erase a verified peer.
                     let deadline = DispatchWorkItem { lookup.cancel() }
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4, execute: deadline)
                     let result = await withTaskCancellationHandler {

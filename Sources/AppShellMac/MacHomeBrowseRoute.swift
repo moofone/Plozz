@@ -4,7 +4,6 @@ import HomeBrowseKit
 import SharedRendering
 import SwiftUI
 
-/// The navigation path owns the traversal, including while a title is open.
 @MainActor @Observable
 final class MacHomeBrowseRoute: Hashable {
     nonisolated static func == (lhs: MacHomeBrowseRoute, rhs: MacHomeBrowseRoute) -> Bool { lhs === rhs }
@@ -31,7 +30,8 @@ final class MacHomeBrowseRoute: Hashable {
               session.profileID == library.profileID else { return nil }
         let visibility = library.home.visibility
         let owner = row.choice.library?.accountID ?? row.choice.serverRow?.accountID
-        let accounts = library.customRowAccounts.filter { owner == nil || $0.account.id == owner }
+        let sources = row.id == .global(.watchlist) ? library.customRowAccounts : library.serverFeedAccounts
+        let accounts = sources.filter { owner == nil || $0.account.id == owner }
         guard !accounts.isEmpty, visibility.isHomeRowVisible(row.choice) else { return nil }
         if let server = row.choice.serverRow,
            !HomeServerRow.plannedDefinitions(accounts: accounts, visibility: visibility).contains(server) { return nil }
@@ -69,7 +69,6 @@ final class MacHomeBrowseRoute: Hashable {
 
     func visibleItems(_ items: [MediaItem], in library: MacLibrary) -> [MediaItem] {
         guard model.scopeIsCurrent else { return [] }
-        // Explicit saves and account-wide history are not library discovery.
         let candidates = accountWide ? items : library.visibleSearchItems(items)
         return candidates.filter {
             let catalog = rowID == .global(.watchlist) && $0.watchlistAliasID != nil && !$0.locallyValidatedPlayableSource

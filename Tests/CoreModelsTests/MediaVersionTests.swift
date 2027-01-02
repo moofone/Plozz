@@ -1,9 +1,34 @@
 import XCTest
 @testable import CoreModels
 
-/// Tests for the `MediaVersion` value type, its labels, device-compatibility
-/// prediction, and the smart "recommended selection" used as the picker default.
 final class MediaVersionTests: XCTestCase {
+
+    func testVersionDisplayIsIndependentOfSelectionAndDefaultsToStandard() throws {
+        var settings = try JSONDecoder().decode(PlaybackSettings.self, from: Data("{}".utf8))
+        XCTAssertFalse(settings.useServerVersionFormatting)
+        settings.versionSelectionMode = .automatic
+        settings.useServerVersionFormatting = true
+        let restored = try JSONDecoder().decode(PlaybackSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertTrue(restored.useServerVersionFormatting)
+        XCTAssertEqual(restored.versionSelectionMode, .automatic)
+    }
+
+    func testServerFormattingPreservesDescriptionAlongsideStandardFilename() {
+        let description = "🔥 4K UHD\nAudio: English / French\n📁 Movie.mkv\n  Ready"
+        let row = MediaVersion.PickerPresentation(.init(id: "one", name: description, fileName: "Movie.mkv", height: 2160))
+        XCTAssertEqual(row.serverDescription, description)
+        XCTAssertEqual(row.releaseName, "Movie.mkv")
+        XCTAssertFalse(row.badges.isEmpty)
+    }
+
+    func testServerFormattingFallsBackForLocatorsOrMissingDescription() {
+        for name in [" ", "Movie.mkv", "/library/film", "4K\nhttps://example.org/a?token=test", "4K\nfile_name=Film",
+                     "4K\n" + String(repeating: "a", count: 64)] {
+            let row = MediaVersion.PickerPresentation(.init(id: "one", name: name, fileName: "Film.mkv", height: 1080))
+            XCTAssertNil(row.serverDescription)
+            XCTAssertEqual(row.releaseName, "Film.mkv")
+        }
+    }
 
     // MARK: - Labels
 
@@ -67,8 +92,6 @@ final class MediaVersionTests: XCTestCase {
                        ["4K", "Dolby Vision", "Dolby Digital+", "Dolby Atmos"])
         XCTAssertEqual(dovi.technicalBadges[1].detail, "HDR10")
 
-        // A 720p SDR stereo version should emit just 720p · SDR — no audio
-        // headline, no HDR badges, and channels < 6 are not surfaced.
         let sd = MediaVersion(
             id: "2",
             width: 1280,
@@ -100,15 +123,9 @@ final class MediaVersionTests: XCTestCase {
         XCTAssertTrue(derived.displayLabel?.contains("HDR10") == true)
         XCTAssertTrue(derived.displayLabel?.contains("12 GB") == true)
 
-        // A name that names a source-quality token now surfaces that token (the
-        // edition/source recovery the picker needs) rather than echoing the raw
-        // release string verbatim.
         XCTAssertEqual(MediaVersion(id: "2", name: "Bluray Remux").displayLabel, "Remux")
-        // A name with no recognised edition/source/quality still falls back whole.
         XCTAssertEqual(MediaVersion(id: "2b", name: "Server Copy").displayLabel, "Server Copy")
 
-        // No facts and no name: displayLabel is nil — the caller supplies its
-        // own "Version" copy fallback rather than us baking English in here.
         XCTAssertNil(MediaVersion(id: "3").displayLabel)
     }
 
@@ -259,6 +276,10 @@ final class MediaVersionTests: XCTestCase {
              [MediaBadge("DTS", style: .dts, detail: "7.1"), MediaBadge("DTS:X", style: .dts)]),
             (.init(id: "dts", audioCodec: "dts", audioChannels: 8, audioProfile: "DTS-HD MA"),
              [MediaBadge("DTS-HD MA", style: .dts, detail: "7.1")]),
+            (.init(id: "master-x", audioCodec: "dca", audioChannels: 8, audioProfile: "MA + DTS:X"),
+             [MediaBadge("DTS-HD MA", style: .dts, detail: "7.1"), MediaBadge("DTS:X", style: .dts)]),
+            (.init(id: "hra", audioCodec: "dts", audioChannels: 7, audioProfile: "HRA"),
+             [MediaBadge("DTS-HD", style: .dts, detail: "6.1")]),
             (.init(id: "aac", audioCodec: "aac", audioChannels: 6),
              [MediaBadge("AAC", style: .audio, detail: "5.1")]),
             (.init(id: "channels", audioChannels: 6), [MediaBadge("5.1", style: .audio)])
@@ -865,14 +886,11 @@ final class MediaVersionTests: XCTestCase {
     }
 
     func testCompatibilityDirectPlayForSupportedH264AAC() {
-        // h264 + SDR + AAC is universally decodable on any Apple TV 4K.
         let v = MediaVersion(id: "1", height: 1080, videoCodec: "h264", videoRange: "SDR", audioCodec: "aac")
         XCTAssertEqual(v.compatibility(with: .default), .directPlay)
     }
 
     func testCompatibilityTranscodeWhenHDRUnsupported() {
-        // Dolby Vision falls outside the default native profile. The provider or
-        // Plozzigen may still handle it without a server transcode.
         let dovi = MediaVersion(id: "1", height: 2160, videoCodec: "hevc", videoRange: "DOVI", audioCodec: "aac")
         XCTAssertEqual(dovi.compatibility(with: .default), .transcode)
 
@@ -904,7 +922,6 @@ final class MediaVersionTests: XCTestCase {
     }
 
     func testRecommendedSelectionPrefersDirectPlayUHDWhenCapable() {
-        // Usable HDR and higher resolution favor this supported input.
         let versions = [
             MediaVersion(id: "4k", height: 2160, videoCodec: "hevc", videoRange: "DOVI", audioCodec: "aac"),
             MediaVersion(id: "1080", height: 1080, videoCodec: "h264", videoRange: "SDR", audioCodec: "aac")
@@ -913,7 +930,6 @@ final class MediaVersionTests: XCTestCase {
     }
 
     func testRecommendedSelectionFallsBackToServerDefaultWhenNoneDirectPlay() {
-        // Device can't HEVC-decode anything offered → fall back to server default.
         let caps = MediaCapabilities(supportsHEVC: false)
         let versions = [
             MediaVersion(id: "a", height: 2160, videoCodec: "hevc", videoRange: "SDR", audioCodec: "aac"),

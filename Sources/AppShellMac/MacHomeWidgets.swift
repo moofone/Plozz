@@ -38,10 +38,15 @@ extension MacSession {
         if visibility.isGlobalRowEnabled(.upcoming), let confirmed = model.confirmedReleases, !model.isLoading,
            model.scopeKey == root.releaseScope {
             let episodes = visibility.isGlobalRowEnabled(.continueWatching) ? root.continuing : []
-            upcoming = UpcomingHomeReleases(confirmed, hiddenTitles: model.hiddenTitles, continuingEpisodes: episodes)
+            upcoming = UpcomingHomeReleases(model.excludingDroppedShows(confirmed), hiddenTitles: model.hiddenTitles,
+                                            continuingEpisodes: episodes)
                 .releases(including: visibility.upcomingCategories(for: .global(.upcoming)))
         }
-        return .init(scope: scope, watching: root.feeds.confirmedWatching(in: root), upcoming: upcoming,
+        let dropped = DroppedShowsModel.shared
+        let watching = root.feeds.confirmedWatching(in: root).map { items in
+            dropped.hasDroppedShows ? items.filter { !dropped.isDropped($0) } : items
+        }
+        return .init(scope: scope, watching: watching, upcoming: upcoming,
                      language: (root.viewer.appLanguage.locale ?? .current).identifier, visibility: visibility)
     }
 
@@ -67,7 +72,6 @@ extension MacSession {
     }
 }
 
-/// Observe Home separately from the browser so artwork and progress updates don't rebuild its navigation stacks.
 struct MacWidgetPublication: View {
     let session: MacSession
     @Environment(\.scenePhase) private var phase
@@ -75,14 +79,13 @@ struct MacWidgetPublication: View {
     var body: some View {
         let scope = session.homeWidgetScope
         let root = session.library
-        // Derive the task ID from the viewer, not the grant written by onChange.
-        // A transient nil between scopes can drop the replacement task in the same frame.
+        // Key the task by viewer, not by the grant that onChange writes. A transient nil
+        // during a scope change can suppress the replacement task in the same frame.
         let input: HomeWidgetPublisher.Input? = if let scope, let root {
             session.widgetInput(in: root, scope: scope)
         } else { nil }
         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             .onChange(of: scope, initial: true) {
-                // A cold widget tap can arrive before the synchronous session restore.
                 if session.store != nil { session.homeWidgets.authorize(scope) }
             }
             .onChange(of: phase) {

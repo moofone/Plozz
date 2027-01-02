@@ -212,6 +212,25 @@ final class LiveTVGuideRefreshCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.isRefreshing)
     }
 
+    func testAManualRequestAfterTheTimerLeftStartsItsOwnRun() async {
+        let provider = Provider()
+        let coordinator = coordinator(provider)
+        // Changing the update interval restarts the timer: its waiter leaves while the server is still answering.
+        let timer = Task { await coordinator.refresh(.scheduled) }
+        await provider.waitUntilStarted()
+        timer.cancel()
+        let timerResult = await timer.value
+        XCTAssertNil(timerResult)
+        let manual = Task { await coordinator.refresh(.manual) }
+        await settle()
+        await provider.release()
+        let result = await manual.value
+        XCTAssertEqual(result?.transferredAccountIDs, ["iptv"])
+        let triggers = await provider.triggers
+        XCTAssertEqual(triggers, [.scheduled, .manual])
+        XCTAssertFalse(coordinator.isRefreshing)
+    }
+
     func testAuthorizationChangeRetiresTheRunWithoutAHookOrAResult() async {
         let provider = Provider()
         let coordinator = coordinator(provider)

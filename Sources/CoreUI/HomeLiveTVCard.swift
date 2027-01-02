@@ -11,6 +11,8 @@ private struct HomeLiveTVSelectionKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
+    @Entry var isPreparingHomeLiveTV = false
+
     var homeLiveTVSnapshot: HomeLiveTVSnapshot {
         get { self[HomeLiveTVSnapshotKey.self] }
         set { self[HomeLiveTVSnapshotKey.self] = newValue }
@@ -21,8 +23,6 @@ public extension EnvironmentValues {
     }
 }
 
-/// An intentionally non-VOD card: a channel logo, never a playback
-/// preview. The broadcast badge makes its one-press tune behavior explicit.
 public struct HomeLiveTVCard: View {
     public let channel: HomeLiveTVChannel
     public let width: CGFloat

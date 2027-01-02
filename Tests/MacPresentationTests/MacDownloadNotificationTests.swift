@@ -345,6 +345,27 @@ final class MacDownloadNotificationTests: XCTestCase {
         var path = NavigationPath()
     }
 
+    private struct DownloadsFixture: View {
+        let source: MacDownloads
+        @Binding var path: NavigationPath
+        let stack = UUID()
+
+        var body: some View {
+            NavigationSplitView(columnVisibility: .constant(.detailOnly)) {
+                Color.clear.toolbar(removing: .sidebarToggle)
+            } detail: {
+                NavigationStack(path: $path) {
+                    MacDownloadsView(downloads: source)
+                }
+                .environment(\.macBrowserPath, $path)
+            }
+            .background {
+                MacPageBackground()
+                MacPageTransition(stack: stack, depth: path.count)
+            }
+        }
+    }
+
     private func back(_ window: NSWindow) throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command,
@@ -566,7 +587,6 @@ final class MacDownloadNotificationTests: XCTestCase {
         last.snapshot.artworkFileName = "still.tiff"
         last.versionLabel = "Hidden finale"
         try await pin(last, title: "The Crossing", hue: 180, status: .downloading, episode: 2)
-        // The first episode names a missing file. The second has a spoiler still and a safe orange poster.
         let firstCover = try storage.pinnedFolderURL(forKey: first.identityKey).appending(path: "cover.tiff")
         let hiddenStill = try storage.pinnedFolderURL(forKey: last.identityKey).appending(path: "still.tiff")
         try FileManager.default.moveItem(at: firstCover, to: hiddenStill)
@@ -578,10 +598,7 @@ final class MacDownloadNotificationTests: XCTestCase {
         owner.viewer.appearance.theme = .dark
         owner.viewer.appearance.gradientEnabled = true
         @Bindable var navigation = DownloadNavigation()
-        let path = $navigation.path
-        let host = NSHostingView(rootView: NavigationStack(path: path) { MacDownloadsView(downloads: source) }
-            .environment(\.macBrowserPath, path)
-            .background { MacPageBackground() }
+        let host = NSHostingView(rootView: DownloadsFixture(source: source, path: $navigation.path)
             .environment(session).macAppearance(owner.viewer.appearance)
             .environment(\._accessibilityReduceMotion, false))
         host.sizingOptions = []
@@ -644,26 +661,22 @@ final class MacDownloadNotificationTests: XCTestCase {
         try XCTUnwrap(window.attachedSheet).cancelOperation(nil)
         try await waitForSheet(window, open: false)
         XCTAssertTrue(navigation.path.isEmpty)
-        // Both headings start at the same inset. A cut never moves their leading edge.
+        var hit = host.hitTest(host.convert(show, from: nil))
+        while let view = hit, !(view.superview is NSSplitView) { hit = view.superview }
+        let column = try XCTUnwrap(hit?.layer)
         func checkTransition() async throws {
             let deadline = ContinuousClock.now + .seconds(3)
-            var moved = false
+            var blended = false
             while ContinuousClock.now < deadline {
-                let frame = try renderedShelf(host)
-                let scale = window.backingScaleFactor
-                let left = Int(MacPageLayout.inset * scale)
-                let edge = try (left..<(left + Int(32 * scale))).first { x in
-                    try stride(from: Int(40 * scale), to: Int(98 * scale), by: 2).contains { y in
-                        try XCTUnwrap(frame.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)).brightnessComponent > 0.5
-                    }
-                }
-                if let edge {
-                    if edge > left + Int(5 * scale) { moved = true }
-                    else if moved { return }
-                }
+                if let fade = column.animation(forKey: kCATransition) as? CATransition,
+                   fade.beginTime == 0 || column.convertTime(CACurrentMediaTime(), from: nil) < fade.beginTime + fade.duration {
+                    XCTAssertEqual(fade.type, .fade)
+                    XCTAssertTrue(CATransform3DIsIdentity(try XCTUnwrap(column.presentation()).sublayerTransform))
+                    blended = true
+                } else if blended { return }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTFail("The Downloads page did not animate into its final position")
+            XCTFail("The Downloads page did not finish dissolving")
         }
         try queueClick(window, at: show)
         try await checkTransition()

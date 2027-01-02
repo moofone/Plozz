@@ -14,8 +14,6 @@ struct PlozziOSHomeEditSession {
     var isEntering: Bool { entrance != nil }
 }
 
-/// Settings pauses Home loading. Render the same editor against its current
-/// snapshot without mounting another feed or replacing the active tab's stack.
 struct PlozziOSSettingsHomeEditor: View {
     let appModel: PlozziOSAppModel
     let parentalAccess: Bool
@@ -46,7 +44,7 @@ struct PlozziOSSettingsHomeEditor: View {
             ) { _ in
                 if let finish { finish() } else { dismiss() }
             }
-            .id(appModel.homeModelKey)
+            .id(appModel.homeCatalogKey)
             .task(id: scope) {
                 if content.libraries.isEmpty, appModel.visibleNavigationLibraries.isEmpty {
                     await appModel.refreshNavigationLibraries()
@@ -61,8 +59,6 @@ struct PlozziOSSettingsHomeEditor: View {
     }
 }
 
-/// The live feed can omit empty rows and can be shuffled. Edits always address
-/// the complete manual arrangement, including choices discovered by Add row.
 struct PlozziOSHomeEditRows {
     let choices: [HomeRowChoice]
     let sections: OrderedVisibilityList.Sections<HomeRowID>
@@ -75,8 +71,6 @@ struct PlozziOSHomeEditRows {
         var seen = Set<HomeRowID>()
         var available = (home.availableChoices(in: visibility) + inventory.availableChoices(in: visibility))
             .filter { seen.insert($0.id).inserted }
-        // The live feed stops fetching an unselected recommendation. Keep its
-        // identity for Undo even if that was its only entry in the catalog.
         if let removedChoice, removedChoice.id.libraryKind == .hubs,
            let key = removedChoice.id.libraryKey, visibility.isEnabled(key), !seen.contains(removedChoice.id) {
             available.append(removedChoice)
@@ -107,6 +101,7 @@ struct PlozziOSHomeEditor: View {
     let content: HomeViewModel.Content
     let presentations: [HomePresentationRow]
     let heroItem: MediaItem?
+    var rowMotion: Namespace.ID? = nil
     let done: (HomeRowID?) -> Void
 
     private enum Sheet: Hashable, Identifiable {
@@ -125,6 +120,7 @@ struct PlozziOSHomeEditor: View {
     }
 
     @Environment(\.themePalette) private var palette
+    @Environment(\.plozziOSUsesVerticalToolbar) private var usesVerticalToolbar
     @Environment(\.plozzMetrics) private var metrics
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -168,7 +164,12 @@ struct PlozziOSHomeEditor: View {
         let loadID = session.isEntering ? nil : HomeSectionCatalogModel.loadID(
             libraries: libraries, accounts: accounts, visibility: visibility
         )
-        positionedEditor(rows)
+        GeometryReader { proxy in
+            positionedEditor(rows)
+                .homeRailViewport(
+                    width: proxy.size.width, toolbarInset: usesVerticalToolbar ? proxy.safeAreaInsets.trailing : 0, editing: true
+                )
+        }
         .onAppear {
             guard let request = searchRequest, !request.revealed else { return }
             switch request.targetID {
@@ -196,9 +197,15 @@ struct PlozziOSHomeEditor: View {
             ToolbarItem(placement: .topBarLeading) {
                 let hasExisting = !rows.sections.disabled.isEmpty || session.isEntering || inventory.isLoading
                     || !inventory.libraryFailures.isEmpty || !inventory.serverFailures.isEmpty
-                let addLabel = HStack(spacing: 6) {
-                    Image(systemName: "plus").accessibilityHidden(true)
-                    Text("Add row")
+                let addLabel = Group {
+                    if usesVerticalToolbar {
+                        Label("Add row", systemImage: "plus").labelStyle(.iconOnly)
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus").accessibilityHidden(true)
+                            Text("Add row")
+                        }
+                    }
                 }
                 .font(.body.weight(.medium))
                 Group {
@@ -226,6 +233,7 @@ struct PlozziOSHomeEditor: View {
                 }
                 .accessibilityIdentifier("home-edit-add")
             }
+            .plozziOSPageActions()
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Home options", systemImage: "slider.horizontal.3") { sheet = .options }
                     .accessibilityIdentifier("home-edit-options")
@@ -283,7 +291,6 @@ struct PlozziOSHomeEditor: View {
         let target = revealRow.flatMap { rows.sections.enabled.contains($0) ? $0 : nil }
         return ScrollViewReader { scroll in
             editor(rows, onContentHeightChange: {
-                // The lazy stack replaces estimated heights as distant rows mount.
                 if let target, target == addedRow { scroll.scrollTo(target, anchor: .center) }
             })
                 .onChange(of: visibleLanding) { _, id in
@@ -375,9 +382,10 @@ struct PlozziOSHomeEditor: View {
                 .padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
                 .padding(.top, HomeEditCardLayout.gap)
                 .padding(.bottom, HomeEditCardLayout.bottom)
+                .modifier(HomeEditorChrome())
             }
             if hero.settings.isEnabled {
-                PlozziOSHomeEditCard(title: Text("Hero"), identifier: "hero", moving: false) {
+                PlozziOSHomeEditCard(title: Text("Hero"), identifier: "hero", moving: false, clipsPreview: false) {
                     sheet = .hero
                 } remove: {
                     hero.settings.isEnabled = false
@@ -422,6 +430,10 @@ struct PlozziOSHomeEditor: View {
                     }
                 }
             }
+            .modifier(HomeRowMotion(
+                id: choice.id, namespace: !lifted && presentation?.showsHomeMedia == true ? rowMotion : nil,
+                featured: presentation?.appearance.style == .featured
+            ))
             .onGeometryChange(for: CGRect?.self) { geometry in
                 arriving ? geometry.frame(in: .global) : nil
             } action: { frame in
@@ -444,7 +456,6 @@ struct PlozziOSHomeEditor: View {
     }
 
     private func emptyMessage(for id: HomeRowID) -> Text? {
-        // A reorder refreshes Home without invalidating its last live result.
         guard id == .global(.continueWatching), viewModel.hasLiveContinueWatching,
               viewModel.rowFailures[.continueWatching] == nil, content.continueWatching.isEmpty else { return nil }
         return Text("Nothing to resume right now.")

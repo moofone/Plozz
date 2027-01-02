@@ -559,6 +559,7 @@ final class SiloProviderTests: XCTestCase {
        "rating_rt_critic":99,"rating_imdb":7.35,
        "ratings":[
         {"source":"imdb","name":"IMDb","score":73.5,"display":"7.4"},
+        {"source":"score_average","name":"MDBList Average","score":89,"display":"89"},
         {"source":"tmdb","name":"TMDB","score":81,"display":"8.1"},
         {"source":"kinopoisk","name":"Kinopoisk","score":85,"display":"8.5"}]}
       """
@@ -876,8 +877,10 @@ final class SiloProviderTests: XCTestCase {
     ])
     let provider = try SiloProvider(
       context: context(raw), credentials: SiloCredentialStub(raw), http: http)
-    let item = try await provider.item(id: "movie-tmdb-9799")
+    let item = try await provider.refreshMetadata(itemID: "movie-tmdb-9799")
     XCTAssertEqual(item.providerID(.tmdb), "1234")
+    let requests = await http.requests
+    XCTAssertEqual(requests.map(\.method), [.get])
   }
 
   func testMalformedPathIsRejected() {

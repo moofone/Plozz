@@ -1,5 +1,6 @@
 import AniListService
 import CoreModels
+import Foundation
 import LastFmService
 import MALService
 import MDBListService
@@ -7,6 +8,29 @@ import PublicMetaDBService
 import SimklService
 import TraktService
 import WetrakrService
+
+@MainActor
+protocol TrackerWatchRemoving: TrackerHistorySyncReading {
+    func canRemoveWatches(_ records: [TrackerHistoryObservation], for item: MediaItem) -> Bool
+    func removeWatches(_ records: [TrackerHistoryObservation], for item: MediaItem,
+                       validate: @escaping @MainActor @Sendable () throws -> Void) async throws
+}
+
+extension TraktService: TrackerWatchRemoving {
+    func canRemoveWatches(_ records: [TrackerHistoryObservation], for item: MediaItem) -> Bool {
+        TraktService.canRemoveWatches(records)
+    }
+
+    func removeWatches(_ records: [TrackerHistoryObservation], for item: MediaItem,
+                       validate: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        try await removeWatches(records, validate: validate)
+    }
+}
+
+extension WetrakrService: TrackerWatchRemoving {}
+extension SimklService: TrackerWatchRemoving {}
+extension PublicMetaDBService: TrackerWatchRemoving {}
+extension MDBListService: TrackerWatchRemoving {}
 
 @MainActor
 package protocol TrackerPlaybackReceiving: TrackerHistorySyncReading {
@@ -19,7 +43,6 @@ extension MDBListService: TrackerPlaybackReceiving {
     package var playbackConnectionID: String? { historyActivationID }
 }
 
-/// Capture the grant before playback, not when the player eventually stops.
 package struct TrackerPlaybackTargets: Sendable {
     let connections: [String: String]
     package var isEmpty: Bool { connections.isEmpty }
@@ -32,8 +55,6 @@ package struct TrackerPlaybackTargets: Sendable {
     }
 }
 
-/// A profile's service handles. Registration is independent of presentation:
-/// music has no video history and PublicMetaDB lists are not a v1 destination.
 @MainActor
 package struct TrackerServices {
     package let trakt: TraktService
@@ -81,11 +102,33 @@ package struct TrackerServices {
         return TrackerPlaybackTargets(connections: connections)
     }
 
+    package func historyEdits(item: MediaItem, watched: Bool, at date: Date) -> [TrackerHistoryEdit] {
+        var edits: [TrackerHistoryEdit] = []
+        if let edit = mdbList.historyEdit(item: item, watched: watched, at: date) { edits.append(edit) }
+        if watched, let edit = publicMetaDB.watchedEdit(item: item, at: date) { edits.append(edit) }
+        return edits
+    }
+
+    func applyHistoryEdit(_ edit: TrackerHistoryEdit) async throws {
+        guard let profileID = WatchMutationDeliveryAuthorization.current?.serverScope?.profileID else {
+            throw WatchMutationServerScopeError.unavailable
+        }
+        switch edit.trackerID {
+        case mdbList.historySyncTrackerID where (mdbList.historySyncNamespace ?? ProfileStore.defaultProfileID) == profileID:
+            try await mdbList.applyHistoryEdit(edit)
+        case publicMetaDB.historySyncTrackerID where (publicMetaDB.historySyncNamespace ?? ProfileStore.defaultProfileID) == profileID:
+            try await publicMetaDB.applyHistoryEdit(edit, profileID: profileID)
+        default:
+            throw TrackerPlaybackDeliveryError.connectionChanged
+        }
+    }
+
     func reportPlayback(_ delivery: TrackerPlaybackDelivery) async throws {
         guard let receiver = playbackReceivers.first(where: { $0.historySyncTrackerID == delivery.trackerID }),
               (receiver.historySyncNamespace ?? ProfileStore.defaultProfileID) == delivery.serverScope.profileID,
               receiver.playbackConnectionID == delivery.connectionID else { throw TrackerPlaybackDeliveryError.connectionChanged }
         try await receiver.reportPlayback(delivery)
+        CommunityInsights.shared.record(.trackers)
     }
 
     package var destinations: [any WatchlistDestination] {
@@ -127,8 +170,8 @@ package struct TrackerServices {
         }
     }
 
-    /// Mobile and TV reuse their services. Never let an older switch advance
-    /// another service after the viewer changed during a network suspension.
+    /// Mobile and TV reuse service instances. Recheck profile ownership after suspension before
+    /// switching another service.
     package func selectProfile(namespace: String?, isCurrent: () -> Bool,
                                afterVideoAccounts: () async -> Void = {}) async -> Bool {
         guard isCurrent() else { return false }
@@ -154,7 +197,6 @@ package struct TrackerServices {
     }
 
     package func refreshAccount(_ page: SettingsSearchPage) async {
-        // The key-entry form owns verification while open.
         if page != .publicMetaDB { await refresh(page) }
     }
 

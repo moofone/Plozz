@@ -1,12 +1,9 @@
 import Foundation
 
-/// A sport drawn as an SF Symbol when nothing better is known. Matched against whole tokens of the channel title and its group
-/// (superscripts folded); a token also matches when it is a FloSports prefix plus a keyword ("flohockey", "florugby").
 public enum LiveTVSportGlyph: String, CaseIterable, Sendable {
     case basketball, hockey, soccer, americanFootball, baseball, tennis, golf, wrestling, volleyball, rugby, cricket
     case combat, motorsport, cycling, darts, skiing
 
-    /// SF Symbol names; each is checked to exist on tvOS by `LiveTVSportsArtPlanTests`.
     public var symbolName: String {
         switch self {
         case .basketball: "basketball"
@@ -28,8 +25,6 @@ public enum LiveTVSportGlyph: String, CaseIterable, Sendable {
         }
     }
 
-    /// The closed keyword table, in priority order. Evidence: the 1,630 event-like names of the provider export name their sport as
-    /// "Basketball (W): …", "flohockey: …", "2026 ATP Finals: …", or by group (`US| NCAAB PPV`, `US| TENNIS PPV`).
     static let keywords: [(glyph: LiveTVSportGlyph, words: [String])] = [
         (.basketball, ["BASKETBALL", "NBA", "WNBA", "NCAAB", "NCAAM", "NCAAW", "HOOPS"]),
         (.hockey, ["HOCKEY", "NHL", "WHL", "OHL", "QMJHL", "AHL"]),
@@ -49,7 +44,6 @@ public enum LiveTVSportGlyph: String, CaseIterable, Sendable {
         (.skiing, ["SKIING", "SKI", "SNOWBOARD"])
     ]
 
-    /// The sport named by the title or the groups. The title is read first.
     public static func glyph(name: String, groups: [String]) -> LiveTVSportGlyph? {
         for text in [name] + groups {
             let tokens = LiveTVChannelKind.tokens(of: text)
@@ -61,13 +55,9 @@ public enum LiveTVSportGlyph: String, CaseIterable, Sendable {
     }
 }
 
-/// The streaming service or network an event channel is carried on, from its group or its `(Service 123)` tag. The display name is
-/// the query for the normal logo resolver (TMDB networks, then Wikidata), so it is subject to the same placeholder and no-flag rules.
 public struct LiveTVSportsBroadcaster: Equatable, Sendable {
     public let displayName: String
 
-    /// Closed table: tokens of a group or tag label → the network's name. Evidence: the PPV groups of the provider export
-    /// (`FLO VIP PPV` 1,001, `ESPN+ PPV` 1,602, `TSN+ PPV` 152, `DAZN PPV` 252, `PEACOCK PPV` 101, `SPORTSNET+ PPV` 92 …).
     static let table: [(tokens: [String], name: String)] = [
         (["FLO", "FLOSPORTS", "FLSP"], "FloSports"),
         (["ESPN+", "ESPN"], "ESPN+"),
@@ -82,7 +72,7 @@ public struct LiveTVSportsBroadcaster: Equatable, Sendable {
         (["CBC"], "CBC"),
         (["FIFA+"], "FIFA+"),
         (["STAN"], "Stan"),
-        (["ROGERS"], "Sportsnet"), // "ROGERS SUPER SPORTS PACK n": Rogers' Sportsnet-branded pack
+        (["ROGERS"], "Sportsnet"),
         (["MAX"], "HBO Max"),
         (["BALLY"], "Bally Sports")
     ]
@@ -96,23 +86,14 @@ public struct LiveTVSportsBroadcaster: Equatable, Sendable {
     }
 }
 
-/// What an event channel's plate shows, most specific first. A pure function of the title, the groups and what art is available, so
-/// the guide plate, the hero and the matchup card agree.
 public enum LiveTVSportsComposition: Equatable, Sendable {
-    /// Two crests and the league badge.
     case twoCrests(league: LiveTVSportsLeague)
-    /// One crest and the league badge.
     case oneCrest(league: LiveTVSportsLeague)
     case leagueBadge(LiveTVSportsLeague)
-    /// The broadcaster's logo and the sport glyph.
     case broadcaster(name: String, glyph: LiveTVSportGlyph?)
     case glyph(LiveTVSportGlyph)
-    /// Nothing is known: the channel name as text.
     case text
 
-    /// - Parameters:
-    ///   - crestCount: crests found for the event's teams (Wikidata logos with an allowed Commons licence).
-    ///   - broadcasterLogoAvailable: the logo resolver found the broadcaster's logo.
     public static func compose(
         name: String, groups: [String], crestCount: Int = 0, broadcasterLogoAvailable: Bool = false
     ) -> LiveTVSportsComposition {
@@ -130,15 +111,12 @@ public enum LiveTVSportsComposition: Equatable, Sendable {
     }
 }
 
-/// Two teams to show on the matchup card.
 public struct LiveTVSportsMatchup: Equatable, Sendable {
     public let league: LiveTVSportsLeague
     public let leftTeam: String
     public let rightTeam: String
-    /// Whether the left team is the visitor (`A @ B`). Only then may AWAY and HOME labels be drawn.
     public let hasAwayHome: Bool
 
-    /// `nil` unless the title names a league and exactly two teams.
     public static func matchup(name: String, groups: [String]) -> LiveTVSportsMatchup? {
         guard let event = LiveTVSportsEventParser.parse(name, groups: groups), event.teams.count == 2 else { return nil }
         return LiveTVSportsMatchup(

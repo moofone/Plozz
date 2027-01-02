@@ -3,17 +3,25 @@ import Observation
 import CoreModels
 import CoreNetworking
 
-/// Drives the Search screen: holds the live query, debounces input, runs the
-/// provider search, and guards against stale (out-of-order) responses.
-///
-/// The owning view binds `query` to a `.searchable` field and re-runs `search()`
-/// via `.task(id: query)`, so SwiftUI cancels the previous in-flight task each
-/// time the query changes. The debounce + cancellation checks here turn that
-/// into a single trailing-edge request per pause in typing.
 @MainActor
 @Observable
 public final class SearchViewModel {
-    public var query: String = ""
+    public var query: String = "" {
+        didSet {
+            guard query != oldValue else { return }
+            followUpRequest?.cancel()
+            history = []
+        }
+    }
+    @ObservationIgnored private var followUpRequest: Task<MediaSearchFollowUpOutcome, Never>?
+    private struct Snapshot {
+        let query: String
+        let understood: Understood?
+        let correction: Understood?
+    }
+    /// The search as it was before each sentence that changed it.
+    private var history: [Snapshot] = []
+    public var canUndoFollowUp: Bool { !history.isEmpty }
     private var titleState: LoadState<[SearchSection]> = .idle
     private var loadedLibraryKeys = Set<String>()
     private var loadedMusicLibraries: [String: [String]] = [:]
@@ -35,36 +43,94 @@ public final class SearchViewModel {
     private var generation = 0
     package private(set) var hasSourceFailures = false
     package private(set) var discoveryFailed = false
+    /// More may match a request than is listed, so the number listed is only a minimum.
+    public private(set) var hasMoreTitles = false
+    /// True while fetching the next page of filtered search results.
+    public private(set) var isLoadingMoreTitles = false
+    private struct FilteredPaginationState {
+        let query: String
+        let generation: Int
+        let scope: LibraryMatchScope
+        let continuation: FilteredMediaSearch.Answer.Continuation
+        let outcomes: [TitleSearchOutcome]
+    }
+    @ObservationIgnored private var filteredPagination: FilteredPaginationState?
+    private nonisolated(unsafe) var loadMoreTask: Task<Void, Never>?
+    private struct Understood {
+        let query: String
+        let interpretation: MediaSearchInterpretation
+    }
+    private var understood: Understood?
+    /// The viewer's correction of ``interpretation``. Different words start over.
+    private var correction: Understood?
+    private var resultsAreCurrent: Bool {
+        libraryIsCurrent() && loadedLibraryKeys == disabledLibraryKeys()
+    }
+    /// How the results were understood. `nil` when they are a plain title search.
+    public var interpretation: MediaSearchInterpretation? { resultsAreCurrent ? current(understood) : nil }
+    /// Changes with every correction, so the owning view can search again.
+    public var refinement: MediaSearchInterpretation? { current(correction) }
+    private var foundEpisodes: (query: String, answer: EpisodeSearchAnswer)?
+    /// The season and episode the words asked for. Their episodes are the results.
+    public var episodes: EpisodeSearchAnswer? {
+        resultsAreCurrent ? foundEpisodes.flatMap { $0.query == LibrarySearchQuery(query).text ? $0.answer : nil } : nil
+    }
+    private var foundMissingSeasons: (query: String, answer: MissingSeasonsAnswer)?
+    /// The show's seasons reconciled across library, catalog, and Seerr when asked which are missing.
+    public var missingSeasons: MissingSeasonsAnswer? {
+        resultsAreCurrent ? foundMissingSeasons.flatMap { $0.query == LibrarySearchQuery(query).text ? $0.answer : nil } : nil
+    }
+    /// Whether Seerr season requests can be submitted for the active ``missingSeasons`` answer.
+    public var canRequestMissingSeasons: Bool {
+        missingSeasons?.canRequest == true && seerRequestSeasons != nil
+    }
+    private var foundDescribedEpisodes: (query: String, answer: DescribedEpisodesAnswer)?
+    /// Episodes matched against a viewer's natural-language description of what happens in them.
+    public var describedEpisodes: DescribedEpisodesAnswer? {
+        resultsAreCurrent ? foundDescribedEpisodes.flatMap { $0.query == LibrarySearchQuery(query).text ? $0.answer : nil } : nil
+    }
+    private var chosenShow: (query: String, title: MediaSearchFilters.Title)?
+    @ObservationIgnored private var seasonRequest: Task<EpisodeSearchAnswer?, Never>?
+    @ObservationIgnored private var missingSeasonsRequest: Task<MissingSeasonsAnswer?, Never>?
+    @ObservationIgnored private var describedEpisodesRequest: Task<DescribedEpisodesAnswer?, Never>?
+    private var titleReading: Understood?
+    /// A title search read as a request, when its words are also a topic or a person, so
+    /// it can be narrowed. "batman" can; "inception" is just that film.
+    public var narrowable: MediaSearchInterpretation? { interpretation == nil ? current(titleReading) : nil }
+    /// Whether results can include titles the viewer doesn't own.
+    public var includesOutsideTitles: Bool { catalog?.discover != nil }
+    /// The title the results are compared to, if any.
+    public var comparedTitle: MediaSearchFilters.Title? { interpretation?.filters.similarTo }
+    private var comparedDetails: (title: MediaSearchFilters.Title, item: MediaItem)?
+    /// Its details, once ``loadComparedTitle()`` has them.
+    public var comparedItem: MediaItem? { comparedDetails.flatMap { $0.title == comparedTitle ? $0.item : nil } }
+    /// The AI service to offer beside the results. `nil` for an empty search box, without one
+    /// saved, and on a kids profile.
+    public var assistant: MediaSearchAssistant? {
+        catalog != nil && !LibrarySearchQuery(query).text.isEmpty ? visibleAssistant() : nil
+    }
+    /// The filters a sentence starts from.
+    public var followedUp: MediaSearchInterpretation? { interpretation ?? narrowable }
+    private let visibleAssistant: @MainActor () -> MediaSearchAssistant?
 
     private let accounts: [ResolvedAccount]
     private let limit: Int
     private let debounce: Duration
     private let diagnostics: PerformanceDiagnostics
     private let searchDiagnostics: SearchDiagnosticJournal
-    /// Shared identity-index lookup folded into dedup so each result card carries
-    /// its full cross-server source set even before the detail picker probes.
     private let identitySources: @Sendable (MediaItem) -> [MediaSourceRef]
     private let titleIndex: IdentityIndexSnapshotStore?
     private let spellingCorrection: @MainActor (SearchTitleTypo) -> String?
-    /// The profile's app-wide **disabled** library keys (`"accountID:libraryID"`),
-    /// read fresh per search so a disabled library is kept out of results. Empty
-    /// (the default) means every library is searchable — the zero-cost common path.
-    /// Called only on the main actor (its `Set` result — `Sendable` — is what the
-    /// per-account search tasks capture), so it needn't be `@Sendable` itself.
     private let disabledLibraryKeys: () -> Set<String>
     private let libraryIsCurrent: @MainActor () -> Bool
     private let searchesStudioCredits: Bool
-    /// Optional Seerr (Overseerr/Jellyseerr) discovery search. When set, its hits
-    /// are folded into a trailing "Not in Your Library" section — titles the user
-    /// can request rather than play. Runs concurrently with the library search and
-    /// is best effort. Failure omits discovery without authorizing another read.
-    /// `nil` disables the discovery section entirely
-    /// (the zero-cost path when Seerr isn't connected).
     private let seerSearch: (@Sendable (String) async throws -> MediaSearchPage)?
-    /// Resolves season-level coverage only for a partial Seerr series that also
-    /// matched a playable library result. The cue is shown only when at least one
-    /// season is genuinely requestable, never from aggregate partial status alone.
     private let seerRequestAvailability: (@Sendable (MediaItem) async -> MediaRequestAvailability?)?
+    /// Submits Seerr requests for specific missing season numbers of a show.
+    private let seerRequestSeasons: (@Sendable (MediaItem, [Int]) async -> MediaRequestActionResult)?
+    /// Reads searches as requests ("top rated nature documentaries"). `nil` keeps every
+    /// search a title search.
+    private let catalog: MediaSearchCatalog?
     /// Best-effort cue enrichment runs after the playable search results publish.
     /// A new query cancels it so stale availability can never mutate fresh results.
     private nonisolated(unsafe) var availabilityCueEnrichmentTask: Task<Void, Never>?
@@ -82,6 +148,9 @@ public final class SearchViewModel {
         searchesStudioCredits: Bool = true,
         seerSearch: (@Sendable (String) async throws -> MediaSearchPage)? = nil,
         seerRequestAvailability: (@Sendable (MediaItem) async -> MediaRequestAvailability?)? = nil,
+        seerRequestSeasons: (@Sendable (MediaItem, [Int]) async -> MediaRequestActionResult)? = nil,
+        catalog: MediaSearchCatalog? = nil,
+        assistant: @escaping @MainActor () -> MediaSearchAssistant? = { nil },
         diagnostics: PerformanceDiagnostics = .shared,
         searchDiagnostics: SearchDiagnosticJournal = .shared
     ) {
@@ -98,53 +167,193 @@ public final class SearchViewModel {
         self.searchesStudioCredits = searchesStudioCredits
         self.seerSearch = seerSearch
         self.seerRequestAvailability = seerRequestAvailability
+        self.seerRequestSeasons = seerRequestSeasons
+        self.catalog = catalog
+        self.visibleAssistant = assistant
         self.diagnostics = diagnostics
         self.searchDiagnostics = searchDiagnostics
     }
 
-    deinit {
-        availabilityCueEnrichmentTask?.cancel()
+    private func current(_ understood: Understood?) -> MediaSearchInterpretation? {
+        guard let understood, understood.query == LibrarySearchQuery(query).text else { return nil }
+        return understood.interpretation
     }
 
-    /// Runs a debounced search for the current `query`. Safe to call on every
-    /// keystroke via `.task(id: query)`: an empty query resets to idle, and a
-    /// query that changes mid-flight discards the obsolete result.
+    /// Replaces what was understood. Takes effect with the next ``search()``.
+    public func refine(_ interpretation: MediaSearchInterpretation) {
+        followUpRequest?.cancel()
+        missingSeasonsRequest?.cancel()
+        seasonRequest?.cancel()
+        describedEpisodesRequest?.cancel()
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMoreTitles = false
+        filteredPagination = nil
+        foundMissingSeasons = nil
+        foundEpisodes = nil
+        foundDescribedEpisodes = nil
+        show(interpretation)
+    }
+
+    private func show(_ interpretation: MediaSearchInterpretation) {
+        let value = Understood(query: LibrarySearchQuery(query).text, interpretation: interpretation)
+        correction = value
+        understood = value
+    }
+
+    /// Changes the search as a sentence says, using the viewer's AI service: `answer` sends
+    /// the messages there. Takes effect with the next ``search()``. A newer sentence or an edit
+    /// drops an older one, and anything but a change leaves the search as it was.
+    public func followUp(
+        _ sentence: String, answer: @escaping @Sendable ([AIChatMessage]) async throws -> String
+    ) async -> MediaSearchFollowUpOutcome {
+        followUpRequest?.cancel()
+        let sentence = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let catalog, !sentence.isEmpty, libraryIsCurrent() else { return .cannot(reason: nil, skipped: []) }
+        let reader = MediaSearchFollowUp(catalog: catalog, answer: answer)
+        let current = followedUp
+        let request = Task { await reader.read(sentence, current: current) }
+        followUpRequest = request
+        let outcome = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+        guard !request.isCancelled, libraryIsCurrent() else { return .cancelled }
+        let before = Snapshot(query: query, understood: understood, correction: correction)
+        let earlier = history
+        switch outcome {
+        case let .changed(changed, _) where changed != current:
+            missingSeasonsRequest?.cancel()
+            seasonRequest?.cancel()
+            describedEpisodesRequest?.cancel()
+            foundMissingSeasons = nil
+            foundEpisodes = nil
+            foundDescribedEpisodes = nil
+            // Filters need words to belong to.
+            if LibrarySearchQuery(query).text.isEmpty { query = sentence }
+            show(changed)
+        case let .title(title):
+            query = title
+            (understood, correction) = (nil, nil)
+        case .undone:
+            return undoFollowUp() ? .undone : .nothingToUndo
+        default:
+            return outcome
+        }
+        history = earlier + [before]
+        return outcome
+    }
+
+    /// Takes back the last sentence, and whatever was changed on screen after it.
+    @discardableResult
+    public func undoFollowUp() -> Bool {
+        var earlier = history
+        guard let last = earlier.popLast() else { return false }
+        followUpRequest?.cancel()
+        query = last.query
+        (understood, correction, history) = (last.understood, last.correction, earlier)
+        return true
+    }
+
+    /// Fills in ``comparedItem``. Call when ``comparedTitle`` changes, cancelling the call before.
+    public func loadComparedTitle() async {
+        guard let catalog, let title = comparedTitle, comparedDetails?.title != title, libraryIsCurrent() else { return }
+        // Asked for before the title changed, an answer is for nobody.
+        guard let item = await catalog.title(title), !Task.isCancelled, comparedTitle == title, libraryIsCurrent()
+        else { return }
+        comparedDetails = (title, item)
+    }
+
+    /// Fills in ``narrowable``. Call once titles are on screen, so they never wait for it.
+    public func readTitleAsRequest() async {
+        let requested = LibrarySearchQuery(query).text
+        guard let catalog, includesOutsideTitles, interpretation == nil,
+              missingSeasons == nil, episodes == nil, describedEpisodes == nil,
+              titleReading?.query != requested,
+              case .loaded = state, let words = MediaSearchPhrase(requested).titles.last,
+              let resolution = try? await catalog.resolve([.init(words, .unspecified)], .init()),
+              !Task.isCancelled, libraryIsCurrent(), requested == LibrarySearchQuery(query).text else { return }
+        let filters = resolution.filters
+        // Offered without being asked for, so only for a name that was spelled out.
+        guard resolution.unresolved.isEmpty,
+              resolution.heard.allSatisfy({ $0.compare($1, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }),
+              !filters.people.isEmpty || !filters.topicKeywordIDs.isEmpty else { return }
+        titleReading = .init(query: requested, interpretation: .init(
+            filters: filters, topic: resolution.topic, heard: resolution.heard, nameMayBeTitle: filters.people.isEmpty
+        ))
+    }
+
+    /// Names for the picker. Genres and topics are one list, because "nature" and "horror"
+    /// are the same kind of word to anyone but TMDb.
+    public func names(_ picker: MediaSearchNamePicker) async -> MediaSearchNameList {
+        guard let catalog else { return .init() }
+        return await picker.names(from: catalog)
+    }
+
+    /// Likely corrections of one filter.
+    public func alternatives(to part: MediaSearchInterpretation.Part, in understood: MediaSearchInterpretation) async -> [MediaSearchChoice] {
+        guard let catalog else { return [] }
+        return await MediaSearchNamePicker.alternatives(
+            to: part, in: understood, catalog: catalog, includesTopics: includesOutsideTitles
+        )
+    }
+
+    /// A person in the filters, for showing who was understood and opening their page.
+    public func person(_ person: MediaSearchFilters.Person) async -> SearchPerson {
+        let url = await catalog?.portrait(person)
+        return SearchPerson(person: .init(id: "tmdb:person:\(person.tmdbID)", name: person.name, imageURL: url), accountID: nil)
+    }
+
+    deinit {
+        availabilityCueEnrichmentTask?.cancel()
+        loadMoreTask?.cancel()
+    }
+
     public func search() async {
         await search(knownTitles: [], onProgress: nil)
     }
 
-    /// Progressive snapshots are opt-in. The observed state still publishes one
-    /// combined ranking, so a late server cannot move focus on TV or mobile.
     package func search(knownTitles: [MediaItem], onProgress: (@MainActor ([SearchSection]) -> Void)?) async {
         availabilityCueEnrichmentTask?.cancel()
         availabilityCueEnrichmentTask = nil
         hasSourceFailures = false
         discoveryFailed = false
         generation += 1
+        missingSeasonsRequest?.cancel()
+        seasonRequest?.cancel()
+        describedEpisodesRequest?.cancel()
         let currentGeneration = generation
-        let searchQuery = LibrarySearchQuery(query)
         let keys = disabledLibraryKeys()
         let musicScope = musicLibraries
         let indexedTitles = titleIndex?.titleLookup() ?? (knownTitles.isEmpty ? nil : .init(visibleItems: knownTitles))
-        let requested = searchQuery.text
+        let requested = LibrarySearchQuery(query).text
         let historyRevision = watchHistoryRevision
+        let refinement = refinement
         let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
             !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
                 && watchHistoryRevision == historyRevision && musicScope == musicLibraries
-                && SearchPolicy.isCurrent(requestedQuery: requested, liveQuery: query)
+                && SearchPolicy.isCurrent(requestedQuery: requested, liveQuery: query) && refinement == self.refinement
         }
 
         guard SearchPolicy.shouldSearch(requested) else {
+            loadMoreTask?.cancel()
+            loadMoreTask = nil
+            isLoadingMoreTitles = false
+            filteredPagination = nil
+            understood = nil
+            correction = nil
+            foundMissingSeasons = nil
+            foundEpisodes = nil
+            foundDescribedEpisodes = nil
             titleState = .idle
             return
         }
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMoreTitles = false
+        filteredPagination = nil
 
         let span = diagnostics.begin(.search, metrics: .init(accounts: accounts.count))
-        let diagnosticSearch = searchDiagnostics.beginSearch()
         var outcome = PerformanceDiagnostics.Outcome.cancelled
         var metrics = PerformanceDiagnostics.Metrics()
         defer { span?.finish(Task.isCancelled ? .cancelled : outcome, metrics: metrics) }
-        // Background refreshes must not remove the card owning an open menu or focus.
         switch titleState {
         case .loaded where loadedQuery == requested:
             break
@@ -152,9 +361,475 @@ public final class SearchViewModel {
             titleState = .loading
         }
 
-        let discoverySearch = seerSearch
-        let delay = debounce
         let scope = LibraryMatchScope(accountIDs: Set(accounts.map(\.account.id)), disabledKeys: keys)
+        let phrase = catalog == nil ? nil : MediaSearchPhrase(requested)
+        // Picking a filter is one deliberate step; only typing needs to settle.
+        let delay = refinement == nil ? debounce : .zero
+        // The words as said may be a title too, so each reading is searched.
+        let terms = phrase.map { Array($0.titles.suffix(2)) } ?? [requested]
+        let context = TitleSearchContext(requested: requested, scope: scope, musicScope: musicScope,
+                                         indexedTitles: indexedTitles, delay: delay, isCurrent: isCurrent)
+        let missingSeasonsPhrase = catalog == nil || refinement != nil ? nil : MediaSearchMissingSeasonsPhrase(requested)
+        let episodePhrase = catalog == nil || refinement != nil || missingSeasonsPhrase != nil ? nil : MediaSearchEpisodePhrase(requested)
+        let describedPhrase = catalog == nil || refinement != nil || missingSeasonsPhrase != nil || episodePhrase != nil
+            ? nil : MediaSearchEpisodeDescriptionPhrase(requested)
+        let hasTVPhrase = missingSeasonsPhrase != nil || episodePhrase != nil || describedPhrase != nil
+        async let missingSeasonsAnswer: MissingSeasonsAnswer? = findMissingSeasons(
+            missingSeasonsPhrase, scope: scope, delay: delay, isCurrent: isCurrent
+        )
+        async let episodeAnswer: EpisodeSearchAnswer? = findEpisodes(episodePhrase, scope: scope, delay: delay, isCurrent: isCurrent)
+        async let describedAnswer: DescribedEpisodesAnswer? = findDescribedEpisodes(
+            describedPhrase, scope: scope, delay: delay, isCurrent: isCurrent
+        )
+        async let filteredAnswer: FilteredMediaSearch.Answer? = answer(
+            hasTVPhrase ? nil : phrase, refinement: refinement, scope: scope, delay: delay, isCurrent: isCurrent
+        )
+        let skipBroadLiteral: Bool
+        if !hasTVPhrase, let phrase, phrase.skipsBroadLiteralSearch {
+            let hasIndexedExact: Bool
+            if let indexedTitles {
+                hasIndexedExact = (try? await indexedTitles.hasExactTitle(
+                    matching: LibrarySearchQuery(requested), accounts: accounts.map(\.account.id), scope: scope
+                )) == true
+            } else {
+                hasIndexedExact = false
+            }
+            skipBroadLiteral = !hasIndexedExact
+        } else {
+            skipBroadLiteral = false
+        }
+        let outcomes: [TitleSearchOutcome]
+        if skipBroadLiteral {
+            outcomes = [TitleSearchOutcome(
+                query: LibrarySearchQuery(requested), sections: [], library: [], discovery: [],
+                hasSourceFailures: false, discoveryFailed: false, libraryError: nil
+            )]
+        } else if terms.count > 1 {
+            async let first = searchTitles(terms[0], context: context, onProgress: nil)
+            async let second = searchTitles(terms[1], context: context, onProgress: nil)
+            outcomes = await [first, second].compactMap { $0 }
+        } else {
+            let progress = phrase?.isRequest == true ? nil : onProgress
+            outcomes = await [searchTitles(terms[0], context: context, onProgress: progress)].compactMap { $0 }
+        }
+        let foundMissingSeasons = await missingSeasonsAnswer
+        let foundEpisodes = await episodeAnswer
+        let foundDescribed = await describedAnswer
+        guard isCurrent(), let title = Self.bestReading(outcomes) else { return }
+        // Exact whole display titles still outrank TV show sub-pages (e.g. "The Missing", "Open Season 2").
+        let matchesExactTitle = outcomes.contains(where: { $0.contains(where: $0.query.matchesWholeDisplayTitle) })
+        if !matchesExactTitle {
+            if let foundMissingSeasons {
+                understood = nil
+                hasMoreTitles = false
+                hasSourceFailures = title.hasSourceFailures
+                outcome = .succeeded
+                metrics = .init(items: foundMissingSeasons.listedSeasons.count, rows: 1)
+                loadedQuery = requested
+                loadedLibraryKeys = keys
+                loadedMusicLibraries = musicScope
+                loadedHistoryRevision = historyRevision
+                show(foundMissingSeasons, for: requested)
+                return
+            }
+            if let foundEpisodes {
+                understood = nil
+                hasMoreTitles = false
+                hasSourceFailures = title.hasSourceFailures
+                outcome = .succeeded
+                metrics = .init(items: foundEpisodes.listed.count, rows: 1)
+                loadedQuery = requested
+                loadedLibraryKeys = keys
+                loadedMusicLibraries = musicScope
+                loadedHistoryRevision = historyRevision
+                show(foundEpisodes, for: requested)
+                return
+            }
+            if let foundDescribed {
+                understood = nil
+                hasMoreTitles = false
+                hasSourceFailures = title.hasSourceFailures
+                outcome = .succeeded
+                metrics = .init(items: foundDescribed.listed.count, rows: 1)
+                loadedQuery = requested
+                loadedLibraryKeys = keys
+                loadedMusicLibraries = musicScope
+                loadedHistoryRevision = historyRevision
+                show(foundDescribed, for: requested)
+                return
+            }
+        }
+        self.foundMissingSeasons = nil
+        self.foundEpisodes = nil
+        self.foundDescribedEpisodes = nil
+        // Words that matched a TV phrase are only read as anything else once no show was found.
+        let filtered: FilteredMediaSearch.Answer? = if !hasTVPhrase { await filteredAnswer } else {
+            await answer(phrase, refinement: refinement, scope: scope, delay: .zero, isCurrent: isCurrent)
+        }
+        guard isCurrent() else { return }
+
+        let sections = filtered.map { SearchSection.requestSections($0, titles: outcomes) }
+            ?? title.sections
+        hasSourceFailures = title.hasSourceFailures || filtered?.libraryFailures.isEmpty == false
+        discoveryFailed = title.discoveryFailed || filtered?.discoveryFailed == true
+        hasMoreTitles = filtered?.hasMore == true
+        filteredPagination = filtered?.continuation.map {
+            FilteredPaginationState(
+                query: requested, generation: currentGeneration, scope: scope,
+                continuation: $0, outcomes: outcomes
+            )
+        }
+        let libraryError = title.libraryError
+        outcome = libraryError == nil ? .succeeded : .failed
+        metrics = .init(items: (sections.first?.items.count ?? 0) + (sections.first?.music.count ?? 0), rows: sections.count)
+        understood = filtered?.interpretation.map { .init(query: requested, interpretation: $0) }
+
+        if !sections.isEmpty {
+            loadedQuery = requested
+            loadedLibraryKeys = keys
+            loadedMusicLibraries = musicScope
+            loadedHistoryRevision = historyRevision
+            titleState = .loaded(sections)
+            scheduleAvailabilityCueEnrichment(
+                requestedQuery: requested,
+                discoveryResults: title.discovery,
+                libraryResults: title.library
+            )
+        } else if let libraryError {
+            // Nothing to show and the library search failed outright — surface the
+            // error (matches prior behaviour). A Seerr-only failure just reads empty.
+            titleState = .failed(libraryError)
+        } else {
+            titleState = .empty
+        }
+    }
+
+    // MARK: Missing Seasons
+
+    private func missingSeasonsSearch(
+        _ scope: LibraryMatchScope, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) -> MissingSeasonsSearch? {
+        catalog.map {
+            .init(
+                accounts: accounts,
+                catalog: $0,
+                scope: scope,
+                requestAvailability: seerRequestAvailability,
+                isCurrent: isCurrent
+            )
+        }
+    }
+
+    private func findMissingSeasons(
+        _ phrase: MediaSearchMissingSeasonsPhrase?, scope: LibraryMatchScope, delay: Duration,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async -> MissingSeasonsAnswer? {
+        guard let phrase, let search = missingSeasonsSearch(scope, isCurrent: isCurrent) else { return nil }
+        do { try await Task.sleep(for: delay) } catch { return nil }
+        guard isCurrent() else { return nil }
+        let requested = LibrarySearchQuery(query).text
+        return try? await search.answer(phrase, chosen: chosenShow.flatMap { $0.query == requested ? $0.title : nil })
+    }
+
+    private func show(_ answer: MissingSeasonsAnswer, for query: String) {
+        foundMissingSeasons = (query, answer)
+        foundEpisodes = nil
+        foundDescribedEpisodes = nil
+        titleState = .loaded([SearchSection(kind: .topResults, items: answer.listedSeasons.map(\.item))])
+    }
+
+    public func filterMissingSeasons(_ filter: MissingSeasonsAnswer.Filter) {
+        guard var answer = missingSeasons else { return }
+        answer.filter = filter
+        show(answer, for: LibrarySearchQuery(query).text)
+    }
+
+    @discardableResult
+    public func requestMissingSeasons(_ seasonNumbers: [Int]) async -> MediaRequestActionResult? {
+        guard let seerRequestSeasons, let answer = missingSeasons, answer.canRequest, libraryIsCurrent() else { return nil }
+        let targets = seasonNumbers.filter { $0 > 0 }
+        guard !targets.isEmpty else { return nil }
+        let requested = LibrarySearchQuery(query).text
+        let currentGeneration = generation
+        let keys = disabledLibraryKeys()
+        var requestShow = answer.show
+        if requestShow.providerID(.tmdb) == nil, let tmdbID = answer.title?.tmdbID {
+            requestShow.providerIDs["Tmdb"] = String(tmdbID)
+        }
+        let result = await seerRequestSeasons(requestShow, targets)
+        guard !Task.isCancelled, generation == currentGeneration, libraryIsCurrent(),
+              keys == disabledLibraryKeys(), requested == LibrarySearchQuery(query).text,
+              missingSeasons?.show.id == answer.show.id, missingSeasons?.title == answer.title else { return nil }
+        if result.isSuccess || result.failureTitle?.key == "Already Requested" {
+            if let current = missingSeasons {
+                show(current.markingRequested(targets), for: requested)
+            }
+        }
+        return result
+    }
+
+    /// Re-runs the missing-seasons lookup for another show sharing the same name.
+    public func showMissingSeasons(of title: MediaSearchFilters.Title) async {
+        missingSeasonsRequest?.cancel()
+        let requested = LibrarySearchQuery(query).text
+        guard let phrase = MediaSearchMissingSeasonsPhrase(requested), let current = missingSeasons else { return }
+        let currentGeneration = generation
+        let keys = disabledLibraryKeys()
+        let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+            !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
+                && requested == LibrarySearchQuery(query).text
+        }
+        guard isCurrent() else { return }
+        let scope = LibraryMatchScope(accountIDs: Set(accounts.map(\.account.id)), disabledKeys: keys)
+        guard let search = missingSeasonsSearch(scope, isCurrent: isCurrent) else { return }
+        let request = Task { try? await search.answer(phrase, chosen: title) }
+        missingSeasonsRequest = request
+        let found = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+        guard !request.isCancelled, isCurrent(), var found else { return }
+        found.filter = missingSeasons?.filter ?? current.filter
+        show(found, for: requested)
+        if found.title?.tmdbID == title.tmdbID { chosenShow = (requested, title) }
+    }
+
+    // MARK: Described Episodes
+
+    private func episodeDescriptionSearch(
+        _ scope: LibraryMatchScope, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) -> EpisodeDescriptionSearch? {
+        guard let catalog else { return nil }
+        let aiAnswer = visibleAssistant()?.answer
+        return EpisodeDescriptionSearch(accounts: accounts, catalog: catalog, scope: scope, answer: aiAnswer, isCurrent: isCurrent)
+    }
+
+    private func findDescribedEpisodes(
+        _ phrase: MediaSearchEpisodeDescriptionPhrase?, scope: LibraryMatchScope, delay: Duration,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async -> DescribedEpisodesAnswer? {
+        guard let phrase, let search = episodeDescriptionSearch(scope, isCurrent: isCurrent) else { return nil }
+        do { try await Task.sleep(for: delay) } catch { return nil }
+        guard isCurrent() else { return nil }
+        let requested = LibrarySearchQuery(query).text
+        return try? await search.search(phrase, chosen: chosenShow.flatMap { $0.query == requested ? $0.title : nil })
+    }
+
+    private func show(_ answer: DescribedEpisodesAnswer, for query: String) {
+        foundDescribedEpisodes = (query, answer)
+        foundEpisodes = nil
+        foundMissingSeasons = nil
+        titleState = .loaded([SearchSection(kind: .topResults, items: answer.listed)])
+    }
+
+    public func selectDescribedSeason(_ season: Int?) {
+        guard var answer = describedEpisodes else { return }
+        answer.selectedSeason = season
+        show(answer, for: LibrarySearchQuery(query).text)
+    }
+
+    public func filterDescribedEpisodes(_ ownership: MediaSearchFilters.Ownership) {
+        guard var answer = describedEpisodes else { return }
+        answer.ownership = ownership
+        show(answer, for: LibrarySearchQuery(query).text)
+    }
+
+    /// Re-runs the episode-description lookup for another show sharing the same name.
+    public func showDescribedEpisodes(of title: MediaSearchFilters.Title) async {
+        describedEpisodesRequest?.cancel()
+        let requested = LibrarySearchQuery(query).text
+        guard let phrase = MediaSearchEpisodeDescriptionPhrase(requested), let current = describedEpisodes else { return }
+        let currentGeneration = generation
+        let keys = disabledLibraryKeys()
+        let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+            !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
+                && requested == LibrarySearchQuery(query).text
+        }
+        guard isCurrent() else { return }
+        let scope = LibraryMatchScope(accountIDs: Set(accounts.map(\.account.id)), disabledKeys: keys)
+        guard let search = episodeDescriptionSearch(scope, isCurrent: isCurrent) else { return }
+        let request = Task { try? await search.search(phrase, chosen: title) }
+        describedEpisodesRequest = request
+        let found = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+        guard !request.isCancelled, isCurrent(), var found else { return }
+        found.ownership = describedEpisodes?.ownership ?? current.ownership
+        show(found, for: requested)
+        if found.title?.tmdbID == title.tmdbID { chosenShow = (requested, title) }
+    }
+
+    // MARK: Episodes
+
+    private func episodeSearch(_ scope: LibraryMatchScope, isCurrent: @escaping @MainActor @Sendable () -> Bool) -> EpisodeSearch? {
+        catalog.map { .init(accounts: accounts, catalog: $0, scope: scope, isCurrent: isCurrent) }
+    }
+
+    private func findEpisodes(
+        _ phrase: MediaSearchEpisodePhrase?, scope: LibraryMatchScope, delay: Duration,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async -> EpisodeSearchAnswer? {
+        guard let phrase, let search = episodeSearch(scope, isCurrent: isCurrent) else { return nil }
+        do { try await Task.sleep(for: delay) } catch { return nil }
+        guard isCurrent() else { return nil }
+        let requested = LibrarySearchQuery(query).text
+        return try? await search.answer(phrase, chosen: chosenShow.flatMap { $0.query == requested ? $0.title : nil })
+    }
+
+    private func show(_ answer: EpisodeSearchAnswer, for query: String) {
+        foundEpisodes = (query, answer)
+        foundMissingSeasons = nil
+        foundDescribedEpisodes = nil
+        titleState = .loaded([SearchSection(kind: .topResults, items: answer.listed)])
+    }
+
+    /// Shows a whole season of the same show. A newer choice drops an older one, and one that
+    /// can't be loaded leaves the episodes as they were.
+    public func showSeason(_ number: Int) async {
+        await replaceEpisodes { search, answer in try await search.season(number, of: answer) }
+    }
+
+    /// The same season and episode of another show, for a name that was misheard.
+    public func showEpisodes(of title: MediaSearchFilters.Title) async {
+        let requested = LibrarySearchQuery(query).text
+        guard let phrase = MediaSearchEpisodePhrase(requested) else { return }
+        await replaceEpisodes { search, _ in try await search.answer(phrase, chosen: title) }
+        if episodes?.title?.tmdbID == title.tmdbID { chosenShow = (requested, title) }
+    }
+
+    public func filterEpisodes(_ ownership: MediaSearchFilters.Ownership) {
+        guard var answer = episodes else { return }
+        answer.ownership = ownership
+        show(answer, for: LibrarySearchQuery(query).text)
+    }
+
+    private func replaceEpisodes(
+        _ find: @escaping @Sendable (EpisodeSearch, EpisodeSearchAnswer) async throws -> EpisodeSearchAnswer?
+    ) async {
+        seasonRequest?.cancel()
+        guard let answer = episodes else { return }
+        let requested = LibrarySearchQuery(query).text
+        let currentGeneration = generation
+        let keys = disabledLibraryKeys()
+        let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+            !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
+                && requested == LibrarySearchQuery(query).text
+        }
+        guard isCurrent() else { return }
+        let scope = LibraryMatchScope(accountIDs: Set(accounts.map(\.account.id)), disabledKeys: keys)
+        guard let search = episodeSearch(scope, isCurrent: isCurrent) else { return }
+        let request = Task { try? await find(search, answer) }
+        seasonRequest = request
+        let found = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+        guard !request.isCancelled, isCurrent(), var found else { return }
+        found.ownership = episodes?.ownership ?? .any
+        show(found, for: requested)
+    }
+
+    private func answer(
+        _ phrase: MediaSearchPhrase?, refinement: MediaSearchInterpretation?, scope: LibraryMatchScope, delay: Duration,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async -> FilteredMediaSearch.Answer? {
+        guard let catalog, let phrase, phrase.isRequest || refinement != nil else { return nil }
+        do { try await Task.sleep(for: delay) } catch { return nil }
+        guard isCurrent() else { return nil }
+        let search = FilteredMediaSearch(
+            accounts: accounts, catalog: catalog, scope: scope, identitySources: identitySources,
+            limit: limit, isCurrent: isCurrent
+        )
+        if let refinement { return try? await search.answer(refinement, isRefined: true) }
+        return try? await search.answer(phrase)
+    }
+
+    /// Concurrent TMDb pages fetched per lookahead batch, scaled to the grid's density.
+    public static func lookaheadPageCount(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.lookaheadPageCount(forColumns: columns)
+    }
+
+    /// Distance in items from the bottom of the grid at which background pagination triggers.
+    public static func prefetchThreshold(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.prefetchThreshold(forColumns: columns)
+    }
+
+    /// Number of newly-arrived title tiles to warm in `ArtworkImageCache` right as a page lands.
+    public static func initialArtworkPreheatCount(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.initialArtworkPreheatCount(forColumns: columns)
+    }
+
+    /// Short deferral before firing the 2nd-page lookahead when the initial page is at or below
+    /// `prefetchThreshold`, keeping initial visible poster loads uncontested.
+    public static func initialPrefetchDeferralDelay(itemCount: Int, columns: Int) -> Duration? {
+        FilteredMediaSearch.initialPrefetchDeferralDelay(itemCount: itemCount, columns: columns)
+    }
+
+    /// Seamlessly fetches the next page(s) of filtered search results when the viewer enters or
+    /// scrolls near the bottom of the grid. Duplicate calls while a batch is in flight are ignored.
+    /// Passing `columns` scales concurrent page prefetching to the user's grid density setting.
+    public func loadMoreResults(columns: Int? = nil) {
+        guard hasMoreTitles, !isLoadingMoreTitles, resultsAreCurrent,
+              let catalog, let pagination = filteredPagination,
+              pagination.query == loadedQuery, pagination.generation == generation else { return }
+        let concurrentPages = columns.map(Self.lookaheadPageCount(forColumns:)) ?? 1
+        let requested = pagination.query
+        let currentGeneration = pagination.generation
+        let keys = disabledLibraryKeys()
+        let historyRevision = watchHistoryRevision
+        let musicScope = musicLibraries
+        let refinement = refinement
+        let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+            !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
+                && watchHistoryRevision == historyRevision && musicScope == musicLibraries
+                && SearchPolicy.isCurrent(requestedQuery: requested, liveQuery: query) && refinement == self.refinement
+        }
+        isLoadingMoreTitles = true
+        loadMoreTask?.cancel()
+        loadMoreTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingMoreTitles = false }
+            let search = FilteredMediaSearch(
+                accounts: self.accounts, catalog: catalog, scope: pagination.scope,
+                identitySources: self.identitySources, limit: self.limit, isCurrent: isCurrent
+            )
+            guard let next = try? await search.nextPage(
+                after: pagination.continuation, concurrentPages: concurrentPages
+            ), isCurrent() else { return }
+            let sections = SearchSection.requestSections(next, titles: pagination.outcomes)
+            self.hasSourceFailures = self.hasSourceFailures || !next.libraryFailures.isEmpty
+            self.discoveryFailed = self.discoveryFailed || next.discoveryFailed
+            self.hasMoreTitles = next.hasMore
+            self.filteredPagination = next.continuation.map {
+                FilteredPaginationState(
+                    query: requested, generation: currentGeneration, scope: pagination.scope,
+                    continuation: $0, outcomes: pagination.outcomes
+                )
+            }
+            if !sections.isEmpty {
+                self.titleState = .loaded(sections)
+            }
+        }
+    }
+
+    /// "Find Me Guilty" is a film, "find the matrix" is a command. What was found decides.
+    private static func bestReading(_ outcomes: [TitleSearchOutcome]) -> TitleSearchOutcome? {
+        outcomes.first { $0.contains(where: $0.query.matchesWholeDisplayTitle) }
+            ?? outcomes.first { $0.contains(where: $0.query.matchesTitleText) }
+            ?? outcomes.first { !$0.sections.isEmpty } ?? outcomes.first
+    }
+
+    private struct TitleSearchContext {
+        let requested: String
+        let scope: LibraryMatchScope
+        let musicScope: [String: [String]]
+        let indexedTitles: IdentityIndexSnapshot.SearchTitles?
+        let delay: Duration
+        let isCurrent: @MainActor @Sendable () -> Bool
+    }
+
+    /// Searches titles, names and music for one reading of the query. `nil` when superseded.
+    private func searchTitles(
+        _ term: String, context: TitleSearchContext, onProgress: (@MainActor ([SearchSection]) -> Void)?
+    ) async -> TitleSearchOutcome? {
+        let searchQuery = LibrarySearchQuery(term)
+        let (requested, scope, musicScope) = (context.requested, context.scope, context.musicScope)
+        let (indexedTitles, isCurrent) = (context.indexedTitles, context.isCurrent)
+        let diagnosticSearch = searchDiagnostics.beginSearch()
+        let discoverySearch = seerSearch
+        let delay = context.delay
         // Keep the visible portrait's route on refresh; otherwise use account order, not response time.
         let visiblePersonAccount = loadedQuery == requested ? state.value?.first?.people.first(where: {
             $0.accountID != nil && searchQuery.matchesFullPersonName($0.person.name)
@@ -186,17 +861,16 @@ public final class SearchViewModel {
             guard let onProgress, isCurrent() else { return }
             onProgress(ranked(results, discovery: nil, correcting: correcting).sections)
         }
-        // Discovery runs alongside the library reads. A failed request cannot authorize a retry.
         async let discoveryItemsTask: MediaSearchPage? = { @MainActor in
             guard let discoverySearch else { return nil }
             do { try await Task.sleep(for: delay) } catch { return nil }
             guard isCurrent() else { return nil }
-            return try? await discoverySearch(requested)
+            return try? await discoverySearch(searchQuery.text)
         }()
         var results = await aggregatedSearch(query: searchQuery, scope: scope, musicScope: musicScope, diagnosticSearch: diagnosticSearch,
                                              current: isCurrent, progress: { publish($0, correcting: false) })
         var discovery = await discoveryItemsTask
-        guard isCurrent() else { return }
+        guard isCurrent() else { return nil }
         let literal = results.compactMap(\.hits)
         let hasPerson = literal.contains { hits in hits.people.contains { searchQuery.matchesPerson($0.person.name) } }
             || discovery?.people.contains { searchQuery.matchesPerson($0.name) } == true
@@ -209,11 +883,9 @@ public final class SearchViewModel {
                                    current: isCurrent, progress: { publish($0, correcting: false) }) { owner in
                 try await indexedTitles.spacedTitle(for: searchQuery, accountID: owner, scope: scope)
             }
-            guard isCurrent() else { return }
+            guard isCurrent() else { return nil }
         }
 
-        // A successful literal result anywhere (including a provider's alias or
-        // metadata match) wins outright. Never retry a failed or forbidden source.
         let typo = !results.contains(where: \.hasItems) && outside.isEmpty && !hasPerson
             ? SearchTitleTypo(searchQuery) : nil
         let canRetryDiscovery = discovery != nil
@@ -221,8 +893,8 @@ public final class SearchViewModel {
             let proposed = spellingCorrection(typo).flatMap { typo.accepts($0) ? $0 : nil }
             async let recoveredDiscovery: [MediaItem] = {
                 guard canRetryDiscovery, let discoverySearch, let proposed, await isCurrent() else { return [] }
-                // Only a dictionary spelling of the user's input can go to Seerr.
-                // Never send a private library's title or identity to discovery.
+                // Only send dictionary corrections of the user's input to Seerr.
+                // Library titles and identifiers stay private.
                 let hits = (try? await discoverySearch(proposed))?.items ?? []
                 return typo.confirmed(hits, correction: proposed)
             }()
@@ -234,48 +906,54 @@ public final class SearchViewModel {
                 }
             }
             discovery = MediaSearchPage(items: await recoveredDiscovery)
-            guard isCurrent() else { return }
+            guard isCurrent() else { return nil }
         }
-        let (sections, dedupedLibrary, discoveryItems) = ranked(results, discovery: discovery, correcting: typo != nil)
-        hasSourceFailures = results.contains(where: \.failed)
-        discoveryFailed = discoverySearch != nil && discovery == nil
-        let libraryError = results.allSatisfy(\.failed) ? results.flatMap(\.failures).first : nil
-        outcome = libraryError == nil ? .succeeded : .failed
-        metrics = .init(items: (sections.first?.items.count ?? 0) + (sections.first?.music.count ?? 0), rows: sections.count)
-
-        if !sections.isEmpty {
-            loadedQuery = requested
-            loadedLibraryKeys = keys
-            loadedMusicLibraries = musicScope
-            loadedHistoryRevision = historyRevision
-            titleState = .loaded(sections)
-            scheduleAvailabilityCueEnrichment(
-                requestedQuery: requested,
-                discoveryResults: discoveryItems,
-                libraryResults: dedupedLibrary
-            )
-        } else if let libraryError {
-            // Nothing to show and the library search failed outright — surface the
-            // error (matches prior behaviour). A Seerr-only failure just reads empty.
-            titleState = .failed(libraryError)
-        } else {
-            titleState = .empty
-        }
+        let (sections, library, outsideItems) = ranked(results, discovery: discovery, correcting: typo != nil)
+        return TitleSearchOutcome(
+            query: searchQuery, sections: sections, library: library, discovery: outsideItems,
+            hasSourceFailures: results.contains(where: \.failed),
+            discoveryFailed: discoverySearch != nil && discovery == nil,
+            libraryError: results.allSatisfy(\.failed) ? results.flatMap(\.failures).first : nil
+        )
     }
 
-    /// Applies a watched-state mutation to the loaded result sections **in place**
-    /// so affected cards just flip their watched badge, keeping the grid and the
-    /// user's focus stable (no re-search).
     public func applyWatchedState(_ mutation: MediaItemMutation) {
         guard let mutation = mutation.allowed(by: trackerWatchHistory) else { return }
+        if let compared = comparedDetails { comparedDetails = (compared.title, mutation.applied(to: compared.item)) }
+        if let current = foundEpisodes {
+            let answer = current.answer
+            var updated = EpisodeSearchAnswer(
+                show: mutation.applied(to: answer.show),
+                title: answer.title,
+                seasons: answer.seasons,
+                season: answer.season,
+                episodes: answer.episodes.map { mutation.applied(to: $0) },
+                requested: answer.requested.map { mutation.applied(to: $0) },
+                isMissing: answer.isMissing
+            )
+            updated.ownership = answer.ownership
+            foundEpisodes = (current.query, updated)
+        }
+        if let current = foundDescribedEpisodes {
+            let answer = current.answer
+            foundDescribedEpisodes = (current.query, DescribedEpisodesAnswer(
+                show: mutation.applied(to: answer.show),
+                title: answer.title,
+                seasons: answer.seasons,
+                selectedSeason: answer.selectedSeason,
+                ownership: answer.ownership,
+                matches: answer.matches.map { mutation.applied(to: $0) },
+                allEpisodesBySeason: answer.allEpisodesBySeason.mapValues { $0.map { mutation.applied(to: $0) } },
+                usedAI: answer.usedAI,
+                aiFailure: answer.aiFailure
+            ))
+        }
         guard case let .loaded(sections) = titleState else { return }
         titleState = .loaded(sections.map { section in
             section.updatingItems(section.items.map { mutation.applied(to: $0) })
         })
     }
 
-    /// Synchronization seam for deterministic tests of the off-critical-path cue.
-    /// Production UI never waits for this work.
     func waitForAvailabilityCueEnrichment() async {
         await availabilityCueEnrichmentTask?.value
     }
@@ -310,10 +988,6 @@ public final class SearchViewModel {
         }
     }
 
-    /// Kind-scoped identity keys of the partially-available shows Seerr can still
-    /// take a request for. Pairs library rows to discovery rows through the shared
-    /// identity overlap rather than a TMDb id, so a show the library only exposes
-    /// under IMDb/TVDB is no longer silently skipped.
     private nonisolated static func requestablePartialSeriesKeys(
         discoveryResults: [MediaItem],
         libraryResults: [MediaItem],
@@ -359,9 +1033,8 @@ public final class SearchViewModel {
         }
     }
 
-    /// Returns `nil` unless ownership could be checked on every known source.
-    /// Search cues are optional, so incomplete cross-server data fails closed
-    /// rather than advertising seasons that detail may discover are already owned.
+    /// If any source cannot confirm ownership, a season that looks requestable may already be
+    /// in another library.
     private nonisolated static func ownedSeasonNumbers(
         for item: MediaItem,
         accounts: [ResolvedAccount]
@@ -444,7 +1117,8 @@ public final class SearchViewModel {
         }
 
         var canContribute: Bool {
-            // Any read can revoke the others. Never publish half an account.
+            // Any parallel read can revoke access to the whole account, including
+            // results that already succeeded.
             guard titles != nil, !awaitingStudio, !awaitingMusic, !failures.contains(where: \.deniesLibraryAccess) else { return false }
             if case .failure = music, (try? titles?.get())?.isEmpty != false, (try? studios?.get())?.isEmpty != false { return false }
             if case .success = titles { return true }
@@ -599,13 +1273,11 @@ public final class SearchViewModel {
                     byIndex[index].awaitingMusic = false
                 case .titles: byIndex[index].titles = result
                 }
-                // A background refresh must withdraw the old page immediately if access is revoked.
                 if case let .failure(error) = result, error.deniesLibraryAccess {
                     if case .loaded = titleState { titleState = .loading }
                     progress(byIndex)
                 } else if !group.isEmpty || (seerSearch != nil && accounts[index].provider.searchesOnDevice),
                           byIndex[index].hits?.isEmpty == false {
-                    // Discovery runs outside this group and may still be debouncing after the last local read.
                     progress(byIndex)
                 }
             }
@@ -613,8 +1285,6 @@ public final class SearchViewModel {
         }
     }
 
-    /// Wait for literal evidence across all owners before asking a provider to
-    /// confirm a private spelling. A spacing attempt consumes its owner's retry.
     private func refine(
         _ initial: [AccountResults], query: LibrarySearchQuery, scope: LibraryMatchScope, typo: SearchTitleTypo? = nil,
         diagnosticSearch: SearchDiagnosticJournal.Search?, current: @escaping @MainActor @Sendable () -> Bool,
@@ -673,7 +1343,6 @@ public final class SearchViewModel {
         }
     }
 
-    /// Round-robin interleave preserving each account's relevance order.
     nonisolated static func interleave<T>(_ groups: [[T]]) -> [T] {
         let maxCount = groups.map(\.count).max() ?? 0
         var result: [T] = []

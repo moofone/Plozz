@@ -1,27 +1,17 @@
+import CoreNetworking
 import Foundation
 
-/// Somewhere in Live TV that a deep link, Siri or a Shortcut can take the viewer: `plozz://livetv/<action>`.
-///
-/// Every outside request reaches the guide through this one shape, and is carried out by the Live TV screen through the
-/// same paths as the remote, so the profile, parental and playback checks still apply.
 public enum LiveTVLink: Equatable, Sendable {
-    /// Open Live TV as it was.
     case open
-    /// Search channels and programmes for what was typed or said (`LiveTVSearchPhrase` reads it).
     case search(String)
-    /// Tune a channel by its identifier.
     case watch(channelID: String)
-    /// Show a saved Smart Guide.
     case smartGuide(id: String)
-    /// Show My Channels: the guide with no Smart Guide or provider group.
     case myChannels
 
     public static let scheme = "plozz"
     public static let host = "livetv"
-    /// Longer text is cut: no one says more, and the search reads at most this much.
     static let maximumTextLength = 512
 
-    /// Nil when the URL is not a Live TV link, or names nothing it could act on.
     public init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme, url.host?.lowercased() == Self.host,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
@@ -66,11 +56,9 @@ public enum LiveTVLink: Equatable, Sendable {
             components.queryItems = [URLQueryItem(name: "id", value: id)]
         case .myChannels: components.path = "/my-channels"
         }
-        // Built only from a fixed scheme, host and path with encoded query items.
         return components.url ?? URL(string: "plozz://livetv/open")!
     }
 
-    /// A short token for the log line: never the searched text or an identifier.
     public var logName: String {
         switch self {
         case .open: "open"
@@ -82,9 +70,6 @@ public enum LiveTVLink: Equatable, Sendable {
     }
 }
 
-/// What Siri and Shortcuts can name in Live TV: the active profile's channels and Smart Guides, written by the Live TV
-/// screen whenever they change. App Intents read it to offer and resolve channel and Smart Guide names without loading
-/// the catalogue; acting on a name still goes through the screen, which checks it against the live lineup.
 public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
     public struct Item: Codable, Equatable, Hashable, Sendable, Identifiable {
         public let id: String
@@ -95,21 +80,20 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
         }
     }
 
-    /// Favourites first, then guide order; at most `maximumChannels`.
+    public var profileID: String?
     public var channels: [Item]
     public var smartGuides: [Item]
 
-    /// Siri learns names from what the app suggests; a lineup of thousands is cut to the channels most likely asked for.
     public static let maximumChannels = 400
 
-    public init(channels: [Item], smartGuides: [Item]) {
+    public init(profileID: String? = nil, channels: [Item], smartGuides: [Item]) {
+        self.profileID = profileID
         self.channels = Array(channels.prefix(Self.maximumChannels))
         self.smartGuides = smartGuides
     }
 
-    /// Builds the snapshot from a lineup: favourites first, each channel once, unnamed channels left out.
     public init(
-        channels: [(id: String, name: String)], favoriteIDs: Set<String>, smartGuides: [(id: String, name: String)]
+        profileID: String? = nil, channels: [(id: String, name: String)], favoriteIDs: Set<String>, smartGuides: [(id: String, name: String)]
     ) {
         var seen = Set<String>()
         let ordered = channels.filter { favoriteIDs.contains($0.id) } + channels.filter { !favoriteIDs.contains($0.id) }
@@ -119,7 +103,7 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
             return Item(id: channel.id, name: name)
         }
         self.init(
-            channels: items,
+            profileID: profileID, channels: items,
             smartGuides: smartGuides.compactMap { guide in
                 let name = guide.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 return name.isEmpty ? nil : Item(id: guide.id, name: name)
@@ -129,8 +113,6 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
 
     public static let empty = LiveTVSiriSnapshot(channels: [], smartGuides: [])
 
-    /// Items whose name matches what was said: an exact name first, then names starting with it, then names containing
-    /// every word of it. "cbc halifax", "find the cbc halifax channel" and "CBC" all find "CBC Halifax".
     public static func matching(_ text: String, in items: [Item]) -> [Item] {
         for reading in LiveTVSearchPhrase(text).readings {
             let words = Self.words(reading)
@@ -153,17 +135,13 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
     }
 
     /// The names Siri may hear for the app (the display name, `CFBundleSpokenName` and `INAlternativeAppNames`).
-    public static let appNames: Set<String> = ["plozz", "plause", "plohz", "plahz"]
+    public static let appNames: Set<String> = ["plozz", "ploz", "pluhz", "plooz", "plause", "plohz", "plahz"]
     /// Second words of a side-by-side build's name.
     static let buildNames: Set<String> = ["beta"]
 
-    /// What a Siri search asked for, without the app's own name. On the Apple TV, "Search Plause for TSN" reaches the
-    /// app as the system search's query, which can be just "plause": searching for the app's name would find nothing,
-    /// so that, and a leading app name or "for" ("plozz for tsn"), is dropped. An empty result opens an empty search.
     public static func searchTerm(_ said: String) -> String {
         var words = said.split(whereSeparator: \.isWhitespace).map(String.init)
         func folded(_ word: String) -> String { Self.words(word).joined() }
-        // A side-by-side build is named "Plozz <name>" ("Plozz Beta"), and Siri hands over both words.
         if let first = words.first, appNames.contains(folded(first)) {
             words.removeFirst()
             if let next = words.first, buildNames.contains(folded(next)) { words.removeFirst() }
@@ -182,10 +160,10 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// Where the snapshot lives: a regenerable cache file, rewritten by the Live TV screen.
 public enum LiveTVSiriSnapshotStore {
-    /// Called on the main actor after a changed snapshot is saved; the app refreshes its Siri phrases here.
     @MainActor public static var didSave: (@MainActor () -> Void)?
+
+    @MainActor public static var activeProfileID: @MainActor () -> String? = { nil }
 
     public static var fileURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
@@ -198,7 +176,18 @@ public enum LiveTVSiriSnapshotStore {
         return snapshot
     }
 
-    /// Writes the snapshot when it differs from the saved one; true when it was written.
+    public static func loadForActiveProfile(from url: URL? = fileURL) async -> LiveTVSiriSnapshot {
+        guard let profileID = await activeProfileID() else { return .empty }
+        let snapshot = load(from: url)
+        return snapshot.profileID == profileID ? snapshot : .empty
+    }
+
+    public static func clear(at url: URL? = fileURL) {
+        guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
+        do { try FileManager.default.removeItem(at: url) }
+        catch { PlozzLog.app.error("LIVE_TV event=siriSnapshot result=clearFailed") }
+    }
+
     @discardableResult
     public static func save(_ snapshot: LiveTVSiriSnapshot, to url: URL? = fileURL) throws -> Bool {
         guard let url else { return false }

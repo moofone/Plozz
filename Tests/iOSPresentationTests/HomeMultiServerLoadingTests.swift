@@ -4,7 +4,7 @@ import CoreModels
 import CoreNetworking
 import CoreUI
 import FeatureAuth
-import FeatureHomeCore
+@testable import FeatureHomeCore
 import SwiftUI
 import Synchronization
 import UIKit
@@ -288,6 +288,15 @@ final class HomeMultiServerLoadingTests: XCTestCase {
         XCTAssertEqual(firstPaint.collectionRows.map(\.definition.id), [collection.id])
         XCTAssertTrue(firstPaint.librarySections.isEmpty, "Do not invent unknown library inventory.")
         XCTAssertNil(model.state.value, "Planning must not start loading or publish fake content.")
+        let cached = HomeViewModel(
+            accounts: accounts, layoutStore: InMemoryHomeLayoutStore(),
+            contentStore: InMemoryHomeContentStore(.init(latest: [.init(id: "movie", title: "Movie", kind: .movie)])),
+            currentVisibility: { visibility }
+        )
+        defer { cached.invalidate() }
+        let restored = try XCTUnwrap(cached.state.value)
+        XCTAssertEqual(restored.serverRows, firstPaint.serverRows, "Restoring the cache must not remove reserved rows.")
+        XCTAssertEqual(restored.collectionRows, firstPaint.collectionRows)
         let loading = Task { await model.load() }
         defer { loading.cancel() }
         let deadline = ContinuousClock.now + .seconds(2)
@@ -483,8 +492,6 @@ final class HomeMultiServerLoadingTests: XCTestCase {
         XCTAssertEqual(requests.value.withLock { $0 }, serverCount * 5)
         let items = content.serverRows.reduce(0) { $0 + $1.items.count }
         XCTAssertEqual(items, serverCount * 40)
-        // Confirmed-empty global rows may disappear; Home does not command a
-        // replacement offset when that changes the document.
         if !scrollsWhileLoading { XCTAssertGreaterThan(scroll.contentOffset.y, 0) }
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(150))
@@ -588,6 +595,89 @@ final class HomeMultiServerLoadingTests: XCTestCase {
 
 @MainActor
 final class HomeSettingsReturnTests: XCTestCase {
+    func testConnectingAfterSettingsRefreshUpdatesTheExistingHome() async throws {
+        let namespace = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: SettingsKey.scoped("com.plozz.playbackSettings", namespace: namespace)) }
+        let initial = PlozziOSSettingsModel(namespace: namespace)
+        let session = UserSession(server: .init(id: "server", name: "Server",
+            baseURL: URL(string: "https://server.invalid")!, provider: .emby),
+            userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture")
+        let provider = MultiServerHomeProvider(session: session, requests: MultiServerHomeRequests(), artwork: nil,
+            slowLoading: false, trackerWatchHistory: initial.playback.trackerWatchHistory)
+        var covered = false
+        let home = HomeViewModel(accounts: [.init(account: .init(id: "account", from: session), provider: provider)],
+                                 layoutStore: InMemoryHomeLayoutStore(), isLoadingAllowed: { !covered })
+        defer { home.invalidate() }
+        await home.load()
+        covered = true
+        home.cancelPendingLoad()
+        let refreshed = PlozziOSSettingsModel(namespace: namespace, retainingLocalSettingsFrom: initial)
+        refreshed.playback.settings.trackerOnlyWatchHistory = true
+        refreshed.playback.trackerWatchHistory.replace(snapshots: [try .init(
+            trackerID: "trakt", connectionID: "viewer", observations: [
+                .init(recordID: "pause", kind: .movie, identities: [.external(source: "tmdb", value: "12")],
+                      fact: .pausedPercentage(percent: 30, updatedAt: Date()))
+            ], expectedCount: 1)])
+        covered = false
+        await home.loadIfNeeded(for: .default)
+        try await wait { home.state.value?.continueWatching.first?.resumePosition == 300 }
+        let other = PlozziOSSettingsModel(namespace: UUID().uuidString, retainingLocalSettingsFrom: refreshed)
+        XCTAssertTrue(other.playback.trackerWatchHistory.observations.isEmpty)
+    }
+
+    func testServerLayoutCannotLandBehindAPINOrAfterSettingsReplacement() async throws {
+        let suite = "HomeLayoutScope.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = AccountStore(secureStore: InMemorySecureStore())
+        let account = Account(server: .init(id: "server", name: "Server",
+                                            baseURL: URL(string: "https://server.invalid")!, provider: .jellyfin),
+                              userID: "viewer", userName: "Viewer", deviceID: "fixture")
+        try store.add(account, token: "fixture")
+        let profileStore = ProfileStore(defaults: defaults)
+        let profiles = ProfilesModel(store: profileStore)
+        let viewer = profiles.add(name: "Viewer", activeAccountIDs: [account.id], isAwaitingSetup: false)
+        var locked = profiles.add(name: "Locked", activeAccountIDs: [account.id], isAwaitingSetup: false)
+        locked.lock = try XCTUnwrap(ProfileLock.make(pin: "1357", iterations: 64))
+        profiles.update(locked)
+        profiles.markFirstRunProfileSetupComplete()
+        profiles.select(viewer.id)
+        let app = PlozziOSAppModel(appAdmissionStore: AppAdmissionStore(defaults: defaults), accountStore: store,
+                                   profileStore: profileStore)
+        defer {
+            app.downloads.beginProfileTransition()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let gate = HomeStartupResponseGate()
+        defer { gate.opened.withLock { $0 = true } }
+        let requests = MultiServerHomeRequests()
+        app.accountsProviders.registry.register(.jellyfin) { context in
+            MultiServerHomeProvider(session: context.session, requests: requests, artwork: nil,
+                                    slowLoading: false, layoutGate: gate)
+        }
+        app.accountsProviders.tokenResolver = { _ in "fixture" }
+        app.selectProfile(viewer.id)
+        for attempt in 1...2 {
+            XCTAssertTrue(app.allowsHomeContentLoading)
+            let visibility = app.settings.homeVisibility
+            let model = PlozziOSTabShell.makeHomeViewModel(appModel: app)
+            defer { model.invalidate() }
+            XCTAssertTrue(model.isAwaitingServerLayout)
+            let load = Task { await model.load() }
+            try await wait { requests.layouts.withLock { $0 } == attempt }
+            XCTAssertTrue(model.isAwaitingServerLayout, "Do not paint provider defaults during a cold layout read.")
+            if attempt == 1 {
+                app.refreshActiveProfileSettings()
+            } else {
+                app.selectProfile(locked.id)
+                XCTAssertFalse(app.allowsHomeContentAccess)
+            }
+            gate.opened.withLock { $0 = true }
+            await load.value
+            XCTAssertNil(visibility.visibility.rowCustomization?.resolvedDefaults)
+            gate.opened.withLock { $0 = false }
+        }
+    }
+
     func testSettingsReturnKeepsPartiallyLoadedHomeCards() async throws {
         try await exerciseSettingsReturn(duringLoading: true)
     }
@@ -658,6 +748,13 @@ final class HomeSettingsReturnTests: XCTestCase {
         app.accountsProviders.tokenResolver = { _ in "fixture" }
         app.accountsProviders.reloadAccounts()
         await app.settings.homeVisibility.prepareServerDefaults(accounts: app.accountsProviders.homeAccounts)
+        let layout = try XCTUnwrap(app.settings.homeVisibility.visibility.rowCustomization?.resolvedDefaults)
+        app.refreshActiveProfileSettings()
+        XCTAssertEqual(app.settings.homeVisibility.visibility.rowCustomization?.resolvedDefaults, layout,
+                       "A same-profile refresh must have the server layout before Home renders.")
+        let restored = PlozziOSTabShell.makeHomeViewModel(appModel: app)
+        XCTAssertFalse(restored.isAwaitingServerLayout)
+        restored.invalidate()
         let scope = app.navigationLibrariesScopeKey
         let box = LazyViewState<HomeViewModel>()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -667,6 +764,7 @@ final class HomeSettingsReturnTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let host = UIHostingController(rootView:
             PlozziOSRootView(appModel: app, homeViewModelBox: box)
+                .environment(\.plozziOSUpcomingFeedLoader, { _ in .init() })
                 .environment(\.horizontalSizeClass, .compact)
                 .environment(\.scenePhase, .active)
                 .environment(\.locale, Locale(identifier: "en_US"))
@@ -748,6 +846,7 @@ final class HomeSettingsReturnTests: XCTestCase {
 private final class MultiServerHomeRequests: Sendable {
     let value = Mutex(0)
     let home = Mutex(0)
+    let layouts = Mutex(0)
 }
 
 private final class HomeStartupResponseGate: Sendable {
@@ -766,6 +865,8 @@ private struct MultiServerHomeProvider: MediaProvider {
     let artwork: URL?
     let slowLoading: Bool
     var gate: HomeStartupResponseGate? = nil
+    var layoutGate: HomeStartupResponseGate? = nil
+    var trackerWatchHistory: TrackerWatchHistory? = nil
     var kind: ProviderKind { session.server.provider }
 
     func libraries() async throws -> [MediaLibrary] {
@@ -774,7 +875,9 @@ private struct MultiServerHomeProvider: MediaProvider {
         return [.init(id: "movies", title: "Movies", kind: .movie)]
     }
     func serverHomeLayout() async throws -> ServerHomeLayout? {
-        .init(sections: [
+        requests.layouts.withLock { $0 += 1 }
+        try await layoutGate?.wait()
+        return .init(sections: [
             .init(id: "first", kind: .recentlyAdded, libraryID: "movies"),
             .init(id: "second", kind: .recommendations, libraryID: "movies")
         ], source: .server)
@@ -824,6 +927,10 @@ private struct MultiServerHomeProvider: MediaProvider {
     }
     func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         try await gate?.wait()
+        if trackerWatchHistory != nil, kind == .movie {
+            let movie = MediaItem(id: "film", title: "Film", kind: .movie, runtime: 1000, providerIDs: ["Tmdb": "12"])
+            return .init(items: [movie], startIndex: 0, totalCount: 1)
+        }
         return .init(items: [], startIndex: 0, totalCount: 0)
     }
     func search(query: String, limit: Int) async throws -> [MediaItem] { [] }

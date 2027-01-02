@@ -1,4 +1,4 @@
-import CoreModels
+@testable import CoreModels
 import Foundation
 import XCTest
 
@@ -35,5 +35,17 @@ final class PlozzLocalStorageTests: XCTestCase {
     func testFallsBackToCachesWhenApplicationSupportIsRefused() throws {
         let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         XCTAssertEqual(PlozzLocalStorage.baseDirectory(fileManager: NoApplicationSupport()), caches)
+    }
+
+    func testChannelHealthIsKeptWhereApplicationSupportIsRefused() throws {
+        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let file = LiveTVChannelHealthStore.defaultFileURL(for: "health", fileManager: NoApplicationSupport())
+        XCTAssertTrue(file.path.hasPrefix(caches.path + "/"), "Saving the scan results must not fail on tvOS.")
+    }
+
+    func testMeasuredChannelQualityIsKeptWhereApplicationSupportIsRefused() throws {
+        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let file = LiveChannelMeasuredQualityStore.defaultFileURL(fileManager: NoApplicationSupport())
+        XCTAssertTrue(file.path.hasPrefix(caches.path + "/"), "Saving a measured resolution must not fail on tvOS.")
     }
 }

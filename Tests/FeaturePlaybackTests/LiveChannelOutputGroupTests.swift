@@ -104,7 +104,6 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertFalse(overlappingAudio)
         XCTAssertFalse(first.outputPolicy.isAudible)
         XCTAssertTrue(second.outputPolicy.isAudible)
-        // A delayed old-view update must not mute the newly selected pane.
         group.setAudible(false, id: firstID)
         XCTAssertTrue(second.outputPolicy.isAudible)
         first.onOutputPolicy = nil
@@ -142,6 +141,24 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         engine.onOutputPolicy = nil
         XCTAssertFalse(engine.outputPolicy.sharesAudioSession, "The last stop still resets the shared audio session")
         XCTAssertTrue(policies.allSatisfy(\.suppressesDisplayMatching), "Display matching is never switched on while leaving")
+    }
+
+    /// A profile switch or sign-out releases the group with its last player; the TV must still leave 50 Hz or HDR.
+    func testDisplayModeReturnsToTheMenuFormatEvenWhenTheGroupIsReleased() async {
+        var written: [LiveTVDisplayMode] = []
+        var group: LiveChannelOutputGroup? = LiveChannelOutputGroup(
+            displayMode: LiveTVDisplayModeController(write: { written.append($0); return true })
+        )
+        weak let released = group
+        let id = UUID()
+        group?.register(LiveEngineSpy(), id: id, audible: true, allowsDisplayMatching: false)
+        group?.displayMode.apply(.sdr50)
+        XCTAssertEqual(written, [.sdr50])
+        group?.unregister(id)
+        group = nil
+        XCTAssertNil(released)
+        for _ in 0..<100 where written.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(written, [.sdr50, .menu])
     }
 
     func testLateDepartingRendererCannotMuteOrUnregisterItsReplacement() {

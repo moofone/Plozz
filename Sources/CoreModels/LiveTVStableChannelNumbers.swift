@@ -1,6 +1,5 @@
 import Foundation
 
-/// The number Plozz gave one channel, and when (whole seconds since 1970).
 public struct LiveTVChannelNumberAssignment: Equatable, Hashable, Sendable {
     public let number: Int
     public let assignedAt: Int
@@ -10,25 +9,14 @@ public struct LiveTVChannelNumberAssignment: Equatable, Hashable, Sendable {
         self.assignedAt = assignedAt
     }
 
-    /// The earlier assignment wins; a tie keeps the lower number, so every device picks the same one.
     fileprivate func precedes(_ other: Self) -> Bool {
         (assignedAt, number) < (other.assignedAt, other.number)
     }
 }
 
-/// Plozz's own channel numbers for one profile.
-///
-/// Providers renumber their lineups from one day to the next, so a provider number or a list position is not an identity.
-/// A number is assigned once to a channel's identity (`LiveTVPrototypeChannel.id`) and kept: a new channel takes the next
-/// free number, and a channel that leaves the lineup keeps its number reserved, so it has the same number when it returns.
-///
-/// Two devices may assign independently. `merging(_:)` keeps, per channel, the earliest assignment, and two channels never
-/// share a number: the later one moves to the next free number. The result depends only on the merged assignments.
 public struct LiveTVStableChannelNumbers: Equatable, Sendable {
-    public static let currentVersion = 1
-    /// Numbers are small, positive and bounded so that they fit the number column and a portable record.
+    public static let currentVersion = 2
     public static let maximumNumber = 99_999
-    /// Every assignment stays in the profile's preferences and its cloud records, so the count is bounded.
     public static let maximumAssignments = 5_000
     public static let empty = LiveTVStableChannelNumbers()
 
@@ -36,8 +24,6 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
 
     public init() { assignments = [:] }
 
-    /// Normalizes untrusted input: drops out-of-range entries, keeps the earliest `maximumAssignments`, and moves later
-    /// holders of a duplicate number to the next free number.
     public init(assignments: [String: LiveTVChannelNumberAssignment]) {
         var valid = assignments.filter {
             !$0.key.isEmpty && (1...Self.maximumNumber).contains($0.value.number)
@@ -53,11 +39,10 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
 
     public func number(for channelID: String) -> Int? { assignments[channelID]?.number }
 
-    /// Gives every channel in `orderedChannelIDs` that has no number the next free one, in that order. Channels that
-    /// already have a number are unchanged, wherever they appear and whether or not they are in the list.
     public func assigning(orderedChannelIDs: [String], at date: Date) -> Self {
+        guard assignments.count < Self.maximumAssignments else { return self }
         var result = self
-        var next = (assignments.values.map(\.number).max() ?? 0) + 1
+        var next = assignments.values.reduce(0) { max($0, $1.number) } + 1
         let stamp = Int(date.timeIntervalSince1970)
         for id in orderedChannelIDs where result.assignments[id] == nil && !id.isEmpty {
             guard result.assignments.count < Self.maximumAssignments, next <= Self.maximumNumber else { break }
@@ -67,7 +52,6 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
         return result
     }
 
-    /// Per channel the earliest assignment wins; then no number is shared (see the type's description).
     public func merging(_ other: Self) -> Self {
         guard !other.isEmpty, other != self else { return self }
         return merging(assignments: other.assignments)
@@ -86,7 +70,6 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
         return Self(assignments: merged)
     }
 
-    /// A channel whose identity changed keeps its number; if both identities were numbered, the earlier assignment wins.
     public func migratingChannelIDs(_ migration: [String: String]) -> Self {
         guard !migration.isEmpty else { return self }
         var migrated: [String: LiveTVChannelNumberAssignment] = [:]
@@ -117,7 +100,7 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
         for group in holders.values where group.count > 1 {
             displaced += group.sorted(by: precedes).dropFirst()
         }
-        var next = (assignments.values.map(\.number).max() ?? 0) + 1
+        var next = assignments.values.reduce(0) { max($0, $1.number) } + 1
         for entry in displaced.sorted(by: precedes) {
             guard next <= maximumNumber else { result[entry.key] = nil; continue }
             result[entry.key] = .init(number: next, assignedAt: entry.value.assignedAt)
@@ -127,20 +110,30 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
     }
 }
 
-/// Compact on disk: parallel arrays keep a few thousand assignments well inside a profile's preferences value.
 extension LiveTVStableChannelNumbers: Codable {
     private enum CodingKeys: String, CodingKey { case version, ids, numbers, assignedAt }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // A newer version's layout is unknown; it is read as empty rather than failing every Live TV preference.
-        guard try container.decodeIfPresent(Int.self, forKey: .version) == Self.currentVersion else {
+        let version = try container.decodeIfPresent(Int.self, forKey: .version)
+        guard version == Self.currentVersion || version == 1 else {
             self.init()
             return
         }
-        let ids = try container.decode([String].self, forKey: .ids)
-        let numbers = try container.decode([Int].self, forKey: .numbers)
-        let times = try container.decode([Int].self, forKey: .assignedAt)
+        var ids = try container.decode([String].self, forKey: .ids)
+        var numbers = try container.decode([Int].self, forKey: .numbers)
+        var times = try container.decode([Int].self, forKey: .assignedAt)
+        if version != 1 {
+            let stored = ids
+            ids = stored.compactMap(StoredChannelID.unpacked)
+            guard ids.count == stored.count,
+                  let expandedNumbers = Self.expanded(numbers, limit: ids.count, step: 1),
+                  let expandedTimes = Self.expanded(times, limit: ids.count, step: 0) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .ids, in: container, debugDescription: "Channel number runs are malformed")
+            }
+            (numbers, times) = (expandedNumbers, expandedTimes)
+        }
         guard ids.count == numbers.count, ids.count == times.count else {
             throw DecodingError.dataCorruptedError(
                 forKey: .ids, in: container, debugDescription: "Channel number arrays differ in length")
@@ -158,8 +151,104 @@ extension LiveTVStableChannelNumbers: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         let ordered = assignments.sorted { $0.value.number < $1.value.number }
         try container.encode(Self.currentVersion, forKey: .version)
-        try container.encode(ordered.map(\.key), forKey: .ids)
-        try container.encode(ordered.map(\.value.number), forKey: .numbers)
-        try container.encode(ordered.map(\.value.assignedAt), forKey: .assignedAt)
+        try container.encode(ordered.map { StoredChannelID.packed($0.key) }, forKey: .ids)
+        try container.encode(Self.runs(ordered.map(\.value.number), step: 1), forKey: .numbers)
+        try container.encode(Self.runs(ordered.map(\.value.assignedAt), step: 0), forKey: .assignedAt)
+    }
+
+    private static func runs(_ values: [Int], step: Int) -> [Int] {
+        var runs: [Int] = []
+        var previous: Int?
+        for value in values {
+            if let previous, value == previous + step { runs[runs.count - 1] += 1 } else { runs += [value, 1] }
+            previous = value
+        }
+        return runs
+    }
+
+    private static func expanded(_ runs: [Int], limit: Int, step: Int) -> [Int]? {
+        guard runs.count.isMultiple(of: 2) else { return nil }
+        var values: [Int] = []
+        for index in stride(from: 0, to: runs.count, by: 2) {
+            let (start, count) = (runs[index], runs[index + 1])
+            guard count > 0, count <= limit - values.count, start < Int.max - limit else { return nil }
+            for offset in 0..<count { values.append(start + offset * step) }
+        }
+        return values
+    }
+}
+
+private enum StoredChannelID {
+    private static let playlist = "channel-"
+    private static let server = "server-channel-"
+    private static let uuidDashes: Set<Int> = [8, 13, 18, 23]
+
+    static func packed(_ id: String) -> String {
+        if id.hasPrefix(server), let packed = pack(id.utf8.dropFirst(server.utf8.count), bytes: 32, dashes: []) {
+            return "s" + packed
+        }
+        if id.hasPrefix(playlist), let packed = pack(id.utf8.dropFirst(playlist.utf8.count), bytes: 16, dashes: uuidDashes) {
+            return "c" + packed
+        }
+        return "=" + id
+    }
+
+    static func unpacked(_ stored: String) -> String? {
+        let body = String(stored.unicodeScalars.dropFirst())
+        switch stored.unicodeScalars.first {
+        case "=": return body
+        case "s": return unpack(body, bytes: 32, dashes: []).map { server + $0 }
+        case "c": return unpack(body, bytes: 16, dashes: uuidDashes).map { playlist + $0 }
+        default: return nil
+        }
+    }
+
+    private static func pack(_ text: Substring.UTF8View, bytes count: Int, dashes: Set<Int>) -> String? {
+        guard text.count == count * 2 + dashes.count else { return nil }
+        var data = Data(capacity: count)
+        var high: UInt8?
+        for (offset, character) in text.enumerated() {
+            if dashes.contains(offset) {
+                guard character == UInt8(ascii: "-") else { return nil }
+                continue
+            }
+            let nibble: UInt8
+            switch character {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): nibble = character - UInt8(ascii: "0")
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): nibble = character - UInt8(ascii: "a") + 10
+            default: return nil
+            }
+            if let first = high { data.append(first << 4 | nibble); high = nil } else { high = nibble }
+        }
+        let characters = data.base64EncodedData().compactMap { character -> UInt8? in
+            switch character {
+            case UInt8(ascii: "="): nil
+            case UInt8(ascii: "+"): UInt8(ascii: "-")
+            case UInt8(ascii: "/"): UInt8(ascii: "_")
+            default: character
+            }
+        }
+        return String(decoding: characters, as: UTF8.self)
+    }
+
+    private static func unpack(_ text: String, bytes count: Int, dashes: Set<Int>) -> String? {
+        var characters = text.utf8.map { character -> UInt8 in
+            switch character {
+            case UInt8(ascii: "-"): UInt8(ascii: "+")
+            case UInt8(ascii: "_"): UInt8(ascii: "/")
+            default: character
+            }
+        }
+        while !characters.count.isMultiple(of: 4) { characters.append(UInt8(ascii: "=")) }
+        guard let data = Data(base64Encoded: Data(characters)), data.count == count else { return nil }
+        let digits = Array("0123456789abcdef".utf8)
+        var result: [UInt8] = []
+        for byte in data {
+            for nibble in [byte >> 4, byte & 15] {
+                if dashes.contains(result.count) { result.append(UInt8(ascii: "-")) }
+                result.append(digits[Int(nibble)])
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
     }
 }

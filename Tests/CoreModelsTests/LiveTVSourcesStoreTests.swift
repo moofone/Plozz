@@ -370,15 +370,12 @@ final class LiveTVSourcesStoreTests: XCTestCase {
         let first = LiveTVSourcesConfiguration(playlists: [source(id: "first")])
         let second = LiveTVSourcesConfiguration(playlists: [source(id: "second")])
 
-        // Initial miss -> empty.
         XCTAssertEqual(try store.load(), .empty)
 
-        // Save populates decoded cache; repeated loads hit cache and return identical configuration.
         try store.save(first)
         XCTAssertEqual(try store.load(), first)
         XCTAssertEqual(try store.load(), first)
 
-        // External write to the backing secure store bypasses stale cache and decodes new value.
         let encodedSecond = try String(
             decoding: JSONEncoder().encode(second),
             as: UTF8.self
@@ -387,17 +384,14 @@ final class LiveTVSourcesStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(), second)
         XCTAssertEqual(try store.load(), second)
 
-        // External corruption is reported immediately rather than masked by cached value.
         secure.values[LiveTVSourcesStore.baseKey] = "{corrupt"
         XCTAssertThrowsError(try store.load()) {
             XCTAssertEqual($0 as? LiveTVSourcesStoreError, .invalidStoredValue)
         }
 
-        // Restoring valid data after corruption recovers cleanly.
         secure.values[LiveTVSourcesStore.baseKey] = encodedSecond
         XCTAssertEqual(try store.load(), second)
 
-        // Backing read failure invalidates cache and throws .loadFailed.
         secure.failRead = true
         XCTAssertThrowsError(try store.load()) {
             XCTAssertEqual($0 as? LiveTVSourcesStoreError, .loadFailed)
@@ -405,7 +399,6 @@ final class LiveTVSourcesStoreTests: XCTestCase {
         secure.failRead = false
         XCTAssertEqual(try store.load(), second)
 
-        // External removal clears cache and returns .empty.
         secure.values[LiveTVSourcesStore.baseKey] = nil
         XCTAssertEqual(try store.load(), .empty)
     }

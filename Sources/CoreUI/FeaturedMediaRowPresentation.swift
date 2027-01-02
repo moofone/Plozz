@@ -2,7 +2,6 @@
 import CoreModels
 import SwiftUI
 
-/// Featured library tiles keep library artwork and navigation; they are not playable titles.
 public struct HomeFeaturedLibraryArtwork: View {
     let library: AggregatedLibrary
     let source: LibraryArtworkSource?
@@ -39,7 +38,6 @@ public struct HomeFeaturedLibraryArtwork: View {
     }
 }
 
-/// Shared featured-row chrome; playback and selection remain with the caller.
 public struct FeaturedMediaRowPresentation<Cards: View>: View {
     private let title: Text
     private let isEmpty: Bool
@@ -101,15 +99,14 @@ public struct FeaturedMediaRowPresentation<Cards: View>: View {
             : (television ? PlozzTheme.Metrics.screenPadding : 20)
     }
 
-    private var cardSpacing: CGFloat {
-        metrics.usesDesktopSizing && !releaseCards ? metrics.cardSpacing : featuredGeometry.spacing
-    }
+    private var cardSpacing: CGFloat { featuredGeometry.spacing }
+    private var railPadding: CGFloat { television ? PlozzTheme.Spacing.large : 4 }
 
     private var fittedViewportWidth: CGFloat {
         #if os(tvOS)
         sizingViewportWidth ?? viewportWidth
         #else
-        releaseCards && homeViewportWidth > 0 ? homeViewportWidth : viewportWidth
+        (releaseCards || metrics.alignsHomeRails) && homeViewportWidth > 0 ? homeViewportWidth : viewportWidth
         #endif
     }
 
@@ -120,20 +117,23 @@ public struct FeaturedMediaRowPresentation<Cards: View>: View {
                 cardStyle: cardStyle, isPhone: UIDevice.current.userInterfaceIdiom == .phone
             )
         }
+        if metrics.usesDesktopSizing {
+            return DesktopMediaRailLayout.featuredRail(in: fittedViewportWidth, metrics: metrics)
+        }
+        #if os(tvOS)
+        let peek = metrics.homePosterPeek(in: fittedViewportWidth, leadingInset: inset)
+        #else
+        let peek = metrics.homeFeaturedPeekWidth
+        #endif
         return FeaturedCardLayout.rail(
             viewportWidth: fittedViewportWidth, television: television,
             textWidthScale: metrics.railTextWidthScale,
-            maximumArtworkWidth: metrics.maximumRailArtworkWidth(aspect: 4 / 5, cardStyle: .borderless, showsCaption: false),
-            desktop: metrics.usesDesktopSizing, leadingInset: inset
+            maximumArtworkWidth: metrics.maximumFeaturedArtworkWidth,
+            desktop: metrics.usesDesktopSizing, leadingInset: inset, peekWidth: peek
         )
     }
 
-    private var size: CGSize {
-        if metrics.usesDesktopSizing && !releaseCards {
-            return DesktopMediaRailLayout.featuredSize(in: fittedViewportWidth, metrics: metrics)
-        }
-        return featuredGeometry.size
-    }
+    private var size: CGSize { featuredGeometry.size }
 
     public var body: some View {
         #if os(iOS)
@@ -188,7 +188,7 @@ public struct FeaturedMediaRowPresentation<Cards: View>: View {
                             .frame(width: size.width, height: size.height)
                     }
                 }
-                .padding(television || metrics.usesDesktopSizing ? .vertical : .bottom, television ? metrics.railShadowClearance : 4)
+                .padding(television || metrics.usesDesktopSizing ? .vertical : .bottom, railPadding)
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
             #if os(tvOS)
@@ -223,7 +223,7 @@ public struct FeaturedMediaRowPresentation<Cards: View>: View {
                 .padding(.leading, inset)
                 .padding(.trailing, max(inset + pageTrailingInset, metrics.railShadowClearance))
                 #endif
-                .padding(television || metrics.usesDesktopSizing ? .vertical : .bottom, television ? metrics.railShadowClearance : 4)
+                .padding(television || metrics.usesDesktopSizing ? .vertical : .bottom, television ? metrics.railShadowClearance : railPadding)
         }
         #if os(iOS)
         .contentMargins(.horizontal, inset, for: .scrollContent)
@@ -233,7 +233,7 @@ public struct FeaturedMediaRowPresentation<Cards: View>: View {
         #if os(tvOS)
         .ignoresSafeArea(.container, edges: .trailing)
         .modifier(HomeRowPreviewScrollViewport())
-        .padding(.vertical, metrics.railClearanceOffset(for: 24))
+        .padding(.vertical, metrics.railClearanceOffset(for: railPadding))
         #endif
         .mediaRailViewportWidth($viewportWidth)
         #if os(iOS)

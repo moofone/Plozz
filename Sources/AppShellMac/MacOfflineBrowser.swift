@@ -49,13 +49,13 @@ struct MacDownloadObservers: View {
     }
 }
 
-/// Only local provider values enter this split view. No server-backed details, artwork or search suggestions.
 struct MacOfflineBrowser: View {
     let library: MacLibrary
     @Environment(MacSession.self) private var session
     @Environment(\.themePalette) private var palette
     @State private var selection: Destination? = .home
-    @State private var downloadNotificationID: UUID?
+    @State private var stack = UUID()
+    @State private var path = NavigationPath()
     @State private var query = ""
     @State private var items: [MediaItem] = []
     @State private var sections: [String: [MediaLibrary]] = [:]
@@ -75,8 +75,16 @@ struct MacOfflineBrowser: View {
         let sources = library.downloadSources
         let request = Request(records: sources.map(\.records), switching: session.switchingProfile,
                               history: library.playback.trackerWatchHistory.revision)
+        let activation = stack
+        let currentPath = Binding(get: { path }, set: { if stack == activation { path = $0 } })
+        let page = Binding(get: { selection }, set: { destination in
+            guard destination != selection else { return }
+            path = NavigationPath()
+            stack = UUID()
+            selection = destination
+        })
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: page) {
                 Label("Home", systemImage: "house").tag(Destination.home)
                 if library.universal != nil { Label("Watchlist", systemImage: "bookmark").tag(Destination.watchlist) }
                 Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
@@ -97,13 +105,14 @@ struct MacOfflineBrowser: View {
                     SettingsLink()
                 }.padding()
             }
+            .macContentScheme()
         } detail: {
             if selection == .downloads, let source = sources.first {
-                NavigationStack {
-                    MacDownloadsView(downloads: source, notificationID: downloadNotificationID)
-                }.id(downloadNotificationID)
+                NavigationStack(path: currentPath) {
+                    MacDownloadsView(downloads: source)
+                }.environment(\.macBrowserPath, currentPath).id(activation).macContentScheme()
             } else if !session.switchingProfile {
-                NavigationStack {
+                NavigationStack(path: currentPath) {
                     List {
                         MacPageHeader(pageTitle).listRow()
                         if selection == .home, query.isEmpty {
@@ -122,17 +131,34 @@ struct MacOfflineBrowser: View {
                     .contentMargins(.horizontal, 0, for: .scrollContent)
                     .scrollContentBackground(.hidden)
                     .searchable(text: $query, prompt: "Search Downloads")
+                    .navigationDestination(for: String.self) { id in
+                        if let current = items.first(where: { $0.stablePresentationID == id }),
+                           library.source(current.sourceAccountID)?.downloads?.available == true {
+                            MacOfflineDetail(item: current)
+                        } else {
+                            ContentUnavailableView("Download unavailable", systemImage: "arrow.down.circle")
+                        }
+                    }
                     .overlay {
                         if failed { ContentUnavailableView("Couldn’t load downloads", systemImage: "exclamationmark.triangle") }
                         else if visibleItems.isEmpty { ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle") }
                     }
-                }.id(selection)
+                }.id(activation).macContentScheme()
             }
         }
-        .background { MacPageBackground() }
+        .background {
+            MacPageBackground()
+            MacPageTransition(stack: stack, depth: path.count)
+            MacBrowseEscape(session: session, pop: {
+                guard activation == stack, !path.isEmpty else { return false }
+                path.removeLast()
+                return true
+            })
+        }
         .task(id: session.downloadPresentationID) {
-            guard !Task.isCancelled, session.offlineMode, let id = session.claimDownloadTab(in: library) else { return }
-            downloadNotificationID = id
+            guard !Task.isCancelled, session.offlineMode, let requested = session.claimDownloadPath(in: library) else { return }
+            path = requested
+            stack = UUID()
             selection = .downloads
         }
         .task(id: request) {
@@ -179,14 +205,7 @@ struct MacOfflineBrowser: View {
 
     private func rows(_ items: [MediaItem]) -> some View {
         ForEach(items, id: \.stablePresentationID) { item in
-            NavigationLink {
-                if let current = self.items.first(where: { $0.stablePresentationID == item.stablePresentationID }),
-                   library.source(current.sourceAccountID)?.downloads?.available == true {
-                    MacOfflineDetail(item: current)
-                } else {
-                    ContentUnavailableView("Download unavailable", systemImage: "arrow.down.circle")
-                }
-            } label: {
+            NavigationLink(value: item.stablePresentationID) {
                 VStack(alignment: .leading) {
                     Text(verbatim: session.spoilers.title(for: item)).font(.headline)
                     if let title = item.parentTitle {
@@ -247,14 +266,17 @@ struct MacOfflineDetail: View {
                     if (item.resumePosition ?? 0) > 0 {
                         Button("Start Over") { play(version, restart: true) }
                     }
-                }.controlSize(.large).buttonBorderShape(.capsule)
+                }.macPageControl()
                 if !session.spoilers.shouldHideText(for: item), let overview = item.overview {
                     Text(verbatim: overview)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, MacPageLayout.inset)
-                .padding(.vertical, MacPageLayout.verticalInset)
+            }
+            .modifier(MacHeroEntrance())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, MacPageLayout.inset)
+            .padding(.vertical, MacPageLayout.verticalInset)
         }
+        .modifier(MacPageEntrance())
     }
 
     private func play(_ version: MediaVersion?, restart: Bool) {

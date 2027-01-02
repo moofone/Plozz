@@ -665,7 +665,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["live-tv-channel-channels-1"].waitForExistence(timeout: 10))
-        startProductionChannel(in: app)
+        startProductionChannel(in: app, revealControls: false)
         capture("live-tv-fullscreen-bounds-\(native)", in: app)
         assertVideoFrame(1, equals: app.frame, in: app)
         XCUIRemote.shared.press(.menu)
@@ -1101,7 +1101,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCTAssertFalse(try captionText(visible, in: firstFrame).contains("Sports 1"))
         assertNativeFocus(pane("Sports 2", in: app), in: app)
         let videoFrame = frame
-        // A boundary press renews the controls deadline without refocusing or renewing the caption.
         XCUIRemote.shared.press(.right)
         try await Task.sleep(for: .seconds(4))
         let hidden = capture("channel-caption-\(style)-hidden", in: app)
@@ -1228,7 +1227,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCUIRemote.shared.press(.select, forDuration: 1)
         selectMenuItem("Remove", in: app)
         assertMetrics("Engines 2 loads 2 stops 1 audible 1", in: app)
-        // The last removal now opens normal native playback, not a one-pane grid resize.
         XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["live-multiview-add"].exists)
         assertVideoFrame(1, equals: app.frame, in: app)
@@ -1344,7 +1342,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         let app = launchVisualFixture()
         defer { app.terminate() }
         let timeline = app.buttons["live-channel-timeline"]
-        // Select on the timeline pauses, so the HUD stays up while focus is walked.
         select(timeline, in: app)
         let controls: [(String, XCUIElement)] = [
             ("audio", app.buttons["live-channel-audio"]),
@@ -1404,7 +1401,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
                 change.fraction, 0.03,
                 "The badge reached from the timeline must visibly take focus"
             )
-            // Back to the hub so the next cycle hides from a playing timeline.
             XCUIRemote.shared.press(.down)
         }
         XCTAssertEqual(app.staticTexts["multiview-fixture-player-1"].label, "Engine 1 loads 1")
@@ -1419,7 +1415,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         select(timeline, in: app) // pause, so the HUD stays up
         XCTAssertEqual(focusedElement(in: app).identifier, "live-channel-timeline")
 
-        // Down from the hub lands on the first card tab and opens its card.
         press(.down)
         XCTAssertEqual(focusedElement(in: app).identifier, "live-channel-info", nativeFocus(in: app))
         capture("osd-card-info", in: app)
@@ -1428,12 +1423,10 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
             XCTAssertEqual(focusedElement(in: app).identifier, tab, nativeFocus(in: app))
             capture("osd-\(tab)", in: app)
         }
-        // Up leaves the card for the timeline.
         press(.up)
         XCTAssertEqual(focusedElement(in: app).identifier, "live-channel-timeline", nativeFocus(in: app))
         capture("osd-card-closed", in: app)
 
-        // Track menus open above the badges, never over the timeline.
         for badge in ["live-channel-subtitles", "live-channel-audio"] {
             select(app.buttons[badge], in: app)
             let panelRow = app.buttons.matching(NSPredicate(format: "hasFocus == true")).firstMatch
@@ -1444,7 +1437,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
             XCTAssertTrue(app.buttons[badge].waitForExistence(timeout: 3))
         }
 
-        // Guide: a card like the others, with the grid under the pills.
         select(app.buttons["live-channel-guide"], in: app, activate: false)
         XCTAssertEqual(focusedElement(in: app).identifier, "live-channel-guide", nativeFocus(in: app))
         let guide = app.descendants(matching: .any)["live-channel-guide-overlay"].firstMatch
@@ -2275,7 +2267,8 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         _ title: String, identifierPrefix: String = "", in app: XCUIApplication,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        // tvOS exposes Menu actions as focused collection cells, not AX buttons.
+        // tvOS exposes Menu actions to accessibility as focused collection cells rather
+        // than buttons.
         let predicate = identifierPrefix.isEmpty
             ? NSPredicate(format: "label == %@", title)
             : NSPredicate(
@@ -2365,8 +2358,9 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
             .first(where: { $0.hasPrefix(prefix) }) else { return reported }
         let frame = NSCoder.cgRect(for: String(component.dropFirst(prefix.count)))
         guard frame.width > 0, frame.height > 0 else { return reported }
-        // Native controls can own UIKit focus without AX hasFocus. AX includes
-        // the rendered lift while the focus item can report the resting bounds.
+        // UIKit focus can exist without accessibility reporting `hasFocus`, and
+        // accessibility bounds can include the focus lift while UIKit reports resting
+        // bounds.
         let candidates = diagnostic.contains("focused=_UIContextMenuCell |")
             ? app.cells.allElementsBoundByIndex
             : app.descendants(matching: .any).matching(NSPredicate(
@@ -2449,7 +2443,6 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
                 return
             }
         }
-        // Include the native lift's full rendered bounds, not only its resting slot.
         let frame = visualSurface?.frame ?? target.frame
         let before = capture("\(name)-unfocused", in: app)
         select(target, in: app, activate: false, file: file, line: line)
@@ -2690,7 +2683,7 @@ extension LiveTVMultiviewRemoteTests {
 }
 
 extension LiveTVMultiviewRemoteTests {
-    /// The production `LiveTVPrototypeView` wiring (not the fixture's) for the Phase A remote map rows G4, R1, R2, R3, R4, R5, R6, R7,
+    /// The production `LiveTVView` wiring (not the fixture's) for the Phase A remote map rows G4, R1, R2, R3, R4, R5, R6, R7,
     /// G8 and G10: Up from the guide's first row enters the heading, Right crosses from the heading to Watch and on to Info, Back and Down return to the
     /// guide, Left opens the sidebar, and Play/Pause is the Watch action.
     @MainActor

@@ -4,17 +4,9 @@ import XCTest
 
 @testable import FeaturePlayback
 
-/// Pins the fragile subtitle/audio **track selection** semantics extracted from
-/// `PlayerViewModel` into ``SubtitleTrackController``: subtitle on/off routing,
-/// the text-sidecar → overlay vs embedded-text → AVPlayer-draw split, the
-/// image-based native→Plozzigen swap, the Plozzigen live-feed route, the
-/// once-per-load default guard, the optimistic pending-audio indicator, the
-/// cross-server audio import retry, hot-loaded id assignment, and dual-line
-/// eligibility. These are the routes that break silently on device.
 @MainActor
 final class SubtitleTrackControllerTests: XCTestCase {
 
-    /// The controller holds a *weak* host, so retain spies for the test's life.
     private var retainedHosts: [SpyTrackHost] = []
 
     override func tearDown() {
@@ -229,7 +221,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         engine.subtitleTracks = [textSidecar(3)]
         sut.selectSubtitleOption(id: 3)
         XCTAssertEqual(sut.selectedSubtitleTrackID, 3)
-        // Overlay draws it → the engine is told to draw NOTHING (nil).
         XCTAssertTrue(engine.lastSubtitleSelectionCleared)
         XCTAssertFalse(host.liveSubtitles.rendersPrimary, "sidecar timeline, not a live feed")
     }
@@ -241,7 +232,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         engine.subtitleTracks = [embeddedText(4)]
         sut.selectSubtitleOption(id: 4)
         XCTAssertEqual(sut.selectedSubtitleTrackID, 4)
-        // No sidecar → the engine itself must draw the track (non-nil selection).
         XCTAssertEqual(engine.lastSelectedSubtitleID, 4)
     }
 
@@ -257,7 +247,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         engine.subtitleTracks = [imageSub(5)]
         sut.selectSubtitleOption(id: 5)
         XCTAssertEqual(sut.selectedSubtitleTrackID, 5, "selection is seeded optimistically before the swap")
-        // The swap is dispatched on a Task; wait for the host callback.
         await waitUntil { host.swapCalls == 1 }
         XCTAssertEqual(host.swapCalls, 1, "an image sub on native must swap to Plozzigen")
     }
@@ -271,7 +260,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         )
         engine.subtitleTracks = [imageSub(6)]
         sut.selectSubtitleOption(id: 6)
-        // Give any (erroneous) dispatched swap a chance to run.
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(host.swapCalls, 0, "no Plozzigen → never attempt the swap")
     }
@@ -481,6 +469,19 @@ final class SubtitleTrackControllerTests: XCTestCase {
         host.overlay.cancelAll()
     }
 
+    func testDefaultSubtitlePolicyLeavesVODSubtitlesOff() {
+        let (sut, host, engine) = makeSUT(engineKind: .plozzigen)
+        engine.subtitleTracks = [embeddedText(1)]
+        let request = PlaybackRequest(
+            item: .init(id: "episode:1", title: "Episode 1", kind: .episode),
+            streamURL: URL(string: "https://example.test/episode.mkv")!
+        )
+        host.request = request
+        sut.applyInitialSubtitleForNewLoad(for: request)
+        XCTAssertNil(sut.selectedSubtitleTrackID, "VOD playback must leave subtitles off by default")
+        XCTAssertTrue(engine.lastSubtitleSelectionCleared)
+    }
+
     func testInitialDefaultAppliesOncePerLoad() {
         let (sut, host, engine) = makeSUT(engineKind: .native)
         host.remembered = .off                       // deterministic default route → clear
@@ -495,7 +496,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         sut.applyInitialSubtitleForNewLoad(for: request)
         let afterFirst = engine.subtitleSelections.count
         XCTAssertGreaterThanOrEqual(afterFirst, 1, "the default routes once")
-        // A second readiness poll (e.g. a later onTracksChanged) must NOT re-route.
         sut.applyInitialSubtitleSelectionIfReady(for: request)
         XCTAssertEqual(engine.subtitleSelections.count, afterFirst, "guarded to once per load")
     }
@@ -553,7 +553,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         XCTAssertTrue(sut.viewerChangedAudioThisSession)
         XCTAssertEqual(engine.lastSelectedAudioID, 2, "the pick is routed through the engine")
         XCTAssertEqual(host.recordedAudioLanguage.last ?? nil, "ja", "the language is remembered for the series")
-        // The menu shows the target NOW even though the engine still reports id 1.
         let selected = host.controls.audioOptions.first { $0.isSelected }
         XCTAssertEqual(selected?.id, 2, "optimistic indicator holds the target until the engine confirms")
     }
@@ -610,7 +609,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         sut.queueImportedAudio(.init(language: "de"))
         XCTAssertNil(sut.selectedAudioTrackID, "no match → nothing applied")
         XCTAssertTrue(engine.audioSelections.isEmpty)
-        // The German track demuxes in later; the retry now applies it.
         engine.audioTracks.append(audio(2, language: "de"))
         sut.applyImportedAudioIfPossible()
         XCTAssertEqual(sut.selectedAudioTrackID, 2, "retry applies the import once the track is known")
@@ -626,7 +624,6 @@ final class SubtitleTrackControllerTests: XCTestCase {
         let assigned2 = sut.hotLoadSubtitleTrack(embeddedText(0, language: "es"), preferredLanguage: "es", forced: false)
         XCTAssertEqual(assigned2, assigned + 1, "ids increment monotonically")
         XCTAssertTrue(host.controls.subtitleOptions.contains { $0.id == assigned }, "hot-loaded row is in the menu")
-        // Selecting the hot-loaded row renders through the overlay (engine draws nothing).
         sut.selectSubtitleOption(id: assigned)
         XCTAssertEqual(sut.selectedSubtitleTrackID, assigned)
         XCTAssertTrue(engine.lastSubtitleSelectionCleared)
@@ -796,6 +793,40 @@ final class SubtitleTrackControllerTests: XCTestCase {
         XCTAssertEqual(sut.streamSnapshot().secondary?.providerSubtitleID, "sub1")
     }
 
+    func testDiscSidecarsFollowTheSelectedPlaylist() async throws {
+        let (sut, host, engine) = makeSUT(engineKind: .plozzigen)
+        let tracks = ["00001", "00002"].enumerated().map { index, clip in
+            var track = textSidecar(index, language: index == 0 ? "el" : "en")
+            track.isExternal = true
+            track.discClipID = clip
+            return track
+        }
+        host.request = PlaybackRequest(item: .init(id: "disc", title: "Disc", kind: .movie),
+                                       streamURL: URL(fileURLWithPath: "/BDMV/index.bdmv"), subtitleTracks: tracks)
+        sut.loadTrackOptions()
+        XCTAssertFalse(host.controls.subtitleOptions.contains { $0.id >= 900_000 })
+        engine.subtitleClipRanges = ["00001": [8..<16]]
+        sut.loadTrackOptions()
+        XCTAssertTrue(sut.availableProviderSubtitles.hasSuitableSubtitle(forLanguage: "el"))
+        let first = try XCTUnwrap(host.controls.subtitleOptions.first { $0.id >= 900_000 })
+        XCTAssertEqual(sut.subtitleTrack(id: first.id)?.discClipID, "00001")
+        XCTAssertEqual(host.controls.secondarySubtitleOptions.filter { $0.id >= 900_000 }.count, 1)
+        sut.selectSubtitleOption(id: first.id)
+        await waitUntil { host.liveSubtitles.rendersPrimary }
+        host.liveSubtitles.tick(5)
+        XCTAssertTrue(host.liveSubtitles.primary.isEmpty)
+        host.liveSubtitles.tick(13)
+        XCTAssertEqual(host.liveSubtitles.primary.first?.text, "Downloaded dialogue.")
+        host.liveSubtitles.tick(16)
+        XCTAssertTrue(host.liveSubtitles.primary.isEmpty)
+        engine.subtitleClipRanges = ["00002": [0..<8]]
+        sut.loadTrackOptions()
+        XCTAssertFalse(sut.availableProviderSubtitles.hasSuitableSubtitle(forLanguage: "el"))
+        XCTAssertNil(sut.subtitleTrack(id: first.id))
+        XCTAssertFalse(host.liveSubtitles.rendersPrimary)
+        XCTAssertEqual(host.controls.subtitleOptions.compactMap { sut.subtitleTrack(id: $0.id)?.discClipID }, ["00002"])
+    }
+
     func testServerSidecarRemainsAvailableOnReplayWithoutCollidingWithPGS() async throws {
         let (sut, host, engine) = makeSUT(engineKind: .plozzigen, capabilities: [.dualSubtitleDecode])
         var sidecar = textSidecar(5)
@@ -819,7 +850,9 @@ final class SubtitleTrackControllerTests: XCTestCase {
         XCTAssertNil(host.controls.secondarySubtitleImagePrimaryFormat)
         XCTAssertTrue(engine.lastSubtitleSelectionCleared)
         await waitUntil { host.liveSubtitles.rendersPrimary }
-        host.liveSubtitles.tick(5)
+        engine.currentTime = 5
+        engine.subtitlePresentationTime = 4_205
+        host.liveSubtitles.tick(engine: engine)
         XCTAssertEqual(host.liveSubtitles.primary.first?.text, "Downloaded dialogue.")
         var moved = host.style
         moved.verticalPosition = 0.5
@@ -863,7 +896,9 @@ final class SubtitleTrackControllerTests: XCTestCase {
         sut.selectSecondarySubtitleOption(id: sidecarID)
         XCTAssertTrue(engine.secondarySelections.last.map { $0 == nil } ?? false)
         await waitUntil { host.controls.secondarySubtitleStatus == .loaded(cueCount: 1) }
-        host.liveSubtitles.tick(5)
+        engine.currentTime = 5
+        engine.subtitlePresentationTime = 4_205
+        host.liveSubtitles.tick(engine: engine)
         XCTAssertEqual(host.liveSubtitles.secondary.first?.text, "Downloaded dialogue.")
     }
 
@@ -1020,8 +1055,6 @@ private final class SpyTrackHost: SubtitleTrackControllerHost, SubtitleOverlayLo
     var trackSubtitleOverlay: SubtitleOverlayLoader { overlay }
     var trackStyle: SubtitleStyle { style }
     var trackPlozzigenAvailable: Bool { plozzigenAvailable }
-    /// Pinned rather than `.current` so track-label assertions don't change
-    /// meaning on a machine with a non-English system language.
     var trackAppLocale: Locale = Locale(identifier: "en_US")
     var trackAuthenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)? { nil }
 
@@ -1072,6 +1105,8 @@ private final class SpyTrackEngine: VideoEngine {
     var isPaused = false
     var preventsDisplaySleep = false
     var currentTime: TimeInterval = 0
+    var subtitlePresentationTime: TimeInterval = 0
+    var subtitleClipRanges: [String: [Range<Double>]] = [:]
     var duration: TimeInterval = 1_000
     var furthestObservedPosition: TimeInterval = 0
     var capabilities: PlayerEngineCapabilities = []
@@ -1094,12 +1129,8 @@ private final class SpyTrackEngine: VideoEngine {
     private(set) var subtitleSelections: [MediaTrack?] = []
     private(set) var secondarySelections: [MediaTrack?] = []
 
-    /// The id last routed to `selectAudioTrack` (nil if the last call cleared).
     var lastSelectedAudioID: Int? { audioSelections.last.flatMap { $0 }?.id }
-    /// The id last routed to `selectSubtitleTrack` (nil if the last call cleared).
     var lastSelectedSubtitleID: Int? { subtitleSelections.last.flatMap { $0 }?.id }
-    /// `true` when the most recent subtitle selection told the engine to draw
-    /// nothing (an explicit `nil`), distinct from "never called".
     var lastSubtitleSelectionCleared: Bool { !subtitleSelections.isEmpty && subtitleSelections.last! == nil }
 
     func load(request: PlaybackRequest, startPosition: TimeInterval) async {}

@@ -1,5 +1,6 @@
 import XCTest
 @testable import CoreModels
+@testable import TestSupportPerformance
 
 final class IPTVChannelNameSplitTests: XCTestCase {
     private func split(_ name: String) -> (String, [IPTVChannelTag]) {
@@ -12,14 +13,14 @@ final class IPTVChannelNameSplitTests: XCTestCase {
             ("CA: First HD", ["CA| General"]),
             ("CA: Second SD", ["CA| General"]),
             ("CA: ", ["CA| General"]),
-            ("AF: ", ["FR| CANAL+ AFRICA"]),
-            ("AF: SPORTS UHD", ["FR| CANAL+ AFRICA"]),
+            ("AF: ", ["FR| CANAL+ AFRICA FHD"]),
+            ("AF: SPORTS UHD", ["FR| CANAL+ AFRICA FHD"]),
             ("AF: NEWS", ["AF| GENERAL"]),
-            ("AF: MOVIES HD", ["FR| CANAL+ AFRICA"]),
+            ("AF: MOVIES HD", ["FR| CANAL+ AFRICA FHD"]),
             ("TR VIP: ", ["TR| VIP"]),
             ("TR VIP: TRT 1 HD", ["TR| VIP"]),
-            ("CA EN: CBC HALIFAX HD", ["CA| GENERAL EN"]),
-            ("CA EN: CTV MONTRÉAL ᴴᴰ", ["CA| GENERAL EN"]),
+            ("CA EN: CBC HALIFAX HD", ["CA| ENTERTAINMENT EN"]),
+            ("CA EN: CTV MONTRÉAL ᴴᴰ", ["CA| ENTERTAINMENT EN"]),
             (" CA: CBC", ["CA| General"]),
             ("LONGPROVIDERLABEL: BBC HD", ["UK| General"]),
             (": Empty prefix", ["FR| General"]),
@@ -64,11 +65,11 @@ final class IPTVChannelNameSplitTests: XCTestCase {
 
     func testReadsHDAtTheEndOfTaggedFeeds() {
         let fixtures = [
-            ("CA EN: CP24 HD (R)", "CP24", "CA", "EN"),
-            ("CA EN: APTN HD (CA)", "APTN", "CA", "EN"),
+            ("CA EN: BNN HD (R)", "BNN", "CA", "EN"),
+            ("CA EN: OMNI HD (CA)", "OMNI", "CA", "EN"),
             ("CA EN: CBC MONTREALHD", "CBC MONTREAL", "CA", "EN"),
-            ("CA EN: CBC REGINA(HD)", "CBC REGINA", "CA", "EN"),
-            ("CA EN: CTV2 LONDON HD(R)", "CTV2 LONDON", "CA", "EN"),
+            ("CA EN: CBC MONCTON(HD)", "CBC MONCTON", "CA", "EN"),
+            ("CA EN: CTV2 WINDSOR HD(R)", "CTV2 WINDSOR", "CA", "EN"),
             ("DE DE: Example Regional HD (DE)", "Example Regional", "DE", "DE"),
             ("FR FR: Example RégionalHD", "Example Régional", "FR", "FR")
         ]
@@ -80,43 +81,50 @@ final class IPTVChannelNameSplitTests: XCTestCase {
     }
 
     func testReadsBackupAndRedundantCountryOrLanguageAnnotations() {
-        let backup = split("CA EN: CP24 HD (R) BACKUP")
-        XCTAssertEqual(backup.0, "CP24")
+        let backup = split("CA EN: BNN HD (R) BACKUP")
+        XCTAssertEqual(backup.0, "BNN")
         XCTAssertEqual(backup.1, [.country("CA"), .language("EN"), .hd, .backup])
 
-        let sdCountry = split("CA EN: CMT SD (CA)")
-        XCTAssertEqual(sdCountry.0, "CMT")
+        let sdCountry = split("CA EN: MTV SD (CA)")
+        XCTAssertEqual(sdCountry.0, "MTV")
         XCTAssertEqual(sdCountry.1, [.country("CA"), .language("EN")])
 
-        let frenchLang = split("CA FR: EMCI TV (FR)")
-        XCTAssertEqual(frenchLang.0, "EMCI TV")
+        let frenchLang = split("CA FR: UNIS TV (FR)")
+        XCTAssertEqual(frenchLang.0, "UNIS TV")
         XCTAssertEqual(frenchLang.1, [.country("CA"), .language("FR")])
 
         let ukCountry = split("UK: BBC ONE (UK)")
         XCTAssertEqual(ukCountry.0, "BBC ONE")
         XCTAssertEqual(ukCountry.1, [.country("GB")])
 
-        let relay = split("CA EN: HBO 1 (R)")
-        XCTAssertEqual(relay.0, "HBO 1")
+        let relay = split("CA EN: CRAVE 1 (R)")
+        XCTAssertEqual(relay.0, "CRAVE 1")
         XCTAssertEqual(relay.1, [.country("CA"), .language("EN")])
 
-        let gluedRelay = split("CA EN: SHOWCASE(R)")
-        XCTAssertEqual(gluedRelay.0, "SHOWCASE")
+        let gluedRelay = split("CA EN: SLICE(R)")
+        XCTAssertEqual(gluedRelay.0, "SLICE")
         XCTAssertEqual(gluedRelay.1, [.country("CA"), .language("EN")])
 
         // US single-letter source/relay tags (`(A)`, `(D)`, `(F)`, `(H)`, `(P)`, `(S)`, `(Y)`) before quality tags.
-        let nbcH = split("US: NBC NEWS NOW (H) \u{1D3F}\u{1D2C}\u{1D42}")
+        let nbcH = split("US: NBC NEWS NOW (S) \u{1D3F}\u{1D2C}\u{1D42}")
         XCTAssertEqual(nbcH.0, "NBC NEWS NOW")
         XCTAssertEqual(nbcH.1, [.country("US"), .raw])
 
-        let miamiF = split("US: CBS (WFOR) Miami (F) HD")
-        XCTAssertEqual(miamiF.0, "CBS (WFOR) Miami")
+        let miamiF = split("US: NBC (WTVJ) Miami (P) HD")
+        XCTAssertEqual(miamiF.0, "NBC (WTVJ) Miami")
         XCTAssertEqual(miamiF.1, [.country("US"), .hd])
 
-        // `TV:` in `US| TV` is a corroborated package prefix, NOT Tuvalu (`.country("TV")`).
-        let tvPackage = IPTVChannelName.split("TV: ESPN \u{1D3F}\u{1D2C}\u{1D42}", groups: ["US| TV \u{1D3F}\u{1D2C}\u{1D42} \u{2076}\u{2070}\u{1DA0}\u{1D56}\u{02E2}"])
-        XCTAssertEqual(tvPackage.name, "ESPN")
+        // `TV:` in `CA| TV` is a corroborated package prefix, NOT Tuvalu (`.country("TV")`).
+        let tvPackage = IPTVChannelName.split("TV: TSN 1 \u{1D3F}\u{1D2C}\u{1D42}", groups: ["CA| TV \u{1D3F}\u{1D2C}\u{1D42} \u{2076}\u{2070}\u{1DA0}\u{1D56}\u{02E2}"])
+        XCTAssertEqual(tvPackage.name, "TSN 1")
         XCTAssertEqual(tvPackage.tags, [.package("TV"), .raw])
+    }
+
+    func testLettersThatNameALanguageStayOutsideTheUSAndCanada() {
+        for (input, expected) in [
+            ("PT: FRANCE 24 (F) HD", "FRANCE 24 (F)"), ("CH: ALPINE (I)", "ALPINE (I)"), ("PT: FRANCE 24 (R) HD", "FRANCE 24"),
+            ("US: ALPINE (F) HD", "ALPINE")
+        ] { XCTAssertEqual(split(input).0, expected, input) }
     }
 
     func testKeepsUncorroboratedNameEndings() {
@@ -224,8 +232,9 @@ final class IPTVChannelNameSplitTests: XCTestCase {
         }
     }
 
-    /// Release-mode number is recorded in REPORT-tags.md; Debug runs only check that it completes.
-    func testSplitOver60kRealisticNamesPerformance() {
+    @MainActor
+    func testSplitOver60kRealisticNamesPerformance() throws {
+        try PerformanceProbe.requireEnabled()
         let names = Self.realisticNames(count: 60_000)
         measure {
             var tagged = 0
@@ -235,12 +244,12 @@ final class IPTVChannelNameSplitTests: XCTestCase {
     }
 
     func testSpacedFPSAndAmpersandDescriptorsAndVIPPackagePrefix() {
-        let fps = IPTVChannelName.split("VIP: TNT SPORTS 1 ᴿᴬᵂ ⁵⁰ FPS", groups: ["UK| TNT SPORT ᴿᴬᵂ ⱽᴵᴾ ᴰᴼᴸᴮʸ ᴬᵁᴰᴵᴼ"])
-        XCTAssertEqual(fps.name, "TNT SPORTS 1")
+        let fps = IPTVChannelName.split("VIP: SKY SPORTS GOLF 2 ᴿᴬᵂ ⁵⁰ FPS", groups: ["UK| SKY SPORTS ᶠᴴᴰ ⱽᴵᴾ ᴰᴼᴸᴮʸ"])
+        XCTAssertEqual(fps.name, "SKY SPORTS GOLF 2")
         XCTAssertEqual(fps.tags, [.package("VIP"), .raw, .fps(50)])
 
-        let amp = IPTVChannelName.split("VIP: TNT SPORTS ULTIMATE ⁴ᵏ & ³⁸⁴⁰ᴾ", groups: ["UK| TNT SPORT ᴿᴬᵂ ⱽᴵᴾ ᴰᴼᴸᴮʸ ᴬᵁᴰᴵᴼ"])
-        XCTAssertEqual(amp.name, "TNT SPORTS ULTIMATE")
+        let amp = IPTVChannelName.split("VIP: SKY SPORTS ARENA ⁴ᵏ & ³⁸⁴⁰ᴾ", groups: ["UK| SKY SPORTS ᶠᴴᴰ ⱽᴵᴾ ᴰᴼᴸᴮʸ"])
+        XCTAssertEqual(amp.name, "SKY SPORTS ARENA")
         XCTAssertEqual(amp.tags, [.package("VIP"), .k4])
 
         // `&` that is part of the channel name stays intact when not between feed descriptors.
@@ -248,39 +257,47 @@ final class IPTVChannelNameSplitTests: XCTestCase {
         XCTAssertEqual(keepAmp.name, "CRIME & INVESTIGATION")
         XCTAssertEqual(keepAmp.tags, [.country("GB"), .hd])
 
-        let bk2 = IPTVChannelName.split("VIP: SKY SPORTS PREMIER LEAGUE ⁽ᴮᴷ²⁾ SD ʰᵉᵛᶜ", groups: ["UK| SPORT SD ⱽᴵᴾ"])
-        XCTAssertEqual(bk2.name, "SKY SPORTS PREMIER LEAGUE")
+        let bk2 = IPTVChannelName.split("VIP: SKY SPORTS CRICKET ⁽ᴮᴷ²⁾ SD ʰᵉᵛᶜ", groups: ["UK| SPORTS SD ⱽᴵᴾ"])
+        XCTAssertEqual(bk2.name, "SKY SPORTS CRICKET")
         XCTAssertEqual(bk2.tags, [.package("VIP"), .backup])
+    }
+
+    func testWebSourceNotesAreDroppedAtAnyResolution() {
+        for note in ["WEB 720", "WEB 720P", "WEB 1080", "WEB 1080P", "web 1080p"] {
+            let split = IPTVChannelName.split("DE: ZORB SPORT 2 ᴴᴰ (\(note))")
+            XCTAssertEqual(split.name, "ZORB SPORT 2", note)
+            XCTAssertEqual(split.tags, [.country("DE"), .hd], note)
+        }
     }
 
     func testTopTenGlobalParserRules() {
         // Trailing decorative symbol `◉`, `VIP`, `LQ`, `*MULTI*`, `ULTRA RAW`, small-caps, `HD+`/`4K+`
-        let fisheye = IPTVChannelName.split("SE: SVT 1 ᴴᴰ ◉")
-        XCTAssertEqual(fisheye.name, "SVT 1")
+        let fisheye = IPTVChannelName.split("SE: SVT 9 ᴴᴰ ◉")
+        XCTAssertEqual(fisheye.name, "SVT 9")
         XCTAssertEqual(fisheye.tags, [.country("SE"), .hd])
 
-        let vip = IPTVChannelName.split("SE: SVT 1 ᴴᴰ ⱽᴵᴾ")
-        XCTAssertEqual(vip.name, "SVT 1")
+        let vip = IPTVChannelName.split("SE: SVT 9 ᴴᴰ ⱽᴵᴾ")
+        XCTAssertEqual(vip.name, "SVT 9")
         XCTAssertEqual(vip.tags, [.country("SE"), .hd])
 
         let lq = IPTVChannelName.split("NL: NPO 1 LQ")
         XCTAssertEqual(lq.name, "NPO 1")
         XCTAssertEqual(lq.tags, [.country("NL")])
 
-        let multi = IPTVChannelName.split("DK: V Sport Ultra ᴿᴬᵂ *MULTI*")
-        XCTAssertEqual(multi.name, "V Sport Ultra")
+        let multi = IPTVChannelName.split("DK: V Sport Golf ᴿᴬᵂ *MULTI*")
+        XCTAssertEqual(multi.name, "V Sport Golf")
         XCTAssertEqual(multi.tags, [.country("DK"), .raw])
 
-        let ultraRaw = IPTVChannelName.split("SE: TV4 ᵁᴸᵀᴿᴬ ᴿᴬᵂ")
-        XCTAssertEqual(ultraRaw.name, "TV4")
+        let ultraRaw = IPTVChannelName.split("SE: KANAL 9 ᵁᴸᵀᴿᴬ ᴿᴬᵂ")
+        XCTAssertEqual(ultraRaw.name, "KANAL 9")
         XCTAssertEqual(ultraRaw.tags, [.country("SE"), .raw])
 
-        let smallCaps = IPTVChannelName.split("GOLD: EUROSPORT 1 ʜᴅ", groups: ["TR| BEIN SPORTS GOLD"])
-        XCTAssertEqual(smallCaps.name, "EUROSPORT 1")
+        let smallCaps = IPTVChannelName.split("GOLD: EUROSPORT 4 ʜᴅ", groups: ["TR| BEIN SPORTS FHD GOLD"])
+        XCTAssertEqual(smallCaps.name, "EUROSPORT 4")
         XCTAssertEqual(smallCaps.tags, [.package("GOLD"), .hd])
 
-        let plusRes = IPTVChannelName.split("TR VIP: EUROSPORT 1 HD+", groups: ["TR| SPOR KANALI VIP"])
-        XCTAssertEqual(plusRes.name, "EUROSPORT 1")
+        let plusRes = IPTVChannelName.split("TR VIP: EUROSPORT 4 HD+", groups: ["TR| SPOR KANALLARI VIP"])
+        XCTAssertEqual(plusRes.name, "EUROSPORT 4")
         XCTAssertEqual(plusRes.tags, [.country("TR"), .package("VIP"), .hd])
 
         let brandPlus = IPTVChannelName.split("FR: CANAL+ 4K")
@@ -288,37 +305,39 @@ final class IPTVChannelNameSplitTests: XCTestCase {
         XCTAssertEqual(brandPlus.tags, [.country("FR"), .k4])
 
         // Balanced brackets + transport/status annotations + leading combining mark
-        let web720 = IPTVChannelName.split("DE: DAZN 1 ᴴᴰ (WEB 720P)")
-        XCTAssertEqual(web720.name, "DAZN 1")
-        XCTAssertEqual(web720.tags, [.country("DE"), .hd])
+        let webSource = IPTVChannelName.split("DE: DAZN 9 ᴴᴰ (WEB 720P)")
+        XCTAssertEqual(webSource.name, "DAZN 9")
+        XCTAssertEqual(webSource.tags, [.country("DE"), .hd])
 
-        let not247 = IPTVChannelName.split("IT: ELIVE TV BRESCIA HD [NOT 24/7]")
-        XCTAssertEqual(not247.name, "ELIVE TV BRESCIA")
+        let not247 = IPTVChannelName.split("IT: TELE COMO HD [NOT 24/7]")
+        XCTAssertEqual(not247.name, "TELE COMO")
         XCTAssertEqual(not247.tags, [.country("IT"), .hd])
 
-        let combining = IPTVChannelName.split("\u{0650}AL: RTV ILIRIDA DOKUMENTAR")
-        XCTAssertEqual(combining.name, "RTV ILIRIDA DOKUMENTAR")
+        let combining = IPTVChannelName.split("\u{0650}AL: RTV TIRANA DOKUMENTAR")
+        XCTAssertEqual(combining.name, "RTV TIRANA DOKUMENTAR")
         XCTAssertEqual(combining.tags, [.country("AL")])
 
-        // Package prefixes: GOLD:, AL-VIP:, SKYGO:, AF: in FR| CANAL+ AFRICA, VO: in ES| VODAFONE
-        let alVip = IPTVChannelName.split("AL-VIP: RTK 1 ᴿᴬᵂ", groups: ["AL| ALBANIA ⱽᴵᴾ ᴿᴬᵂ"])
-        XCTAssertEqual(alVip.name, "RTK 1")
+        // Package prefixes: GOLD:, AL-VIP:, SKYGO:, AF: in FR| CANAL+ AFRICA FHD, VO: in ES| VODAFONE
+        let alVip = IPTVChannelName.split("AL-VIP: RTSH 9 ᴿᴬᵂ", groups: ["AL| ALBANIA ᶠᴴᴰ ⱽᴵᴾ"])
+        XCTAssertEqual(alVip.name, "RTSH 9")
         XCTAssertEqual(alVip.tags, [.country("AL"), .package("VIP"), .raw])
 
-        let skyGo = IPTVChannelName.split("SKYGO: DAZN 1 HD", groups: ["DE| SKY GO SPORT VIP"])
-        XCTAssertEqual(skyGo.name, "DAZN 1")
+        let skyGo = IPTVChannelName.split("SKYGO: DAZN 9 HD", groups: ["DE| SKY GO SPORTS ᶠᴴᴰ"])
+        XCTAssertEqual(skyGo.name, "DAZN 9")
         XCTAssertEqual(skyGo.tags, [.package("SKYGO"), .hd])
 
-        let af = IPTVChannelName.split("AF: AB1", groups: ["FR| CANAL+ AFRICA"])
+        let af = IPTVChannelName.split("AF: AB1", groups: ["FR| CANAL+ AFRICA FHD"])
         XCTAssertEqual(af.name, "AB1")
         XCTAssertEqual(af.tags, [.package("AF")])
 
-        let vo = IPTVChannelName.split("VO: ANTENA 3 ᴴᴰ", groups: ["ES| VODAFONE ᴿᴬᵂ"])
-        XCTAssertEqual(vo.name, "ANTENA 3")
+        let vo = IPTVChannelName.split("VO: LA OCTAVA ᴴᴰ", groups: ["ES| VODAFONE ᶠᴴᴰ"])
+        XCTAssertEqual(vo.name, "LA OCTAVA")
         XCTAssertEqual(vo.tags, [.package("VO"), .hd])
     }
 
-    func testCleanedBaseline60k() {
+    @MainActor
+    func testCleanedBaseline60k() throws {
+        try PerformanceProbe.requireEnabled()
         let names = Self.realisticNames(count: 60_000)
         measure {
             var length = 0

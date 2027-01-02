@@ -4,11 +4,6 @@ public extension Notification.Name {
     static let plozzLiveTVPreferencesDidChange = Notification.Name("com.plozz.liveTV.preferencesDidChange")
 }
 
-/// Non-secret metadata retained for a channel hidden by one profile.
-///
-/// The display name lets Settings offer restoration even while the channel's
-/// source is offline. Stream URLs, request headers, and credentials never enter
-/// this record.
 public struct LiveTVHiddenChannel: Codable, Equatable, Hashable, Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -20,7 +15,6 @@ public struct LiveTVHiddenChannel: Codable, Equatable, Hashable, Identifiable, S
 }
 
 public struct LiveTVChannelMetadataOverride: Codable, Equatable, Sendable {
-    /// Older custom labels are literal display text, not corrections to the provider input.
     public var parseName: Bool?
     public var name: String?
     public var category: String?
@@ -35,7 +29,6 @@ public struct LiveTVChannelMetadataOverride: Codable, Equatable, Sendable {
     }
 }
 
-/// Device-local browse layout only. Active focus, query, playback and playback position are never synced.
 public struct LiveTVBrowsePreferences: Codable, Equatable, Sendable {
     public var category: String?
     public var language: String?
@@ -62,10 +55,6 @@ public struct LiveTVBrowsePreferences: Codable, Equatable, Sendable {
     }
 }
 
-/// Profile-scoped, non-secret Live TV metadata.
-///
-/// Channel identifiers are retained even when the current catalog is empty or
-/// temporarily unavailable. The catalog may resolve them again on a later load.
 public struct LiveTVPreferences: Codable, Equatable, Sendable {
     public static let maximumRecentChannelCount = 3
     public static let empty = LiveTVPreferences()
@@ -79,7 +68,6 @@ public struct LiveTVPreferences: Codable, Equatable, Sendable {
     public let browse: LiveTVBrowsePreferences
     public let favoriteMultiviews: [LiveTVMultiviewFavorite]
     public var organization: LiveTVChannelOrganization
-    /// Plozz's own channel numbers for this profile; they follow the profile and sync with its favourites.
     public var stableChannelNumbers: LiveTVStableChannelNumbers
     public var hiddenChannelIDs: Set<String> { Set(hiddenChannels.map(\.id)) }
 
@@ -231,12 +219,6 @@ public enum LiveTVPreferencesStoreError: Error, Equatable, Sendable {
     case encodingFailed
 }
 
-/// Persists Live TV favorites, recent channel identifiers, and hidden channel
-/// metadata in `UserDefaults`.
-///
-/// A corrupt value is reported rather than treated as empty. `save(_:)` also
-/// refuses to replace an unreadable existing value, preserving it for recovery
-/// or diagnosis instead of silently erasing it.
 public final class LiveTVPreferencesStore: LiveTVPreferencesStoring, @unchecked Sendable {
     static let baseKey = "com.plozz.liveTV.preferences"
 
@@ -259,9 +241,6 @@ public final class LiveTVPreferencesStore: LiveTVPreferencesStoring, @unchecked 
     private let cacheKey: CacheKey
     private let lock = NSLock()
 
-    /// - Parameter namespace: per-profile scope. `nil` (the default/primary
-    ///   profile) uses the un-suffixed key; secondary profiles pass their
-    ///   `Profile.id`.
     public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         let scopedKey = SettingsKey.scoped(Self.baseKey, namespace: namespace)

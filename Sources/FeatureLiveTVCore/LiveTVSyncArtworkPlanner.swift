@@ -1,8 +1,6 @@
 import CoreModels
 import Foundation
 
-/// One logo the sync-time artwork writer should have prepared: the URL Live TV would draw, the provider's dark-background flag,
-/// and the network-logo variants when the URL is a matched network's default (`nil` for a plain logo).
 public struct LiveTVSyncArtworkCandidate: Hashable, Sendable {
     public let url: URL
     public let providerRequestsDarkBackground: Bool
@@ -15,10 +13,7 @@ public struct LiveTVSyncArtworkCandidate: Hashable, Sendable {
     }
 }
 
-/// What the guide row needs for one channel of a committed lineup, decided at sync time so the row never derives it:
-/// the logo it draws, the place printed under a logo shared by regional feeds, and the sport glyph an event channel with no logo shows.
 public struct LiveTVSyncArtworkChannelPlan: Hashable, Sendable {
-    /// The display channel id (`LiveTVServerCatalog.channelID`), one per enabled source of the account.
     public let channelID: String
     public let sourceID: String
     public let candidate: LiveTVSyncArtworkCandidate?
@@ -26,12 +21,7 @@ public struct LiveTVSyncArtworkChannelPlan: Hashable, Sendable {
     public let sportsGlyphSymbol: String?
 }
 
-/// Decides which logos a committed saved lineup would draw, with the same authority as display: ``LiveTVChannelLogoService``
-/// (the user's override, TMDB, Wikidata). It reads only rows the caller already took from the committed catalogue and
-/// stored choices; it never fetches and never matches names itself.
 public enum LiveTVSyncArtworkPlanner {
-    /// The provider-local channel ids whose logo may have changed: the lineup ids the receipt names plus every channel whose
-    /// provider guide identity (`guideID`) is one of the changed guide stations. `nil` means every channel (initial bootstrap).
     public static func affectedChannelIDs(
         in channels: [ServerLiveTVChannel], committed: SavedGuideCommittedInputs
     ) -> Set<String> {
@@ -45,11 +35,9 @@ public enum LiveTVSyncArtworkPlanner {
         return ids
     }
 
-    /// One plan per channel per enabled source of `accountID`, with the same logo authority as ``candidates`` (override, TMDB, Wikidata).
-    /// A region label appears only on a logo that two or more regional channels of the account share, as `LiveTVPrototypeModel.regionLabel` does.
     public static func channelPlans(
         channels: [ServerLiveTVChannel], sources: [LiveTVServerSource], accountID: String,
-        kind: LiveTVPrototypeSource, logoService: LiveTVChannelLogoService
+        kind: LiveTVSource, logoService: LiveTVChannelLogoService
     ) -> [LiveTVSyncArtworkChannelPlan] {
         let enabled = logoService.isTMDbEnabled
         var drafts: [(id: String, sourceID: String, url: URL?, candidate: LiveTVSyncArtworkCandidate?, region: String?, glyph: String?)] = []
@@ -79,30 +67,26 @@ public enum LiveTVSyncArtworkPlanner {
         }
     }
 
-    /// The row display builds for a provider channel of `source`, so the plan reads the same logo authority display does.
-    /// An IPTV name is cleaned as the guide catalog cleans it (`IPTVChannelName.split`); `LiveTVChannelLogoIdentity.nameKey(for:)`
-    /// canonicalizes both raw and split names the same way so planner lookups match stored logos and region labels stay consistent.
     private static func displayChannel(
-        _ channel: ServerLiveTVChannel, index: Int, source: LiveTVServerSource, kind: LiveTVPrototypeSource,
+        _ channel: ServerLiveTVChannel, index: Int, source: LiveTVServerSource, kind: LiveTVSource,
         splitter: inout IPTVChannelName.BatchSplitter
-    ) -> LiveTVPrototypeChannel {
+    ) -> LiveTVChannel {
         let category = channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV")
         let name = kind == .iptv
             ? splitter.split(channel.name, groups: channel.groups.isEmpty ? [category] : channel.groups).name : channel.name
-        return LiveTVPrototypeChannel(
+        return LiveTVChannel(
             id: LiveTVServerCatalog.channelID(source: source, nativeID: channel.id),
             number: Int(channel.number ?? "") ?? index + 1,
             name: name, category: category,
             symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: kind,
             tagline: "", guideID: channel.guideID, guideName: channel.guideName,
             configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
-            guideLogoURL: channel.guideLogoURL
+            guideLogoURL: channel.guideLogoURL, isAdult: channel.isAdult
         )
     }
 
-    /// `LiveTVPrototypeModel.sportsGlyphSymbol` with no crests and no matched broadcaster logo, which is all a sync run can know.
     private static func sportsGlyph(
-        for channel: LiveTVPrototypeChannel, hasLogo: Bool, logoService: LiveTVChannelLogoService
+        for channel: LiveTVChannel, hasLogo: Bool, logoService: LiveTVChannelLogoService
     ) -> String? {
         let groups = channel.groups ?? []
         guard !logoService.store.hasOverride(LiveTVChannelLogoKey(channel: channel)),
@@ -114,11 +98,9 @@ public enum LiveTVSyncArtworkPlanner {
         }
     }
 
-    /// Candidates for `channels` (restricted to `onlyChannelIDs` when given), de-duplicated and capped at `limit`. A channel is
-    /// published once per enabled configured source of `accountID`, under the same id display derives.
     public static func candidates(
         channels: [ServerLiveTVChannel], onlyChannelIDs: Set<String>?, sources: [LiveTVServerSource], accountID: String,
-        kind: LiveTVPrototypeSource, logoService: LiveTVChannelLogoService, limit: Int
+        kind: LiveTVSource, logoService: LiveTVChannelLogoService, limit: Int
     ) -> [LiveTVSyncArtworkCandidate] {
         let enabled = logoService.isTMDbEnabled
         let ownSources = sources.filter { $0.accountID == accountID && $0.isEnabled }

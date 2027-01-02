@@ -1,7 +1,6 @@
 import Foundation
 import CoreModels
 
-/// Why Schedules Direct traffic is stopped until the user acts.
 public struct SchedulesDirectAttention: Codable, Equatable, Sendable {
     public enum Reason: String, Codable, Sendable {
         case invalidCredentials, accountLocked, accessDisabled, applicationDisabled
@@ -10,7 +9,6 @@ public struct SchedulesDirectAttention: Codable, Equatable, Sendable {
     }
 
     public var reason: Reason
-    /// Schedules Direct's own message (or a fixed description); never a secret.
     public var message: String
     public var code: Int?
 
@@ -21,30 +19,21 @@ public struct SchedulesDirectAttention: Codable, Equatable, Sendable {
     }
 }
 
-/// Typed failure for every Schedules Direct operation.
 public enum SchedulesDirectError: Error, Equatable, Sendable {
     case featureDisabled
     case notSignedIn
-    /// Account or protocol problem. Traffic is stopped and persisted as
-    /// attention; nothing retries until the user reconnects or signs in again.
     case needsAttention(SchedulesDirectAttention)
-    /// Server back-pressure; nothing may be sent before `date`.
     case notBefore(Date)
-    /// The per-account ledger refuses another request until `resumesAt`.
     case budgetExceeded(resumesAt: Date)
-    /// A sync ran too recently.
     case syncTooSoon(Date)
-    /// iOS only: not on Wi-Fi or Ethernet.
     case networkNotAllowed
     case lineupLimitReached(message: String)
     case lineupChangesExhausted(message: String)
-    /// An item-level API error that does not endanger the account.
     case request(code: Int, message: String)
     case transport(AppError)
     case storage
 }
 
-/// What a Schedules Direct response code means for the governor.
 enum SchedulesDirectCodeClass: Equatable {
     case ok
     case tokenExpired

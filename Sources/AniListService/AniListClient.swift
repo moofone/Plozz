@@ -2,7 +2,6 @@ import Foundation
 import CoreModels
 import CoreNetworking
 
-/// AniList GraphQL API client.
 struct AniListClient: Sendable {
     static let mutationGate = ConcurrencyLimiter(limit: 1)
     let config: AniListConfig
@@ -25,7 +24,6 @@ struct AniListClient: Sendable {
 
     // MARK: - User
 
-    /// Fetches the authenticated user's profile.
     func viewer(accessToken: String) async throws -> AniListUser {
         let query = """
         query { Viewer { id name } }
@@ -43,7 +41,6 @@ struct AniListClient: Sendable {
 
     // MARK: - OAuth token exchange
 
-    /// Exchanges an authorization code for an access token (code grant flow).
     func exchangeCode(_ code: String) async throws -> String {  // l10n:content — returns an OAuth token; the AppError.unknown(...) diagnostic text inside is never surfaced (see AppError.userMessage)
         guard let clientID = config.clientID, let clientSecret = config.clientSecret else {
             throw AppError.unknown("AniList: missing client credentials")
@@ -67,8 +64,15 @@ struct AniListClient: Sendable {
 
     // MARK: - Planning list
 
-    /// The viewer's PLANNING entries, which is what a watchlist means here.
     func planningEntries(
+        userID: Int,
+        accessToken: String
+    ) async throws -> [AniListPlanningEntry] {
+        try await listEntries(status: .planning, userID: userID, accessToken: accessToken)
+    }
+
+    func listEntries(
+        status: AniListMediaListStatus,
         userID: Int,
         accessToken: String
     ) async throws -> [AniListPlanningEntry] {
@@ -79,9 +83,10 @@ struct AniListClient: Sendable {
             mediaList(
               userId: $userId
               type: ANIME
-              status: PLANNING
+              status: \(status.rawValue)
               sort: [ADDED_TIME_DESC, MEDIA_ID_DESC]
             ) {
+              updatedAt
               media { id title { romaji english } seasonYear idMal }
             }
           }
@@ -133,7 +138,6 @@ struct AniListClient: Sendable {
         throw WatchlistDestinationError.transient
     }
 
-    /// Delete only the entry ID from the validated planning observation.
     func deleteMediaListEntry(
         entryID: Int,
         accessToken: String
@@ -158,7 +162,6 @@ struct AniListClient: Sendable {
 
     // MARK: - Update list
 
-    /// Updates or creates a media list entry (marks progress / status).
     func saveMediaListEntry(
         mediaId: Int,
         userID: Int,

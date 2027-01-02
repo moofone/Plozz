@@ -112,4 +112,55 @@ final class LiveChannelMeasuredQualityTests: XCTestCase {
         XCTAssertTrue(reloaded.isCertified4K(sourceID: "s", channelID: "sn4k"))
         XCTAssertEqual(reloaded.certified4KDate(sourceID: "s", channelID: "sn4k"), firstDate.addingTimeInterval(60))
     }
+
+    func testEffectiveResolutionLinesKeepsScope4KAnd1080p() {
+        XCTAssertEqual(LiveChannelResolutionLabel(width: 3_840, height: 1_600), .ultraHD)
+        XCTAssertEqual(LiveChannelResolutionLabel(width: 1_920, height: 804), .fullHD)
+        XCTAssertNil(LiveChannelResolutionLabel(width: 0, height: 0))
+
+        let store = store()
+        store.record(width: 3_840, height: 1_600, sourceID: "s", channelID: "scope4k")
+        XCTAssertEqual(store.measuredHeight(sourceID: "s", channelID: "scope4k"), 2_160)
+        XCTAssertEqual(store.label(sourceID: "s", channelID: "scope4k"), .ultraHD)
+        XCTAssertTrue(store.isCertified4K(sourceID: "s", channelID: "scope4k"))
+    }
+
+    func testStoreCapsEntriesAndPrunesRemovedSources() {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capped-\(UUID().uuidString)/measured.json")
+        let store = LiveChannelMeasuredQualityStore(fileURL: url, maximumEntries: 3)
+        let t0 = Date(timeIntervalSinceReferenceDate: 10_000)
+
+        store.record(height: 2_160, sourceID: "s1", channelID: "c1", at: t0)
+        store.record(height: 1_080, sourceID: "s1", channelID: "c2", at: t0.addingTimeInterval(10))
+        store.record(height: 720, sourceID: "s2", channelID: "c3", at: t0.addingTimeInterval(20))
+        store.record(height: 1_080, sourceID: "s2", channelID: "c4", at: t0.addingTimeInterval(30))
+
+        XCTAssertEqual(store.entryCount, 3)
+        XCTAssertNil(store.measuredHeight(sourceID: "s1", channelID: "c1"))
+        XCTAssertFalse(store.isCertified4K(sourceID: "s1", channelID: "c1"))
+        XCTAssertEqual(store.measuredHeight(sourceID: "s2", channelID: "c4"), 1_080)
+
+        store.prune(keepingSourceIDs: ["s2"])
+        XCTAssertEqual(store.entryCount, 2)
+        XCTAssertNil(store.measuredHeight(sourceID: "s1", channelID: "c2"))
+        XCTAssertEqual(store.measuredHeight(sourceID: "s2", channelID: "c3"), 720)
+        XCTAssertEqual(store.measuredHeight(sourceID: "s2", channelID: "c4"), 1_080)
+
+        let reloaded = LiveChannelMeasuredQualityStore(fileURL: url, maximumEntries: 3)
+        XCTAssertEqual(reloaded.entryCount, 2)
+        XCTAssertNil(reloaded.measuredHeight(sourceID: "s1", channelID: "c2"))
+        XCTAssertEqual(reloaded.measuredHeight(sourceID: "s2", channelID: "c4"), 1_080)
+    }
+
+    func testWriteErrorDoesNotCrashAndRetainsInMemoryMeasurements() throws {
+        let blocker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("blocker-\(UUID().uuidString)")
+        try Data("not-a-directory".utf8).write(to: blocker)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+
+        let store = LiveChannelMeasuredQualityStore(fileURL: blocker.appendingPathComponent("measured.json"))
+        store.record(height: 1_080, sourceID: "s", channelID: "1")
+        XCTAssertEqual(store.measuredHeight(sourceID: "s", channelID: "1"), 1_080)
+    }
 }

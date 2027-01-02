@@ -3,35 +3,28 @@ import CoreNetworking
 import CryptoKit
 import Foundation
 
-/// The rows and category counts that were on screen when Live TV was last used.
-///
-/// Opening Live TV shows these at once and reads the lineup behind them. The rows are real
-/// channels: each is re-admitted under the current account authorization before it is shown.
 public struct LiveTVLastSeenSnapshot: Codable, Equatable, Sendable {
     public static let maximumChannels = 150
-    /// The airing listing and the one after it, per saved channel.
     public static let maximumProgramsPerChannel = 2
 
     public struct Entry: Codable, Equatable, Sendable {
-        /// The provider's own channel identifier, from which the published identifier is re-derived.
         public let nativeID: String
-        public let channel: LiveTVPrototypeChannel
+        public let channel: LiveTVChannel
     }
 
     public struct Source: Codable, Equatable, Sendable {
         public let sourceID: String
         public let accountID: String
-        public let kind: LiveTVPrototypeSource
-        /// Absent in legacy documents, which cannot prove whose lineup was saved.
+        public let kind: LiveTVSource
+        /// Legacy documents lack a viewer scope and cannot establish whose lineup they
+        /// contain.
         public let viewerScopeID: String?
         public let entries: [Entry]
-        /// The airing and next listings saved with the rows, absent in documents written before listings were kept.
-        /// They are shown only while still current, and the saved guide read replaces them.
-        public let programs: [LiveTVPrototypeProgram]?
+        public let programs: [LiveTVProgram]?
 
         public init(
-            sourceID: String, accountID: String, kind: LiveTVPrototypeSource,
-            entries: [Entry], viewerScopeID: String? = nil, programs: [LiveTVPrototypeProgram]? = nil
+            sourceID: String, accountID: String, kind: LiveTVSource,
+            entries: [Entry], viewerScopeID: String? = nil, programs: [LiveTVProgram]? = nil
         ) {
             self.programs = programs
             self.sourceID = sourceID
@@ -44,7 +37,6 @@ public struct LiveTVLastSeenSnapshot: Codable, Equatable, Sendable {
 
     public let sources: [Source]
     public let browse: LiveTVBrowseSummary
-    /// Where the guide was scrolled when it was left. Absent in documents written before positions were kept.
     public let viewport: LiveTVGuideViewport?
 
     public init(sources: [Source], browse: LiveTVBrowseSummary, viewport: LiveTVGuideViewport? = nil) {
@@ -54,12 +46,8 @@ public struct LiveTVLastSeenSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// The vertical place the guide was left: the first visible row, how far into it the top edge sat, and the focused row.
-/// It is shown again only under the filters it was saved with, and only for rows that are re-admitted.
 public struct LiveTVGuideViewport: Codable, Equatable, Sendable {
-    /// The published identifier of the first visible row.
     public let anchorChannelID: String
-    /// Points between the top of the anchor row and the top edge of the viewport.
     public let relativeOffset: Double
     public let focusedChannelID: String?
     public let category: String?
@@ -79,7 +67,6 @@ public struct LiveTVGuideViewport: Codable, Equatable, Sendable {
     }
 }
 
-/// Category names and channel counts for the browsing filters in effect.
 public struct LiveTVBrowseSummary: Codable, Equatable, Sendable {
     public let categories: [String]
     public let categoryCounts: [String: Int]
@@ -91,7 +78,6 @@ public typealias LiveTVLastSeenSaveOperation = @Sendable (LiveTVLastSeenSnapshot
 public protocol LiveTVLastSeenStoring: Sendable {
     func load() async -> LiveTVLastSeenSnapshot?
     func save(_ snapshot: LiveTVLastSeenSnapshot?) async
-    /// Capture write admission before scheduling any asynchronous snapshot preparation.
     func prepareSave() -> LiveTVLastSeenSaveOperation
 }
 
@@ -101,7 +87,6 @@ public extension LiveTVLastSeenStoring {
     }
 }
 
-/// A local, disposable, sealed file per profile. Anything unreadable is treated as absent.
 public actor LiveTVLastSeenStore: LiveTVLastSeenStoring {
     public static let maximumBytes = 1_024 * 1_024
     private let profileID: String
@@ -113,14 +98,11 @@ public actor LiveTVLastSeenStore: LiveTVLastSeenStoring {
     private static let header = Data("PLS1".utf8)
     private enum CacheError: Error { case missingKey, invalidKey, invalidCiphertext }
 
-    /// All instances share file/key serialization and directory-scoped erasure epochs.
-    /// No suspension is allowed while holding this lock, including during Keychain I/O.
     private final class Access: @unchecked Sendable {
         let lock = NSLock()
         private var generations: [String: UUID] = [:]
 
         private func key(for directory: URL) -> String {
-            // A parent URL carries a trailing slash even if the caller's directory URL didn't.
             directory.standardizedFileURL.pathComponents.joined(separator: "/")
         }
 
@@ -173,7 +155,6 @@ public actor LiveTVLastSeenStore: LiveTVLastSeenStoring {
             .appendingPathComponent("Plozz/LiveTVLastSeen-v1", isDirectory: true)
     }
 
-    /// Erases last-seen files and keys, preserving other catalog secrets.
     public static func erase(
         profileIDs: [String], directory: URL? = defaultDirectory(), secureStore: any SecureStoring
     ) throws {
@@ -291,7 +272,6 @@ public actor LiveTVLastSeenStore: LiveTVLastSeenStoring {
             && snapshot.sources.allSatisfy {
                 !$0.sourceID.isEmpty && !$0.accountID.isEmpty && !($0.viewerScopeID?.isEmpty ?? true)
             }
-            // Server lineups carry no stream address; a row that does is not one of ours.
             && entries.allSatisfy {
                 !$0.nativeID.isEmpty && $0.channel.streamURL == nil && $0.channel.httpHeaders.isEmpty
             }

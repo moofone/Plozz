@@ -267,8 +267,8 @@ public struct ManagedDownloadEngine:
             )
         }
         if usesProgressiveRendition {
-            // Builds before progressive Plex renditions used AVAssetDownloadTask.
-            // Cancel any persisted HLS task before reusing the same identity.
+            // A persisted HLS task can still own the same download identity as a
+            // progressive Plex rendition.
             await BackgroundHLSDownloadSession.shared.discard(
                 profileID: profileID,
                 identityKey: record.identityKey
@@ -1030,7 +1030,6 @@ public struct BackgroundTaskDescriptor: Codable {
     }
 
     public static func canonicalKey(_ value: String) throws -> String {
-        // Existing tasks can have different JSON ordering or escaping.
         try decode(value).encoded()
     }
 
@@ -1138,7 +1137,7 @@ private final class BackgroundDownloadCoordinator:
             completionHandler(request)
             return
         }
-        completionHandler(SiloDownloadRedirectDelegate.sameOrigin(task.originalRequest?.url, request.url) ? request : nil)
+        completionHandler(ManagedDownloadStream.sameOrigin(task.originalRequest?.url, request.url) ? request : nil)
     }
 
     func activate() {
@@ -1153,7 +1152,6 @@ private final class BackgroundDownloadCoordinator:
 
     func usesForegroundTransfer(profileID: String) -> Bool {
         #if os(macOS)
-        // Mac can stream to disk for the app's lifetime and resume after a relaunch.
         true
         #else
         lock.withLock {
@@ -1220,10 +1218,9 @@ private final class BackgroundDownloadCoordinator:
                         return
                     }
 
-                    // Older builds persisted URLSession resume blobs containing
-                    // token-bearing request URLs. Remove any legacy blob and
-                    // always restart managed authenticated downloads with the
-                    // freshly resolved URL.
+                    // Legacy resume files can contain access tokens in request
+                    // URLs. Delete them and restart with a freshly resolved
+                    // URL.
                     try? FileManager.default.removeItem(
                         at: destination.appendingPathExtension("resume")
                     )
@@ -1491,12 +1488,15 @@ private actor ForegroundManagedDownloadCoordinator {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
-        let client = OfflineNetworkSession.make(configuration: configuration)
-        defer { client.invalidateAndCancel() }
-        let (stream, response) = try await client.bytes(
-            for: request, delegate: SiloDownloadRedirectDelegate(origin: url))
+        let delegate = ManagedDownloadStream(origin: url)
+        let client = OfflineNetworkSession.make(configuration: configuration, delegate: delegate)
+        defer { delegate.stop(client) }
+        let task = client.dataTask(with: request)
+        var stream = delegate.stream.makeAsyncIterator()
+        task.resume()
+        let first = try await stream.next()
         try Task.checkCancellation()
-        guard let response = response as? HTTPURLResponse else {
+        guard case .response(let header) = first, let response = header as? HTTPURLResponse else {
             throw BackgroundDownloadError.missingTemporaryFile
         }
         guard response.statusCode == 200 || response.statusCode == 206 else {
@@ -1551,30 +1551,24 @@ private actor ForegroundManagedDownloadCoordinator {
 
         var written = offset
         var lastUpdate: ContinuousClock.Instant?
-        var buffer = Data()
-        buffer.reserveCapacity(64 * 1_024)
-        for try await byte in stream {
+        while let event = try await stream.next() {
             try Task.checkCancellation()
-            buffer.append(byte)
-            if buffer.count >= 64 * 1_024 {
-                try await limiter.waitToTransfer(byteCount: buffer.count)
+            guard case .body(let data) = event else { throw MediaDownloadError.cannotOpenSource }
+            var remaining = data
+            while !remaining.isEmpty {
+                let chunk = remaining.prefix(64 * 1_024)
+                try await limiter.waitToTransfer(byteCount: chunk.count)
                 try Task.checkCancellation()
-                try handle.write(contentsOf: buffer)
-                written += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
+                try handle.write(contentsOf: chunk)
+                written += Int64(chunk.count)
+                remaining = remaining.dropFirst(chunk.count)
                 let now = ContinuousClock.now
                 if lastUpdate.map({ $0.duration(to: now) >= .milliseconds(200) }) ?? true {
                     lastUpdate = now
                     await onProgress(written, expectedTotal ?? 0)
                 }
             }
-        }
-        if !buffer.isEmpty {
-            try Task.checkCancellation()
-            try await limiter.waitToTransfer(byteCount: buffer.count)
-            try Task.checkCancellation()
-            try handle.write(contentsOf: buffer)
-            written += Int64(buffer.count)
+            delegate.consumed(data.count, task: task, session: client)
         }
         try Task.checkCancellation()
         try handle.synchronize()

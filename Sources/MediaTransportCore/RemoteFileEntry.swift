@@ -6,8 +6,6 @@ public enum RemoteFileEntryKind: String, Hashable, Sendable {
     case symlink
 }
 
-/// Adapter-owned, secret-safe diagnostic identifier. It deliberately carries
-/// no free-form server text, URL, header, username, or credential material.
 public struct MediaTransportDiagnostic: Hashable, Sendable, CustomStringConvertible {
     public let code: String
 
@@ -27,7 +25,9 @@ public struct MediaTransportDiagnostic: Hashable, Sendable, CustomStringConverti
 
 public struct RemoteFileEntry: Hashable, Sendable {
     public let relativePath: String
-    public var name: String { String(relativePath.split(separator: "/").last!) }
+    public var name: String {
+        String(relativePath[(relativePath.lastIndex(of: "/").map(relativePath.index(after:)) ?? relativePath.startIndex)...])
+    }
     public let kind: RemoteFileEntryKind
     public let size: Int64?
     public let modifiedAt: Date?
@@ -69,7 +69,8 @@ public struct RemoteFileEntry: Hashable, Sendable {
     }
 
     private static func normalize(_ value: String) throws -> String {  // l10n:content — throw-reason text is a developer diagnostic. Onboarding-probe callers (SFTPOnboardingProbe/FTPOnboardingProbe.classify) now log the raw reason via PlozzLog and show generic translated copy instead of displaying it — see PlozziOSAddSFTPShareView/PlozziOSAddFTPShareView/UnifiedAddShareModel.
-        let replaced = value.replacingOccurrences(of: "\\", with: "/")
+        let replaced = value.utf8.contains(UInt8(ascii: "\\"))
+            ? value.replacingOccurrences(of: "\\", with: "/") : value
         guard !replaced.hasPrefix("/") else {
             throw MediaTransportError.invalidInput(reason: "path must be relative")
         }

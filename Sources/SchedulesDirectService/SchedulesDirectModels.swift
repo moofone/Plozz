@@ -1,19 +1,13 @@
 import Foundation
 
-/// Wire models for the Schedules Direct JSON API (version 20141201). Decoding is
-/// deliberately tolerant: the service adds fields without notice and reports
-/// per-item problems inline, so almost everything is optional.
-
 struct SchedulesDirectTokenResponse: Decodable, Sendable {
     let token: String?
-    /// Epoch seconds at which the token stops working.
     let tokenExpires: TimeInterval?
     let serverTime: String?
 }
 
 public struct SchedulesDirectStatus: Codable, Equatable, Sendable {
     public struct Account: Codable, Equatable, Sendable {
-        /// ISO-8601 instant at which the membership ends.
         public var expires: String?
         public var maxLineups: Int?
         public var messages: [String]?
@@ -57,7 +51,6 @@ public struct SchedulesDirectStatus: Codable, Equatable, Sendable {
         self.systemStatus = systemStatus
     }
 
-    /// The service reports itself offline; clients must not connect for an hour.
     var reportsOffline: Bool {
         systemStatus?.contains { $0.status?.lowercased() == "offline" } ?? false
     }
@@ -187,7 +180,6 @@ enum SchedulesDirectDates {
         return plain.date(from: value) ?? withFraction.date(from: value)
     }
 
-    /// `yyyy-MM-dd` in UTC, the only day form the schedule endpoints accept.
     static func utcDay(_ date: Date) -> String {
         let calendar = utcCalendar
         let parts = calendar.dateComponents([.year, .month, .day], from: date)

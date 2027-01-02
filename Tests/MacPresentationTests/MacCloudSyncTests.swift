@@ -3,6 +3,7 @@ import CoreModels
 import CoreSecureStore
 import FeatureAuthCore
 import FeatureSyncSetup
+import ProviderSilo
 import SwiftUI
 import XCTest
 @testable import AppShellMac
@@ -34,6 +35,26 @@ final class MacCloudSyncTests: XCTestCase {
             guard ContinuousClock.now < deadline else { throw AppError.invalidResponse }
             try await Task.sleep(for: .milliseconds(15))
         }
+    }
+
+    func testFirstRunOffersDeviceSetupBelowProviderList() async throws {
+        let session = try makeSession()
+        let (window, host) = profileChooserWindow(session)
+        defer { session.setupInvitations.cancel(); window.close() }
+        let label = "Set up from another device"
+        _ = try await renderedPoint(label, in: host, capture: "Setup-compact")
+        window.setContentSize(MacRootView.defaultWindowSize)
+        let jellyfin = try await renderedPoint("Jellyfin", in: host)
+        let plex = try await renderedPoint("Plex", in: host)
+        XCTAssertGreaterThan(jellyfin.y, plex.y)
+        let action = try await renderedPoint(label, in: host, capture: "Setup-default")
+        try click(window, at: action)
+        try await waitForSheet(window, open: true)
+        let pairing = try XCTUnwrap(session.setupInvitations.active)
+        guard case .receive(nil) = pairing.mode else { return XCTFail("Expected full setup import") }
+        XCTAssertFalse(pairing.fromSettings)
+        XCTAssertFalse(session.cloud.enabled)
+        XCTAssertTrue(session.accounts.isEmpty)
     }
 
     func testColdSetupInvitationWaitsForRestoreAndWarmLinkWaitsForModal() async throws {
@@ -261,6 +282,32 @@ final class MacCloudSyncTests: XCTestCase {
         XCTAssertTrue(SyncedTokenRegistry.shared.isSignedOut(account))
     }
 
+    func testIsolatedMacKeychainRestoresOnceOnlyWithPriorSyncConsent() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let flag = SyncSetupFeatureFlag(defaults: defaults)
+        flag.prepareForLaunch(hasExistingInstallation: false)
+        MacCloudSync.prepareCredentialRestore(defaults: defaults, installation: UUID())
+        XCTAssertTrue(flag.needsOnboardingChoice)
+        XCTAssertFalse(flag.isInitialRestorationPending)
+        flag.isEnabled = false
+        MacCloudSync.prepareCredentialRestore(defaults: defaults, installation: UUID())
+        XCTAssertFalse(flag.isEnabled)
+        XCTAssertFalse(flag.isInitialRestorationPending)
+        flag.isEnabled = true
+        let installation = UUID()
+        MacCloudSync.prepareCredentialRestore(defaults: defaults, installation: installation)
+        XCTAssertTrue(flag.isInitialRestorationPending)
+        flag.isInitialRestorationPending = false
+        MacCloudSync.prepareCredentialRestore(defaults: defaults, installation: installation)
+        XCTAssertFalse(flag.isInitialRestorationPending)
+        flag.isManualSetupPending = true
+        MacCloudSync.prepareCredentialRestore(defaults: defaults, installation: UUID())
+        XCTAssertTrue(flag.isManualSetupPending)
+        XCTAssertFalse(flag.isInitialRestorationPending)
+    }
+
     func testUnentitledHostCannotActivateCloudKitOrOptInByRestoring() throws {
         let session = try makeSession()
         let flag = SyncSetupFeatureFlag(defaults: session.cloud.defaults)
@@ -272,6 +319,46 @@ final class MacCloudSyncTests: XCTestCase {
         XCTAssertFalse(flag.allowsAutomaticSync)
         XCTAssertFalse(session.cloud.enabled)
         XCTAssertNil(session.cloud.service)
+    }
+
+    func testRememberedProtectedPlexProfileWaitsForItsServerWithoutLosingTheHousehold() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profiles = ProfileStore(defaults: defaults)
+        let owner = Profile(name: "Owner")
+        let binding = PlexHomeUserBinding(homeUserID: "managed", name: "Viewer", requiresPIN: true, isManaged: true)
+        let viewer = Profile(name: "Viewer", plexHomeUserBindings: ["plex": binding])
+        profiles.saveProfiles([owner, viewer])
+        profiles.setActiveAccountIDs([], forProfile: owner.id)
+        profiles.setActiveAccountIDs(["plex"], forProfile: viewer.id)
+        profiles.setActiveProfileID(viewer.id)
+        let store = AccountStore(secureStore: InMemorySecureStore())
+        let session = MacSession(defaults: defaults, initialVolume: 0)
+        session.restore { store }
+
+        XCTAssertNil(session.failure)
+        XCTAssertTrue(session.store === store)
+        XCTAssertNil(session.viewer)
+        XCTAssertNil(session.library)
+        XCTAssertFalse(session.canManageProfiles)
+        XCTAssertEqual(profiles.activeProfileID(), viewer.id)
+        session.cloud.apply([:])
+        XCTAssertNil(session.cloud.problem)
+        let host = NSHostingView(rootView: MacWelcome().environment(session).defaultAppStorage(defaults)
+            .environment(\.locale, Locale(identifier: "en_US")).macAppearance(session.appearance))
+        host.sizingOptions = []
+        let window = offscreenWindow(size: .init(width: 760, height: 480))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        _ = try await renderedPoint("Viewer", in: host, capture: "Plex-restore-picker")
+        session.select(profile: viewer.id)
+        XCTAssertNotNil(session.failure)
+        XCTAssertNil(session.viewer)
+        session.failure = nil
+        session.select(profile: owner.id)
+        XCTAssertEqual(session.viewer?.profileID, owner.id)
     }
 
     func testRelaunchWithoutEntitlementKeepsLocalAccessAndPendingRestoration() throws {
@@ -291,6 +378,36 @@ final class MacCloudSyncTests: XCTestCase {
         XCTAssertNil(local.cloud.service)
         XCTAssertTrue(flag.isInitialRestorationPending)
         XCTAssertTrue(flag.isEnabled)
+    }
+
+    func testReturningProfileOffersDirectSiloSignInOnThisMac() async throws {
+        let source = try makeSession()
+        let target = try makeSession()
+        let auth = SiloAuthentication(baseURL: try XCTUnwrap(URL(string: "https://silo.example.test")),
+                                      http: OnboardingPreviewHTTP(approved: true))
+        let challenge = try await auth.beginPairing()
+        let poll = try await auth.poll(challenge, deviceID: "test")
+        let tokens = try XCTUnwrap(poll.tokens)
+        let profiles = try await auth.profiles(token: tokens.access_token)
+        let login = try await auth.makeSession(tokens: tokens, profile: XCTUnwrap(profiles.first { !$0.has_pin }),
+                                               profileToken: nil, deviceID: "test")
+        source.choosingServer = true
+        try source.connect(login)
+        defer { source.library?.deactivate(); target.library?.deactivate() }
+        target.profiles.setFirstRunProfileSetupComplete(true)
+        ProfileSetupCheckpointStore(defaults: target.cloud.defaults).clear(for: target.profileID)
+        target.select(profile: target.profileID)
+        target.cloud.apply(source.cloud.capture([:]).mapValues(Optional.some))
+        XCTAssertFalse(target.needsSetup)
+        let (window, host) = profileChooserWindow(target)
+        defer { window.close() }
+        _ = try await renderedPoint(login.server.name, in: host, capture: "Silo-Sign-In")
+        let action = try await renderedPoint("Sign In", in: host)
+        try click(window, at: action)
+        try await waitForSheet(window, open: true)
+        XCTAssertEqual(target.initialProvider, .silo)
+        XCTAssertEqual(target.cloud.suggestedServer?.id, source.accounts.first?.id)
+        XCTAssertNil(target.library)
     }
 
     func testPendingSignInRejectsWrongServerBeforeChangingKeychain() throws {
@@ -319,6 +436,9 @@ final class MacCloudSyncTests: XCTestCase {
         viewer.cards.captions.setOverride(.hide, for: .search)
         viewer.subtitles.style.textColor = .cyan
         viewer.home.setEnabled(false, for: "\(account.id):films")
+        viewer.navigation.showsMusic = false
+        viewer.navigation.renameDestination(NavigationLibraryLayout.homeKey, to: "Start", homeVisibility: viewer.home)
+        viewer.navigation.renameDestination(NavigationLibraryLayout.watchlistKey, to: "Queue", homeVisibility: viewer.home)
         let records = source.cloud.capture([:])
         XCTAssertFalse(records.values.contains { $0.range(of: Data("private-fixture-only".utf8)) != nil })
         target.cloud.apply(records.mapValues(Optional.some))
@@ -327,6 +447,9 @@ final class MacCloudSyncTests: XCTestCase {
         XCTAssertEqual(local.cards.captions.customization(in: .search), .hide)
         XCTAssertEqual(local.subtitles.style.textColor, .cyan)
         XCTAssertFalse(local.home.isEnabled("\(account.id):films"))
+        XCTAssertFalse(local.navigation.showsMusic)
+        XCTAssertEqual(local.navigation.libraryLayout.customNames[NavigationLibraryLayout.homeKey], "Start")
+        XCTAssertEqual(local.home.visibility.homeRowName(for: .global(.watchlist)), "Queue")
         XCTAssertNil(target.library)
         XCTAssertNil(target.store?.token(for: account.id))
         XCTAssertEqual(target.cloud.pending.map(\.id), [account.id])
@@ -334,6 +457,12 @@ final class MacCloudSyncTests: XCTestCase {
         for (key, value) in records { XCTAssertTrue(captured[key] == value, "Cloud value changed for \(key)") }
         try signIn(target)
         let active = try XCTUnwrap(target.library)
+        viewer.navigation.resetLibraryLayout()
+        let changes = source.cloud.capture(records).filter { records[$0.key] != $0.value }
+        target.cloud.apply(changes.mapValues(Optional.some))
+        XCTAssertTrue(target.viewer?.navigation.showsMusic == true)
+        XCTAssertEqual(target.viewer?.navigation.libraryLayout.customNames[NavigationLibraryLayout.homeKey], "Start")
+        XCTAssertTrue(target.library === active)
         let key = SyncRecordKey(kind: .setting, id: local.profileID, subkey: "com.plozz.appTheme").recordName
         target.cloud.apply([key: nil])
         XCTAssertTrue(target.library === active)

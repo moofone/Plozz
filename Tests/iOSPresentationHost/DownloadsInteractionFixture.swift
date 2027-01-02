@@ -29,18 +29,20 @@ struct DownloadsInteractionFixture: View {
         let connection: SeerConnection? = ProcessInfo.processInfo.arguments.contains("--without-seerr") ? nil : .init(
                 baseURL: URL(string: "https://season-actions.invalid")!, apiKey: "fixture"
         )
-        let seer = seasonActions ? SeerService(
-            connectionStore: InMemorySeerConnectionStore(connection: connection), http: SeasonActionsHTTP()
-        ) : nil
         let defaults = UserDefaults(suiteName: "DownloadsInteractionFixture.profiles")!
         defaults.removePersistentDomain(forName: "DownloadsInteractionFixture.profiles")
+        let http = SeasonActionsHTTP()
+        let seer = seasonActions ? SeerService(
+            connectionStore: InMemorySeerConnectionStore(connection: connection), http: http,
+            requestDefaults: defaults
+        ) : nil
         let app = PlozziOSAppModel(accountStore: accounts, profileStore: ProfileStore(defaults: defaults), seerService: seer)
         if ProcessInfo.processInfo.arguments.contains("--confirm-admin-request") {
             _ = app.profiles.add(name: "Other viewer", isAwaitingSetup: false)
         }
         if seasonActions { SeasonActionsHTTP.seedEpisodeStill() }
         if seasonActions || ProcessInfo.processInfo.arguments.contains("--download-details") {
-            let provider = DownloadFixtureProvider(lookupGate: gate)
+            let provider = DownloadFixtureProvider(lookupGate: gate, http: http)
             app.accountsProviders.registry.register(.jellyfin) { _ in provider }
             do {
                 try accounts.add(provider.account, token: "fixture")
@@ -113,7 +115,6 @@ struct DownloadsInteractionFixture: View {
                     try data.write(to: folder.appendingPathComponent("cover.png"), options: .atomic)
                     records[index].snapshot.artworkFileName = "cover.png"
                 }
-                // Keep the in-progress show visible above the fold on compact screens.
                 if let active = records.firstIndex(where: { $0.status.isActive }) {
                     records[active].updatedAt = .now
                 }
@@ -164,6 +165,13 @@ struct DownloadsInteractionFixture: View {
         .environment(trailer)
         .environment(sidebar)
         .seerRequestDestination(appModel.seerService)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--silo-requests") else { return }
+            let provider = DownloadFixtureProvider(isRequestServer: true)
+            let scope = MediaRequestServers(profile: appModel.profiles.activeProfile,
+                                            accounts: [.init(account: provider.account, provider: provider)])
+            await appModel.seerService.refreshRequestServers(scope) { scope }
+        }
         .transientStatusOverlay(presenter: appModel.transientStatusPresenter, palette: .dark)
         .tint(ThemePalette.dark.primaryText)
         .environment(\.locale, Locale(identifier: "en"))
@@ -198,9 +206,21 @@ private final class SeasonActionsLookupGate {
     }
 }
 
-private struct DownloadFixtureProvider: MediaProvider {
+private struct DownloadFixtureProvider: MediaRequestProviding {
     var lookupGate: SeasonActionsLookupGate?
-    let kind = ProviderKind.jellyfin
+    var http: SeasonActionsHTTP?
+    var isRequestServer = false
+    var kind: ProviderKind { isRequestServer ? .silo : .jellyfin }
+    func mediaRequestsAllowed() async throws -> Bool { isRequestServer }
+    func searchRequestMedia(_ query: String) async throws -> [MediaItem] { [actionTitle] }
+    func mediaRequestAvailability(for item: MediaItem) async throws -> MediaRequestAvailability {
+        .init(status: .unknown)
+    }
+    func submitMediaRequest(for item: MediaItem, seasons: [Int]?,
+                            isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> MediaAvailabilityStatus {
+        guard await isCurrent(), isRequestServer, item.kind == .movie, seasons == nil else { throw AppError.conflict }
+        return .processing
+    }
     var actionTitle: MediaItem {
         if ProcessInfo.processInfo.arguments.contains("--owned-movie") {
             return libraryMovie
@@ -218,7 +238,7 @@ private struct DownloadFixtureProvider: MediaProvider {
         return seasonActionShow
     }
     private var libraryMovie: MediaItem {
-        MediaItem(id: "movie", title: "Downloaded Movie", kind: .movie,
+        MediaItem(id: "movie", title: ProcessInfo.processInfo.arguments.contains("--movie-available") ? "Catalog Movie" : "Downloaded Movie", kind: .movie,
                   overview: "Downloaded movie fixture details.", providerIDs: ["Tmdb": "100"],
                   allowsTitleBasedMetadataMatching: false, sourceAccountID: "fixture")
     }
@@ -231,7 +251,7 @@ private struct DownloadFixtureProvider: MediaProvider {
         Account(
             id: "fixture",
             server: MediaServer(
-                id: "fixture", name: "Downloads fixture",
+                id: "fixture", name: isRequestServer ? "Silo" : "Downloads fixture",
                 baseURL: URL(string: "https://downloads.invalid")!, provider: kind
             ),
             userID: "viewer", userName: "Viewer", deviceID: "fixture"
@@ -305,13 +325,18 @@ private struct DownloadFixtureProvider: MediaProvider {
         }
         return []
     }
-    func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
+    func search(query: String, limit: Int) async throws -> [MediaItem] {
+        guard let reports = await http?.availableReports,
+              reports >= (ProcessInfo.processInfo.arguments.contains("--delayed-library-copy") ? 2 : 1) else { return [] }
+        return [libraryMovie]
+    }
     func playbackInfo(for itemID: String) async throws -> PlaybackRequest { throw AppError.notFound }
     func reportPlayback(_ progress: PlaybackProgress, event: PlaybackEvent) async throws {}
     func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? { nil }
 }
 
 private actor SeasonActionsHTTP: HTTPClient {
+    private(set) var availableReports = 0
     private var movieRequested = false
     private var deletedSeasonRequested = false
     private var didFailSeasonLookup = false
@@ -402,7 +427,9 @@ private actor SeasonActionsHTTP: HTTPClient {
              {"id":1,"name":"One Year Later","episodeNumber":1,"seasonNumber":2,"airDate":"2025-04-22"},
              {"id":2,"name":"Sagrona Teema","episodeNumber":2,"seasonNumber":2,"airDate":"\(secondAirDate)","stillPath":"\(Self.stillPath)"}]}
             """
-        case "/api/v1/movie/100": json = #"{"id":100,"mediaInfo":{"status":\#(movieRequested ? 2 : 1)}}"#
+        case "/api/v1/movie/100":
+            if ProcessInfo.processInfo.arguments.contains("--movie-available") { availableReports += 1 }
+            json = #"{"id":100,"mediaInfo":{"status":\#(availableReports > 0 ? 5 : movieRequested ? 2 : 1)}}"#
         case "/api/v1/service/radarr" where ProcessInfo.processInfo.arguments.contains("--request-preferences"):
             json = #"[{"id":0,"name":"Main","isDefault":true},{"id":1,"name":"Archive"}]"#
         case "/api/v1/service/radarr/0":

@@ -3,8 +3,6 @@ import CoreNetworking
 import Foundation
 import MetadataKit
 
-/// A bounded, read-only probe. Never open a playback session
-/// just to find out whether a candidate has a trailer.
 actor CinemaPreviewCatalog {
     static let width = 3
     static let probeLimit = 12
@@ -31,8 +29,6 @@ actor CinemaPreviewCatalog {
         metadata: DetailMetadataResolver?, checkCurrent: @escaping @MainActor @Sendable () throws -> Void
     ) {
         self.metadata = metadata
-        // IPTV VOD can be the feature, but its search would bootstrap a full
-        // catalog. It has neither a bounded title lookup nor attached trailers.
         var ordered = [origin] + accounts.filter { $0.account.id != origin.account.id }
         inventory = ordered.filter { $0.provider.kind != .iptv }
         if !libraries.order.isEmpty {
@@ -51,10 +47,20 @@ actor CinemaPreviewCatalog {
 
     func authorized(_ previews: [CinemaPreview]) -> [CinemaPreview] {
         previews.filter {
-            // An untagged provider extra still belongs to the movie we queried.
             guard let owner = $0.advertised?.sourceAccountID ?? $0.clip.sourceAccountID else { return false }
             return !denied.contains(owner)
         }
+    }
+
+    func authorizedFeature(_ item: MediaItem, on source: ResolvedAccount) async throws -> MediaItem? {
+        let owner = source.account.id
+        if scope.allows(accountID: owner, libraryID: item.libraryID) { return item }
+        guard item.libraryID == nil, scope.includesAccount(owner) else { return nil }
+        let library = try await read(until: deadline) {
+            try await source.provider.cinemaFeatureLibraryID(for: item.id)
+        }
+        guard let library, !library.isEmpty, scope.allows(accountID: owner, libraryID: library) else { return nil }
+        return item.taggingLibrary(library)
     }
 
     func serverPreviews(for item: MediaItem, trailerCount: Int) async throws -> [CinemaPreview] {
@@ -135,7 +141,8 @@ actor CinemaPreviewCatalog {
             var current = CinemaTrailerFolder.rootID(library, provider: provider)
             var visited: Set<String> = [current]
             var remaining = 32
-            // Re-establish every parent link. Never treat a saved child ID as an access grant.
+            // A saved folder ID does not grant access. Verify every parent link against
+            // the current viewer's permissions.
             for child in folder.path {
                 guard visited.insert(child.id).inserted else { return [] }
                 var offset = 0
@@ -247,8 +254,8 @@ actor CinemaPreviewCatalog {
             let id = account.account.id
             let provider = account.provider
             let recent: [MediaItem]
-            // MediaBrowser's global shelf doesn't reliably carry library IDs.
-            // Silo's unrestricted feed would issue a request per library.
+            // MediaBrowser's global shelf can omit library IDs, so it cannot reliably
+            // exclude hidden libraries.
             if provider.kind == .silo || (provider.kind.usesMediaBrowserAPI && !scope.disabledLibraryIDs(for: id).isEmpty) {
                 let visible = try await provider.libraries().filter {
                     !$0.isMusic && ($0.kind == .movie || $0.kind == .mixedLibrary || (provider.kind == .silo && $0.kind == .video))
@@ -257,8 +264,6 @@ actor CinemaPreviewCatalog {
                 guard !visible.isEmpty else { return [] }
                 try await checkCurrent()
                 if provider.kind == .silo {
-                    // Silo's generic video libraries contain both movies and
-                    // series. Its latest feed would query type=video instead.
                     let page = PageRequest(limit: Self.shelfSize, sort: .init(field: .dateAdded, direction: .descending))
                     var movies: [MediaItem] = []
                     for library in visible.prefix(3) {
@@ -284,8 +289,6 @@ actor CinemaPreviewCatalog {
         }
     }
 
-    /// Use one native recommendation shelf per server only if recent movies
-    /// haven't filled the queue. Never request the unbounded account Watchlist.
     func recommendations(for feature: MediaItem) async throws -> [[MediaItem]] {
         if let selectedShelves { return try await movies(in: selectedShelves, recommendations: true) }
         let sources = accounts.filter { $0.provider.kind.usesMediaBrowserAPI || $0.provider.kind == .plex }
@@ -326,8 +329,6 @@ actor CinemaPreviewCatalog {
         return authorized(batches.flatMap { $0 })
     }
 
-    /// Candidate search is only a hint. The queue verifies a common strong
-    /// identity with no contradictory IDs before using another viewer's result.
     func otherCopies(of movies: [MediaItem], forDiscovery: Bool = false, plexOnly: Bool = false) async throws -> [MediaItem] {
         var seen = Set<String>()
         let subjects = movies.filter {
@@ -403,8 +404,6 @@ actor CinemaPreviewCatalog {
         return result.value
     }
 
-    /// Don't hold up a healthy server while a peer's transport drains. A
-    /// cancelled worker cannot publish to the next play intent or start new reads.
     private nonisolated func read<Value: Sendable>(
         until limit: ContinuousClock.Instant, _ fetch: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {

@@ -38,7 +38,7 @@ struct NavigationRailFocusHost<Content: View>: UIViewControllerRepresentable {
         controller.rootUpdateCount += 1
         #endif
         controller.rootView = AnyView(content(controller).transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: source)
+            target.copyHostedPresentation(from: source, isEnabled: isEnabled)
             target.plozzNativeControlFocusRequest = { [weak controller] marker in
                 guard let controller, let window = marker.window,
                       NavigationRailFocusHostController.containing(marker) === controller,
@@ -46,7 +46,6 @@ struct NavigationRailFocusHost<Content: View>: UIViewControllerRepresentable {
                       let item = NavigationRowFocusRequester.target(for: marker, in: window) else { return false }
                 return controller.requestFocus(to: item, using: system)
             }
-            target.isEnabled = isEnabled
             target.plozzReducePanelGlass = source.plozzReducePanelGlass
             target.plozzHardwareTier = source.plozzHardwareTier
             target.plozzHDRDisplayActive = source.plozzHDRDisplayActive
@@ -60,7 +59,6 @@ struct NavigationRailFocusHost<Content: View>: UIViewControllerRepresentable {
             target.detailPlaybackPreparation = source.detailPlaybackPreparation
             target.detailPlaybackPreparationAllowed = source.detailPlaybackPreparationAllowed
             target.seasonRequestContextID = source.seasonRequestContextID
-            target.mediaRequestAudio = source.mediaRequestAudio
             target.libraryPresentationLoader = source.libraryPresentationLoader
             target.profileSourceDestination = source.profileSourceDestination
             target.profileSourcePlaylists = source.profileSourcePlaylists
@@ -157,8 +155,6 @@ final class NavigationRailFocusHostController: UIHostingController<AnyView> {
     }
 
     override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
-        // Leave content entry unresolved so the navigation handoff requests the
-        // intended source, rather than letting geometry choose a different control.
         allowsFocusUpdate(heading: context.focusHeading) && super.shouldUpdateFocus(in: context)
     }
 
@@ -170,8 +166,8 @@ final class NavigationRailFocusHostController: UIHostingController<AnyView> {
 
     @discardableResult
     func requestFocus(to item: any UIFocusItem, using system: any NavigationFocusUpdating) -> Bool {
-        // UIKit only honors requests from an environment containing current focus.
-        // This owner contains both the rail and the destination's nested hosts.
+        // UIKit honors focus requests only from an environment containing the currently
+        // focused item, even when the destination is in another host.
         requestedFocus = item
         defer { requestedFocus = nil }
         system.requestFocusUpdate(to: self)

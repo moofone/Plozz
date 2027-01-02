@@ -26,7 +26,7 @@ final class HeroShowcaseScrollMotion {
     enum Surface: Hashable { case featured, featuredBackdrop, showcase, showcaseBackdrop, rows }
 
     static let backdropTravelFraction: CGFloat = 0.375
-    static let spring = FocusHeroLayout.rowSpring
+    static let spring = FocusHeroLayout.stageSpring
     static let duration = spring.settlingDuration
 
     static func animation(keyPath: String) -> CASpringAnimation {
@@ -51,6 +51,11 @@ final class HeroShowcaseScrollMotion {
     private var offset: CGFloat = 0
     private var reduceMotion = false
     private weak var navigationPosition: FocusHeroNativeScrollPosition.PositionView?
+
+    #if DEBUG
+    var presentedRowsOffset: CGFloat? { targets[.rows]?.view?.layer.presentation()?.transform.m42 }
+    var firstUsableRow: Int?
+    #endif
 
     func bindNavigation(_ position: FocusHeroNativeScrollPosition.PositionView) {
         guard navigationPosition !== position else { return }
@@ -101,7 +106,6 @@ final class HeroShowcaseScrollMotion {
                 animation.fromValue = -delta
                 animation.toValue = 0
                 animation.isAdditive = true
-                // Default start time is the shared transaction's commit, not before cold UI work.
                 layer.add(animation, forKey: key)
                 target.keys.append(key)
             } else if !animated || reduceMotion {
@@ -130,7 +134,6 @@ final class HeroShowcaseScrollMotion {
 
     private func position(for surface: Surface) -> CGFloat {
         switch surface {
-        // The nested foreground supplies the travel not already applied by its parent.
         case .featured: reduceMotion ? 0 : (offset - distance) * (1 - Self.backdropTravelFraction)
         case .featuredBackdrop: reduceMotion ? 0 : (offset - distance) * Self.backdropTravelFraction
         case .showcase: reduceMotion ? 0 : offset * (1 - Self.backdropTravelFraction)
@@ -176,6 +179,7 @@ struct HeroShowcaseForegroundSurface: UIViewControllerRepresentable {
     let content: AnyView
     let motion: HeroShowcaseScrollMotion
     let surface: HeroShowcaseScrollMotion.Surface
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeUIViewController(context: Context) -> Controller {
         Controller(content: hosted(context), motion: motion, surface: surface)
@@ -186,8 +190,8 @@ struct HeroShowcaseForegroundSurface: UIViewControllerRepresentable {
     }
 
     private func hosted(_ context: Context) -> AnyView {
-        AnyView(content.transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: context.environment)
+        AnyView(content.transformEnvironment(\.self) { [isEnabled] target in
+            target.copyHostedPresentation(from: context.environment, isEnabled: isEnabled)
         })
     }
 
@@ -248,8 +252,6 @@ struct HeroShowcaseNativeRows: View {
     let content: (CGFloat) -> AnyView
 
     var body: some View {
-        // Native sidebar chrome follows the real ScrollView offset, not the
-        // stage's compositor translation. Reserve the hidden hero above row one.
         content(usesNativeSidebar && !state.nativeRowsExpanded ? state.motion.distance : 0)
     }
 }
@@ -311,7 +313,6 @@ struct HeroShowcaseReturnCue: UIViewRepresentable {
             }
             let previous = position
             position = (rowID, index)
-            // Reordering the same row is not an upward focus arrival.
             guard previous?.id != rowID else {
                 if index != 0 { setEligible(false) }
                 return
@@ -372,8 +373,6 @@ final class HeroUpChevronView: UIView {
     required init?(coder: NSCoder) { nil }
 }
 
-/// Stable scene hosts scroll foregrounds together, with coordinated slower backdrops.
-/// Directional handoff happens before focus commits, not through an invisible target.
 struct HeroShowcaseStage: UIViewControllerRepresentable {
     let state: HeroShowcaseState
     let model: FocusHeroModel
@@ -382,6 +381,7 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
     let showcase: AnyView
     let rowContent: AnyView
     var usesNativeSidebar = false
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeUIViewController(context: Context) -> Controller {
         Controller(state: state, hero: hosted(hero, context), showcase: hosted(showcase, context),
@@ -394,6 +394,18 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             hero: hosted(hero, context), showcase: hosted(showcase, context), rows: hosted(rowContent, context)
         )
         let firstUsable = rows.firstIndex(where: \.hasUsableContent)
+        controller.boundaryInput.navigation = context.environment.plozzPrefersFlatCompositing
+            ? model.motion.navigationActivity : nil
+        controller.firstShelf = nil
+        if context.environment.plozzPrefersFlatCompositing,
+           !context.environment.accessibilityVoiceOverEnabled, let firstUsable {
+            controller.firstShelf = { [weak motion = model.motion, id = rows[firstUsable].id] in
+                motion?.entryView(for: id)
+            }
+        }
+        #if DEBUG
+        state.motion.firstUsableRow = firstUsable
+        #endif
         controller.canReturn = { model.activeIndex(in: rows) <= (firstUsable ?? 0) }
         controller.canEnterRows = { firstUsable != nil }
         controller.updatePeek(firstRowHeight: model.scrollOrigin(in: rows))
@@ -411,8 +423,11 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
     }
 
     private func hosted(_ content: AnyView, _ context: Context) -> AnyView {
-        AnyView(content.transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: context.environment)
+        AnyView(content.transformEnvironment(\.self) { [isEnabled] target in
+            target.copyHostedPresentation(from: context.environment, isEnabled: isEnabled)
+            #if DEBUG
+            target.focusHeroLayoutMeasurement = context.environment.focusHeroLayoutMeasurement
+            #endif
         }.environment(\.heroShowcaseMotion, state.motion))
     }
 
@@ -424,10 +439,11 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         let rows: UIHostingController<AnyView>
         var canReturn: () -> Bool = { true }
         var canEnterRows: () -> Bool = { true }
+        var firstShelf: (() -> UIView?)?
         private weak var heroTarget: (any UIFocusItem)?
         private weak var rowTarget: (any UIFocusItem)?
         private var requestingFocus = false
-        private let boundaryInput = BoundaryInputObserver()
+        fileprivate let boundaryInput = BoundaryInputObserver()
         private var peek: CGFloat = 0
         var usesNativeSidebar: Bool {
             didSet { if oldValue && !usesNativeSidebar { finishNativeRows() } }
@@ -489,8 +505,8 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             state.motion.bind(hero.view, to: .featuredBackdrop)
             state.motion.bind(showcase.view, to: .showcaseBackdrop)
             view.addGestureRecognizer(boundaryInput)
-            // A hidden destination produces no geometric focus update, and
-            // SwiftUI can consume arrows before they reach pressesBegan.
+            // Hidden destinations produce no geometric focus update, and SwiftUI can
+            // consume arrows before pressesBegan.
             let press = BoundaryPressRecognizer()
             press.delegate = self
             press.onMove = { [weak self] heading in self?.beginBoundaryMove(heading) }
@@ -517,18 +533,15 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
                     if host === hero {
                         frame = Self.featuredFrame(in: view.bounds, window: windowFrame)
                     } else if host === showcase {
-                        // Browse artwork is right-aligned; keep its edge on the
-                        // display without moving the leading details column.
                         frame.size.width = max(frame.width, windowFrame.maxX - frame.minX)
                     } else {
-                        // These hosts suppress safe-area propagation; a shelf
-                        // cannot extend itself to the display edge from inside.
                         frame = Self.rowFrame(in: frame, window: windowFrame,
                                               direction: view.effectiveUserInterfaceLayoutDirection)
                     }
                 }
-                host.view.bounds = CGRect(origin: .zero, size: frame.size)
-                host.view.center = CGPoint(x: frame.midX, y: frame.midY)
+                if host.view.bounds.size != frame.size { host.view.bounds.size = frame.size }
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                if host.view.center != center { host.view.center = center }
             }
         }
 
@@ -539,8 +552,6 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         }
 
         static func featuredFrame(in bounds: CGRect, window: CGRect) -> CGRect {
-            // Rows break out at the trailing edge. The full-screen hero backdrop
-            // instead needs a symmetric slot to stay centered on the physical panel.
             let inset = max(0, bounds.minX - window.minX, window.maxX - bounds.maxX)
             return CGRect(x: window.minX + inset, y: bounds.minY,
                           width: max(0, window.width - 2 * inset), height: bounds.height)
@@ -563,6 +574,10 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             }
             if let rowTarget, rowTarget.canBecomeFocused, rows.view.window != nil,
                contains(rowTarget, in: rows) { return [rowTarget] }
+            if let shelf = firstShelf?(), shelf.window != nil, shelf.isUserInteractionEnabled,
+               shelf.isDescendant(of: rows.view) {
+                return [shelf, rows]
+            }
             return [rows]
         }
 
@@ -575,8 +590,6 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         func allowsFocusUpdate(
             from previous: (any UIFocusItem)?, to next: (any UIFocusItem)?, heading: UIFocusHeading
         ) -> Bool {
-            // A queued handoff still owns this boundary. Only its eventual
-            // non-directional focus request may bypass geometric navigation.
             let fromHero = contains(previous, in: hero)
             let fromRows = contains(previous, in: rows)
             if (fromHero || fromRows), boundaryInput.blocks(heading) { return false }
@@ -625,9 +638,15 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             guard gestureRecognizer is BoundaryPressRecognizer,
                   press.type == .upArrow || press.type == .downArrow else { return false }
             let heading: UIFocusHeading = press.type == .upArrow ? .up : .down
-            return boundaryDestination(
+            let destination = boundaryDestination(
                 for: heading, from: UIFocusSystem.focusSystem(for: view)?.focusedItem
-            ) != nil
+            )
+            #if DEBUG
+            if state.isExpanded && heading == .down {
+                HeroFocusDiagnostics.emit("stage down ready=\(canEnterRows()) admitted=\(destination != nil)")
+            }
+            #endif
+            return destination != nil
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -645,6 +664,9 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
 
         func contains(_ target: (any UIFocusItem)?, in host: UIViewController) -> Bool {
             guard let target else { return false }
+            if let control = target as? UIView, let root = host.viewIfLoaded {
+                return control.isDescendant(of: root)
+            }
             var controller = NativeFocusRegion.owningController(of: target)
             while let current = controller {
                 if current === host { return true }
@@ -654,8 +676,6 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         }
 
         private func scheduleHandoff(expanded: Bool) {
-            // Defer only past the current focus transaction; never wait for artwork
-            // or for the animation to finish before admitting the destination.
             guard !requestingFocus else { return }
             requestingFocus = true
             boundaryInput.consumeBoundary(expanded ? .up : .down)
@@ -711,8 +731,6 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             dissolve(showcase.view, to: expanded ? 0 : 1, animated: animate)
             CATransaction.commit()
             if deferRows {
-                // Native chrome's scroll-origin update must not hold up the
-                // first compositor frame or the destination's focus admission.
                 nativeRowsDeparture = departure
                 nativeRowsDeadline = CACurrentMediaTime() + HeroShowcaseScrollMotion.duration
                 if nativeRowsFrames == nil {
@@ -725,7 +743,11 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
             }
             if focus {
                 recordBoundaryPhase("layout-begin")
-                view.layoutIfNeeded()
+                if !expanded, let shelf = firstShelf?(), shelf.window != nil, !shelf.bounds.isEmpty {
+                    shelf.layoutIfNeeded()
+                } else {
+                    view.layoutIfNeeded()
+                }
                 recordBoundaryPhase("layout-end")
                 guard let system = UIFocusSystem.focusSystem(for: view) else {
                     PlozzLog.app.debug("Hero Showcase focus system is unavailable")
@@ -789,9 +811,11 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         }
     }
 
-    /// Observes input without recognizing it. A boundary swipe owns only its
-    /// vertical direction, including momentum after lift, until fresh input.
     final class BoundaryInputObserver: UIGestureRecognizer {
+        weak var navigation: HomeNavigationActivity? {
+            willSet { if navigation !== newValue { endPress() } }
+        }
+        private var directions = Set<UIPress>()
         private var isTouchInput = false
         private var consumedHeading: UIFocusHeading?
         private(set) var cancellation: UInt64 = 0
@@ -816,6 +840,7 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         }
 
         func invalidate() {
+            endPress()
             isTouchInput = false
             consumedHeading = nil
             cancellation &+= 1
@@ -836,15 +861,45 @@ struct HeroShowcaseStage: UIViewControllerRepresentable {
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
             isTouchInput = false
             consumedHeading = nil
+            guard let navigation else { state = .failed; return }
+            directions.formUnion(presses.filter {
+                $0.type == .downArrow || $0.type == .upArrow || $0.type == .leftArrow || $0.type == .rightArrow
+            })
+            guard !directions.isEmpty else { state = .failed; return }
+            // UIKit can take longer than the idle grace period to deliver the first
+            // repeat while the button is still down.
+            navigation.setPressingDirection(true)
+        }
+
+        override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent) {}
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+            directions.subtract(presses)
+            guard directions.isEmpty else { return }
+            endPress()
             state = .failed
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+            pressesEnded(presses, with: event)
+        }
+
+        override func reset() {
+            super.reset()
+            endPress()
+        }
+
+        private func endPress() {
+            directions.removeAll()
+            navigation?.setPressingDirection(false)
         }
 
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     }
 
-    // Native focus panning can begin before a swipe recognizes. Keep the
-    // boundary fallback alive without preventing the native gesture itself.
+    // Native focus panning can start before the swipe recognizes, so neither recognizer may
+    // suppress the other.
     private final class BoundarySwipeRecognizer: UISwipeGestureRecognizer {
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }

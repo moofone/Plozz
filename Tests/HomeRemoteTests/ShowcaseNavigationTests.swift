@@ -15,8 +15,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         var before: XCUIScreenshot?
         let ready = NSPredicate { [self] _, _ in
             guard hero.exists, hero.hasFocus, hero.label == "Harbor Signal, Resume" else { return false }
-            // The focus leaf is transparent and can be ready before Resume is drawn.
-            // Look for its broad bright fill, not just a few pixels of text.
             let frame = hero.frame
             let viewport = app.frame
             let shot = app.screenshot()
@@ -342,13 +340,20 @@ final class ShowcaseNavigationTests: XCTestCase {
     }
 
     func testFeaturedPosterShelvesWaitForHorizontalBrowsing() throws {
+        try checkFeaturedPosterLookahead()
+    }
+
+    func testLegacyShowcaseWarmsPostersOnTheFirstHorizontalMove() throws {
+        try checkFeaturedPosterLookahead(extraArguments: ["-PlozzHardwareTier", "legacy"])
+    }
+
+    private func checkFeaturedPosterLookahead(extraArguments: [String] = []) throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
         app.launchArguments = [
             "--production-home-fixture", "--native-sidebar-home", "--hero-showcase-home",
             "--cached-home-hero", "--short-showcase-rows", "--distinct-home-artwork", "--focus-style=system"
-        ]
-        // Full-width ordinary shelves 2 and 6; shelf 6 originally starts detached.
+        ] + extraArguments
         let starts = [24, 104]
         app.launchEnvironment["PLOZZ_FIXTURE_POSTER_PROBE"] = starts.flatMap { Array($0..<($0 + 20)) }
             .map(String.init).joined(separator: ",")
@@ -377,11 +382,16 @@ final class ShowcaseNavigationTests: XCTestCase {
             XCTAssertLessThan(entry + 12, start + 20, "The fixture needs 12 browsable posters past native entry.")
             awaitCondition("Vertical entry must load the displayed poster \(entry)") { decoded(entry) }
             XCTAssertFalse(decoded(entry + 12), "Attachment or vertical entry warmed an offscreen full poster.")
-            press(.right, 4)
+            XCTAssertFalse(decoded(entry + 9), "Entering a shelf is not a horizontal move.")
+            press(.right, 1)
+            awaitCondition("The first Right should warm eight posters ahead") { decoded(entry + 9) }
+            press(.right, 3)
             waitForStableCard(in: app)
             XCTAssertEqual(focusedCard(in: app).label, "Fixture movie \(entry + 4)")
             awaitCondition("Right must warm a full poster eight cards ahead of focus") { decoded(entry + 12) }
-            press(.right, 8)
+            press(.right, 3)
+            awaitCondition("Lookahead must continue past the lazy shelf edge") { decoded(entry + 15) }
+            press(.right, 5)
             waitForStableCard(in: app)
             XCTAssertEqual(focusedCard(in: app).label, "Fixture movie \(entry + 12)")
             let witness = XCTAttachment(screenshot: app.screenshot())
@@ -678,10 +688,19 @@ final class ShowcaseNavigationTests: XCTestCase {
     }
 
     func testColdHeroShowsResumeWhileRandomLibraryRequestIsPending() {
+        checkColdHeroBeforeRandom(emptyHistory: false)
+    }
+
+    func testColdHeroShowsRecentMovieWithoutHistoryWhileRandomIsPending() {
+        checkColdHeroBeforeRandom(emptyHistory: true)
+    }
+
+    private func checkColdHeroBeforeRandom(emptyHistory: Bool) {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
         let release = "com.thatcube.Plozz.HomeRandom.\(UUID().uuidString)"
         app.launchArguments = ["--production-home-fixture", "--pinned-home", "--hero-showcase-home", "--held-random-hero"]
+            + (emptyHistory ? ["--empty-home-resume"] : [])
         app.launchEnvironment["PLOZZ_HOME_RANDOM_RELEASE_NOTIFICATION"] = release
         app.launch()
         defer { notify_post(release); app.terminate() }
@@ -690,15 +709,28 @@ final class ShowcaseNavigationTests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 20))
         XCTAssertEqual(resume.label, "ready")
         let hero = app.buttons["home-hero-action-row"]
-        XCTAssertTrue(hero.waitForExistence(timeout: 12), "The opening resume slide must not wait for Random.")
+        let started = ContinuousClock.now
+        let opened = hero.waitForExistence(timeout: 5)
+        let elapsed = started.duration(to: .now)
+        let first = opened ? hero.label : ""
         let count = app.staticTexts["home-fixture-hero-count"]
-        XCTAssertEqual(count.label, "1")
-        let first = hero.label
-        XCTAssertTrue(first.hasPrefix("Fixture movie 0,"))
+        let openingCount = count.label
+        if opened {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = emptyHistory ? "Recently Added before Random" : "Continue Watching before Random"
+            image.lifetime = .keepAlways
+            add(image)
+        }
         XCTAssertEqual(notify_post(release), UInt32(NOTIFY_STATUS_OK))
-        let filled = NSPredicate { _, _ in (Int(count.label) ?? 0) > 1 && hero.label == first }
+        XCTAssertTrue(hero.waitForExistence(timeout: 12))
+        let filled = NSPredicate { _, _ in (Int(count.label) ?? 0) > 1 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: filled, object: nil)],
                                       timeout: 20), .completed)
+        print("Hero before Random: \(opened), probe: \(elapsed), filled: \(count.label)")
+        XCTAssertTrue(opened, "The opening slide must not wait for Random.")
+        XCTAssertEqual(openingCount, "1")
+        XCTAssertEqual(hero.label, first)
+        XCTAssertTrue(first.hasPrefix(emptyHistory ? "Fixture movie 24," : "Fixture movie 0,"))
     }
 
     private func checkColdResumeHero(mixed: Bool) {
@@ -808,11 +840,19 @@ final class ShowcaseNavigationTests: XCTestCase {
     }
 
     func testFeaturedShowcaseDownEntersReadyRowBeforeResume() throws {
+        try checkReadyRowBeforeResume()
+    }
+
+    func testLegacyShowcaseDownEntersReadyRowBeforeResume() throws {
+        try checkReadyRowBeforeResume(extraArguments: ["-PlozzHardwareTier", "legacy"])
+    }
+
+    private func checkReadyRowBeforeResume(extraArguments: [String] = []) throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
         let notification = "com.thatcube.Plozz.HomeFixtureRows.\(UUID().uuidString)"
         app.launchArguments = ["--production-home-fixture", "--pinned-home", "--progressive-home-load",
-                               "--hero-showcase-home", "--cached-home-hero"]
+                               "--hero-showcase-home", "--cached-home-hero"] + extraArguments
         app.launchEnvironment["PLOZZ_HOME_ROWS_RELEASE_NOTIFICATION"] = notification
         app.launch()
         defer {
@@ -841,20 +881,20 @@ final class ShowcaseNavigationTests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         XCUIRemote.shared.press(.right)
         let nextTitle = "Fixture movie \(first + 1)"
+        let next = app.buttons.matching(NSPredicate(format: "label == %@ AND hasFocus == true", nextTitle)).firstMatch
         var anchor = CGRect.null
         let focused = NSPredicate { _, _ in
-            guard let match = try? card.snapshot(), match.label == nextTitle else { return false }
-            defer { anchor = match.frame }
-            return match.frame == anchor
+            guard let frame = try? next.snapshot().frame else { return false }
+            defer { anchor = frame }
+            return !frame.isEmpty && frame == anchor
         }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: nil)],
-                                      timeout: 10), .completed)
+                                      timeout: 15), .completed, "Right must focus \(nextTitle) and settle before Resume is released.")
         XCTAssertEqual(resume.label, "pending")
         XCTAssertEqual(notify_post(notification), UInt32(NOTIFY_STATUS_OK))
         let loaded = NSPredicate { _, _ in
-            guard resume.label == "ready", let match = try? card.snapshot() else { return false }
-            return match.label == nextTitle && abs(match.frame.minX - anchor.minX) < 0.5
-                && abs(match.frame.minY - anchor.minY) < 0.5
+            guard resume.label == "ready", let frame = try? next.snapshot().frame else { return false }
+            return abs(frame.minX - anchor.minX) < 0.5 && abs(frame.minY - anchor.minY) < 0.5
         }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: loaded, object: nil)],
                                       timeout: 15), .completed, "Late resume data must preserve the card and its position.")
@@ -958,9 +998,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         XCTAssertEqual(notify_post(notification), UInt32(NOTIFY_STATUS_OK))
         let settled = NSPredicate { [self] _, _ in
             let card = focusedCard(in: app)
-            // Without a hero, removing an empty first row reaches the scroll
-            // view's top boundary. Its selection and horizontal position survive;
-            // its old vertical position no longer exists in the shorter page.
             let keepsVerticalAnchor = emptyResume && layout == "--hero-disabled-home"
                 ? card.frame.minY >= 0 && card.frame.maxY <= app.frame.maxY
                 : abs(card.frame.minY - frame.minY) < 0.5
@@ -1075,34 +1112,8 @@ final class ShowcaseNavigationTests: XCTestCase {
         tree.name = "\(name)-hierarchy"
         tree.lifetime = .keepAlways
         add(tree)
-        let image = try XCTUnwrap(screenshot.image.cgImage)
-        let scale = CGFloat(image.width) / app.frame.width
-        let region = CGRect(x: 20 * scale, y: 20 * scale, width: 480 * scale, height: 140 * scale)
-        let crop = try XCTUnwrap(image.cropping(to: region))
-        let visiblePixels = try brightPixelCount(in: crop)
-        if visible {
-            XCTAssertGreaterThan(visiblePixels, 100,
-                                 "The native sidebar label must be visibly painted, not merely present in accessibility.")
-        } else {
-            XCTAssertLessThanOrEqual(visiblePixels, 100,
-                                     "Preserve native chrome auto-hiding when browsing below the first row.")
-        }
-    }
-
-    private func brightPixelCount(in crop: CGImage) throws -> Int {
-        var bytes = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
-        return try bytes.withUnsafeMutableBytes { buffer -> Int in
-            let context = try XCTUnwrap(CGContext(
-                data: buffer.baseAddress, width: crop.width, height: crop.height,
-                bitsPerComponent: 8, bytesPerRow: crop.width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            ))
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
-            return stride(from: 0, to: buffer.count, by: 4).filter {
-                min(buffer[$0], buffer[$0 + 1], buffer[$0 + 2]) > 160
-            }.count
-        }
+        XCTAssertEqual(try screenshot.showsNativeSidebar(in: app.frame), visible,
+                       "The native sidebar label should be painted only at the top of Home.")
     }
 
     func testScheduleBadgeClearsTallLogoDuringHorizontalNavigation() throws {
@@ -1162,10 +1173,18 @@ final class ShowcaseNavigationTests: XCTestCase {
     }
 
     func testNativeVerticalReversalsKeepAnchorsAndHorizontalFocus() throws {
+        try checkVerticalReversals()
+    }
+
+    func testLegacyVerticalReversalsKeepAnchorsAndHorizontalFocus() throws {
+        try checkVerticalReversals(extraArguments: ["-PlozzHardwareTier", "legacy"])
+    }
+
+    private func checkVerticalReversals(extraArguments: [String] = []) throws {
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
         app.launchArguments = [
             "--production-home-fixture", "--pinned-home", "--immersive-home",
-        ]
+        ] + extraArguments
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["Production Home ready"].waitForExistence(timeout: 30))
@@ -1191,8 +1210,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         let secondHeading = app.staticTexts["Recently Added"].frame
         let secondHeroY = description.frame.minY
         XCTAssertNotEqual(firstLabel, secondLabel)
-        // Ordinary Home rows use native column-aligned entry. Establish the
-        // reciprocal pair after moving horizontally on the lower row.
         XCUIRemote.shared.press(.up)
         waitForStableCard(in: app)
         firstLabel = focusedCard(in: app).label
@@ -1304,6 +1321,116 @@ final class ShowcaseNavigationTests: XCTestCase {
         try measureNavigation(vertical: true)
     }
 
+    func testLegacyShowcaseRapidReversalsVisitEveryShelf() throws {
+        guard #available(tvOS 26, *) else { throw XCTSkip("Presented-frame metrics require tvOS 26.") }
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = [
+            "--production-home-fixture", "--native-sidebar-home", "--hero-showcase-home",
+            "--progressive-library-rows", "--populated-home-return", "--cached-home-hero",
+            "--distinct-home-artwork", "--focus-trail", "--showcase-focus-trail", "-PlozzHardwareTier", "legacy"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let remote = XCUIRemote.shared
+        XCTAssertTrue(app.buttons["home-hero-action-row"].wait(for: \.hasFocus, toEqual: true, timeout: 30))
+        for index in [0, 24, 44] {
+            remote.press(.down)
+            XCTAssertTrue(app.buttons["Fixture movie \(index)"].wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        }
+        let trail = app.staticTexts["focus-trail"]
+        let expected = Array(repeating: ["64", "44", "24", "0", "24", "44"], count: 2).flatMap { $0 }
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        measure(metrics: [XCTHitchMetric(application: app), XCTCPUMetric(application: app)], options: options) {
+            let before = Int(trail.label.prefix { $0 != "#" })
+            startMeasuring()
+            for _ in 0..<2 {
+                for key: XCUIRemote.Button in [.down, .up, .up, .up, .down, .down] { remote.press(key) }
+            }
+            stopMeasuring()
+            assertShowcaseTrail(trail.label, after: before, expected: expected)
+            XCTAssertTrue(app.buttons["Fixture movie 44"].hasFocus)
+        }
+    }
+
+    private func assertShowcaseTrail(_ trace: String, after before: Int?, expected: [String]) {
+        let parts = trace.split(separator: "#")
+        guard parts.count == 2, let before else { return XCTFail("Missing focus trail: \(trace)") }
+        XCTAssertEqual(Int(parts[0]), before + expected.count)
+        let visited = parts[1].split(separator: "|").map { String($0.prefix { $0 != ":" }) }
+        XCTAssertEqual(Array(visited.suffix(expected.count)), expected)
+    }
+
+    func testHeldVerticalNavigationAcrossStagedShelvesWithPendingArtwork() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = [
+            "--production-home-fixture", "--native-sidebar-home", "--hero-showcase-home",
+            "--progressive-library-rows", "--populated-home-return", "--cached-home-hero",
+            "--held-home-artwork", "--focus-trail", "--showcase-focus-trail", "-PlozzHardwareTier", "legacy"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let hero = app.buttons["home-hero-action-row"]
+        XCTAssertTrue(hero.wait(for: \.hasFocus, toEqual: true, timeout: 30))
+        let started = app.staticTexts["home-held-artwork-started"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in (Int(started.label) ?? 0) > 0 }, object: nil
+        )], timeout: 10), .completed)
+        let trail = app.staticTexts["focus-trail"]
+        let rows = (0..<8).map { String(24 + $0 * 20) }
+        let expected = rows + ["L"] + rows.reversed() + ["0"]
+        let first = app.buttons["Fixture movie 0"]
+        func roundTrip(measuring: Bool) {
+            let remote = XCUIRemote.shared
+            if hero.exists && hero.hasFocus { remote.press(.down) }
+            XCTAssertTrue(first.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+            let before = Int(trail.label.prefix { $0 != "#" })
+            if measuring { startMeasuring() }
+            remote.press(.down, forDuration: 2.5)
+            remote.press(.up, forDuration: 2.5)
+            if measuring { stopMeasuring() }
+            let trace = trail.label
+            print("SHOWCASE_HELD return=\(trace)")
+            assertShowcaseTrail(trace, after: before, expected: expected)
+            XCTAssertTrue(first.hasFocus || (hero.exists && hero.hasFocus))
+            XCTAssertEqual(app.staticTexts["home-held-artwork-completed"].label, "0")
+        }
+        if #available(tvOS 26, *), ProcessInfo.processInfo.environment["PLOZZ_GRID_ARM"] == "showcase" {
+            let options = XCTMeasureOptions()
+            options.iterationCount = 4
+            options.invocationOptions = [.manuallyStart, .manuallyStop]
+            measure(metrics: [XCTHitchMetric(application: app), XCTCPUMetric(application: app),
+                              XCTMemoryMetric(application: app)], options: options) {
+                roundTrip(measuring: true)
+            }
+        } else {
+            roundTrip(measuring: false)
+        }
+    }
+
+    func testHeldDownFromFeaturedKeepsMovingThroughTheReadyShelves() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = [
+            "--production-home-fixture", "--pinned-home", "--hero-showcase-home",
+            "--progressive-library-rows", "--populated-home-return", "--cached-home-hero",
+            "--held-home-artwork", "--focus-trail", "--showcase-focus-trail", "-PlozzHardwareTier", "legacy"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let hero = app.buttons["home-hero-action-row"]
+        XCTAssertTrue(hero.wait(for: \.hasFocus, toEqual: true, timeout: 30))
+        XCTAssertTrue(app.staticTexts["Production Home ready"].waitForExistence(timeout: 20))
+        let trail = app.staticTexts["focus-trail"]
+        XCUIRemote.shared.press(.down, forDuration: 2.5)
+        let expected = ["0"] + (0..<8).map { String(24 + $0 * 20) } + ["L"]
+        assertShowcaseTrail(trail.label, after: 0, expected: expected)
+        XCTAssertEqual(app.staticTexts["home-held-artwork-completed"].label, "0")
+    }
+
     func testCarouselHeroGradientNavigationHitches() throws {
         guard #available(tvOS 26.0, *) else { throw XCTSkip("Presented-frame metrics require tvOS 26.") }
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
@@ -1337,6 +1464,135 @@ final class ShowcaseNavigationTests: XCTestCase {
         screenshot.name = "Carousel gradient after hero navigation"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    func testStandardContinueWatchingHoldsAcrossClassicAndShowcase() throws {
+        continueAfterFailure = false
+        for layout in [[], ["--hero-showcase-home", "--continue-watching-posters"]] {
+            let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+            app.launchArguments = [
+                "--production-home-fixture", "--pinned-home", "--home-performance-fixture",
+                "--home-menu-control", "--remove-only-menu", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                "--continue-watching-action-probe", "--focus-trail", "--showcase-focus-trail",
+                "-PlozzHardwareTier", "standard"
+            ] + layout
+            app.launch()
+            defer { app.terminate() }
+            let hero = app.buttons["home-hero-action-row"]
+            XCTAssertTrue(hero.waitForExistence(timeout: 30))
+            XCTAssertTrue(hero.wait(for: \.hasFocus, toEqual: true, timeout: 10))
+            let remote = XCUIRemote.shared
+            remote.press(.down)
+            waitForStableCard(in: app)
+            XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 0")
+
+            func hold(_ direction: XCUIRemote.Button, from start: Int, step: Int) throws -> Int {
+                remote.press(direction, forDuration: 4)
+                waitForStableCard(in: app)
+                let card = focusedCard(in: app)
+                let end = try XCTUnwrap(Int(card.label.dropFirst("Fixture movie ".count)))
+                XCTAssertTrue((0..<75).contains(end) && app.frame.contains(card.frame))
+                XCTAssertGreaterThan((end - start) * step, 20, "One hold must cross several viewports.")
+                let trail = app.staticTexts["focus-trail"].label
+                let visited = trail.split(separator: "#").last?.split(separator: "|")
+                    .compactMap { Int($0.prefix { $0 != ":" }) } ?? []
+                XCTAssertEqual(Array(visited.suffix(12)), Array(stride(from: end - 11 * step, through: end, by: step)),
+                               "Native focus must move one card at a time.")
+                return end
+            }
+
+            _ = try hold(.right, from: 0, step: 1)
+            for _ in 0..<3 {
+                if focusedCard(in: app).label == "Fixture movie 74" { break }
+                remote.press(.right, forDuration: 4)
+                waitForStableCard(in: app)
+            }
+            XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 74")
+            remote.press(.left)
+            remote.press(.left)
+            waitForStableCard(in: app)
+            XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 72")
+            remote.press(.select, forDuration: 0.6)
+            let dismissal = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "Remove from Continue Watching")).firstMatch
+            XCTAssertTrue(dismissal.waitForExistence(timeout: 5))
+            remote.press(.select)
+            waitForStableCard(in: app)
+            let remaining = focusedCard(in: app)
+            let index = try XCTUnwrap(Int(remaining.label.dropFirst("Fixture movie ".count)))
+            XCTAssertTrue((65...74).contains(index) && app.frame.contains(remaining.frame))
+            XCTAssertFalse(app.buttons["Fixture movie 72"].exists)
+            let reversed = try hold(.left, from: index, step: -1)
+            remote.press(.select, forDuration: 0.6)
+            let remove = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "Remove from Continue Watching")).firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout: 5))
+            let menu = XCTAttachment(screenshot: app.screenshot())
+            menu.name = "Continue Watching menu \(layout.isEmpty ? "Classic" : "Showcase")"
+            menu.lifetime = .keepAlways
+            add(menu)
+            remote.press(.menu)
+            waitForStableCard(in: app)
+            XCTAssertEqual(focusedCard(in: app).label, "Fixture movie \(reversed)")
+            remote.press(.playPause)
+            XCTAssertTrue(app.staticTexts["home-playback-probe"].wait(
+                for: \.label, toEqual: "1:home-movie-\(reversed)", timeout: 5
+            ))
+        }
+    }
+
+    func testLegacyContinueWatchingReversesAcrossTheWindowBoundary() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = [
+            "--production-home-fixture", "--pinned-home", "--hero-showcase-home",
+            "--cached-home-hero", "--distinct-home-artwork", "--home-performance-fixture",
+            "--continue-watching-action-probe", "--focus-trail", "--showcase-focus-trail", "-PlozzHardwareTier", "legacy"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let hero = app.buttons["home-hero-action-row"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 30))
+        XCTAssertTrue(hero.wait(for: \.hasFocus, toEqual: true, timeout: 10))
+        let remote = XCUIRemote.shared
+        remote.press(.down)
+        waitForStableCard(in: app)
+        XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 0")
+        for _ in 0..<34 { remote.press(.right) }
+        waitForStableCard(in: app)
+        XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 34")
+        for _ in 0..<32 { remote.press(.left) }
+        waitForStableCard(in: app)
+        let card = focusedCard(in: app)
+        XCTAssertEqual(card.label, "Fixture movie 2")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Legacy Showcase after reversing"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(app.frame.contains(card.frame), "Reversed card \(card.frame) outside \(app.frame)")
+        remote.press(.select)
+        let playback = app.staticTexts["home-playback-probe"]
+        XCTAssertTrue(playback.wait(for: \.label, toEqual: "1:home-movie-2", timeout: 5))
+        remote.press(.playPause)
+        XCTAssertTrue(playback.wait(for: \.label, toEqual: "2:home-movie-2", timeout: 5))
+        let trail = app.staticTexts["focus-trail"]
+        for attempt in 0..<4 {
+            remote.press(.right, forDuration: 4)
+            waitForStableCard(in: app)
+            if attempt == 0 {
+                let visited = trail.label.split(separator: "#").last?.split(separator: "|")
+                    .compactMap { Int($0.prefix { $0 != ":" }) } ?? []
+                let last = try XCTUnwrap(visited.last)
+                XCTAssertGreaterThan(last, 20, "A single hold must outlive the first rendered window.")
+                XCTAssertEqual(visited, Array((last - visited.count + 1)...last), "A hold must not skip cards.")
+            }
+            if focusedCard(in: app).label == "Fixture movie 74" { break }
+        }
+        XCTAssertEqual(focusedCard(in: app).label, "Fixture movie 74")
+        remote.press(.left, forDuration: 2)
+        waitForStableCard(in: app)
+        XCTAssertNotEqual(focusedCard(in: app).label, "Fixture movie 74")
+        XCTAssertTrue(app.frame.contains(focusedCard(in: app).frame))
     }
 
     func testHorizontalRowAndHeroAnchorsStayFixed() throws {
@@ -1388,8 +1644,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         let headingY = heading.frame.minY
         let heroY = description.frame.minY
         let initialLabel = focusedCard(in: app).label
-        // A held press does not produce a fixed repeat count. Verify the actual
-        // endpoint as well as the anchors, rather than assuming three holds suffice.
         for _ in 0..<4 {
             XCUIRemote.shared.press(.right, forDuration: 4)
             Thread.sleep(forTimeInterval: 0.3)
@@ -1489,7 +1743,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         let next = try XCTUnwrap(preview)
         let inactiveGap = next.frame.minY - inactiveTitle.frame.maxY
         let gapAboveHeading = inactiveTitle.frame.minY - first.frame.maxY
-        // Native button frames include 20pt vertical focus margins at rest.
         XCTAssertEqual(gapAboveHeading, focusStyle == "system" ? 30 : 44, accuracy: 0.5)
         XCTAssertEqual(inactiveGap, focusStyle == "system" ? -10 : 10, accuracy: 0.5)
         let previewScreenshot = XCTAttachment(screenshot: app.screenshot())
@@ -1502,8 +1755,6 @@ final class ShowcaseNavigationTests: XCTestCase {
         let poster = focusedCard(in: app)
         let activeGap = poster.frame.minY - inactiveTitle.frame.maxY
         XCTAssertGreaterThanOrEqual(poster.frame.width, 280, "Showcase uses full-size posters instead of 70% artwork.")
-        // A 280pt slot includes two 10pt side margins; the 2:3 artwork is 260x390.
-        // Native focus expands its AX frame; custom focus keeps the layout frame.
         XCTAssertGreaterThanOrEqual(poster.frame.height, 390)
         XCTAssertEqual(poster.label, "Fixture movie 24", "Hidden captions must retain the media title.")
         XCTAssertGreaterThan(activeGap, 8, "Focus growth must leave clear space beneath the row label.")

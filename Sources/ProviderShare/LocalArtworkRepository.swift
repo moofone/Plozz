@@ -7,10 +7,12 @@ struct ResolvedLocalArtworkFile: Sendable, Equatable {
     let fingerprint: String
     let scanGenerationBound: Bool
     let lastScan: Int64
+    let size: Int64
+    let modifiedAt: Date
+    let stableFileID: String?
+    let strongETag: String?
 }
 
-/// Leaf persistence for listing-only local-artwork inventory and its deterministic
-/// associations. The store remains the transaction/lifecycle owner.
 struct LocalArtworkRepository {
     let connection: CatalogConnection
     private var db: OpaquePointer? { connection.db }
@@ -23,8 +25,6 @@ struct LocalArtworkRepository {
     ) -> Bool {
         guard db != nil else { return false }
         var stmt: OpaquePointer?
-        // A v1 probe or display rejection could have inspected only the first
-        // transport chunk. Retry those nonempty files once, not every rescan.
         let needsProbe = """
         (local_artwork_files.fingerprint IS NOT excluded.fingerprint OR
          (COALESCE(local_artwork_files.probe_version,0) < 2
@@ -139,7 +139,7 @@ struct LocalArtworkRepository {
     func resolve(catalogArtworkID: String) -> ResolvedLocalArtworkFile? {
         var result: ResolvedLocalArtworkFile?
         connection.query("""
-        SELECT rel_path,fingerprint,scan_generation_bound,last_scan
+        SELECT rel_path,fingerprint,scan_generation_bound,last_scan,size,modified_at,stable_file_id,strong_etag
         FROM local_artwork_files
         WHERE catalog_artwork_id=?
           AND probe_status IN ('pending','unvalidated','validated')
@@ -151,35 +151,19 @@ struct LocalArtworkRepository {
                 relPath: path,
                 fingerprint: fingerprint,
                 scanGenerationBound: sqlite3_column_int64($0, 2) != 0,
-                lastScan: sqlite3_column_int64($0, 3)
+                lastScan: sqlite3_column_int64($0, 3),
+                size: sqlite3_column_int64($0, 4),
+                modifiedAt: Date(timeIntervalSince1970: sqlite3_column_double($0, 5)),
+                stableFileID: CatalogConnection.columnText($0, 6),
+                strongETag: CatalogConnection.columnText($0, 7)
             )
         }
         return result
     }
 
-    func staleAssociatedItemIDs(scanID: Int64) -> Set<String> {
-        var ids = Set<String>()
-        connection.query("""
-        SELECT DISTINCT a.item_id FROM local_artwork_associations a
-        JOIN local_artwork_files f ON f.rel_path=a.artwork_rel_path
-        WHERE f.last_scan<>?;
-        """, bind: { sqlite3_bind_int64($0, 1, scanID) }) {
-            if let id = CatalogConnection.columnText($0, 0) { ids.insert(id) }
-        }
-        return ids
-    }
-
     func pendingArtworkFiles(limit: Int, maxAttempts: Int) -> [PendingLocalArtworkFile] {
         guard limit > 0 else { return [] }
         var files: [PendingLocalArtworkFile] = []
-        // Probe what the UI is actually waiting on first. Only `homeHero` and
-        // `detailBackdrop` refuse to render from an unprobed file (they need the
-        // aspect check), so those candidates gate visible artwork; posters, logos
-        // and episode thumbnails all display straight from a pending row. Ordering
-        // by `last_scan` alone interleaved them, so on a real library the 8,039
-        // episode thumbnails competed with the 3,346 files that actually unblock a
-        // hero — turning half an hour of useful work into hours of indifferent
-        // work. Unassociated files sort last: nothing displays them at all.
         connection.query("""
         SELECT rel_path,size,modified_at,stable_file_id,strong_etag,change_token,fingerprint,probe_attempts
         FROM local_artwork_files

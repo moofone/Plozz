@@ -1,5 +1,6 @@
 #if os(macOS)
 import CoreModels
+import EngineTransport
 import Foundation
 import HeroKit
 import Observation
@@ -14,7 +15,6 @@ extension MacLibrary {
         var card = item
         card.sources = item.sources.filter { ref in
             guard !ref.itemID.isEmpty, !item.rejectedSourceIDs.contains(ref.id) else { return false }
-            // Account history is independent of Home visibility; supplemental copies are not.
             if ref.accountID == origin, ref.itemID == item.id,
                item.usesPlaybackOriginForHistory || item.isServerWatchHistoryMember { return true }
             return scope.allows(accountID: ref.accountID, libraryID: ref.libraryID)
@@ -29,7 +29,6 @@ extension MacLibrary {
     }
 }
 
-/// The slide keeps its catalog identity and artwork; only the verified copy can play.
 struct MacHeroLibraryRequest: Equatable {
     let item: MediaItem
     let revision: UUID
@@ -66,6 +65,22 @@ struct MacHeroLibraryRequest: Equatable {
     }
 }
 
+extension MacSession {
+    func preparePlaybackFile(for item: MediaItem, in inventory: PreparedPlaybackInventory) async {
+        guard let owner = library?.source(item.sourceAccountID), owner.authorized else { return }
+        let settings = owner.playback.settings
+        externalPlayer.migrateIfNeeded(from: settings.externalPlayer)
+        guard let file = await PlaybackFilePreparation.originalFile(
+            for: item, in: inventory, mode: settings.versionSelectionMode,
+            streaming: owner.streamingOptions(for: item), externalPlayer: externalPlayer.settings,
+            preferences: owner.viewer.versionPreferences
+        ) else { return }
+        await PlaybackFileWarmer.shared.warm(file, resolver: owner.resolver) {
+            library?.source(item.sourceAccountID) === owner && owner.authorized && !switchingProfile
+        }
+    }
+}
+
 @MainActor @Observable
 final class MacHeroPlayback {
     private(set) var resolving = false
@@ -78,8 +93,6 @@ final class MacHeroPlayback {
     private static func knownTarget(for item: MediaItem, in root: MacLibrary) -> MediaItem? {
         guard item.kind.needsPlaybackTargetResolution else { return item }
 
-        // History is account-wide. Unlike a live child listing, a row must prove
-        // its own identity before it can inherit anything from this container.
         for row in root.continuing where row.kind == .episode && !row.isPlayed && row.sourceAccountID == item.sourceAccountID {
             guard item.kind == .series ? row.seriesID == item.id : row.seasonID == item.id,
                   let episode = children([row], of: item, scope: root.discoveryScope).first else { continue }
@@ -88,36 +101,41 @@ final class MacHeroPlayback {
         return nil
     }
 
+    static func target(for item: MediaItem, session: MacSession, detail: Bool) async throws -> MediaItem? {
+        guard let root = session.library, let owner = source(for: item, session: session) else { return nil }
+        if let known = knownTarget(for: item, in: root) { return known }
+        let revision = root.revision
+        let scope = root.discoveryScope
+        func checkAccess() throws {
+            guard !Task.isCancelled, session.library === root, root.revision == revision,
+                  root.discoveryScope == scope, source(for: item, session: session) === owner else { throw CancellationError() }
+        }
+        do {
+            let target = try await resolve(item, provider: owner.provider, scope: scope, detail: detail, checkAccess: checkAccess)
+            try checkAccess()
+            return target?.kind == .episode ? target : nil
+        } catch {
+            try checkAccess()
+            throw error
+        }
+    }
+
     func play(_ item: MediaItem, session: MacSession, quality: StreamingQuality?, detail: Bool = false) async {
         guard !Task.isCancelled, !resolving, !session.busy else { return }
-        guard let root = session.library, let owner = Self.source(for: item, session: session) else {
+        guard Self.source(for: item, session: session) != nil else {
             session.failure = "Title unavailable"
-            return
-        }
-        if let known = Self.knownTarget(for: item, in: root) {
-            session.play(known, quality: quality)
             return
         }
         resolving = true
         defer { resolving = false }
-        let revision = root.revision
-        let scope = root.discoveryScope
-        func current() -> Bool {
-            !Task.isCancelled && session.library === root && root.revision == revision
-                && root.discoveryScope == scope && Self.source(for: item, session: session) === owner
-        }
         do {
-            let target = try await Self.resolve(item, provider: owner.provider, scope: scope, detail: detail) {
-                guard current() else { throw CancellationError() }
-            }
-            guard current() else { return }
-            guard let target, target.kind == .episode else {
+            guard let target = try await Self.target(for: item, session: session, detail: detail) else {
                 session.failure = "No episodes available."
                 return
             }
             session.play(target, quality: quality)
         } catch {
-            guard current(), !(error is CancellationError), (error as? AppError) != .cancelled else { return }
+            guard !Task.isCancelled, !(error is CancellationError), (error as? AppError) != .cancelled else { return }
             session.failure = (error as? AppError)?.userMessage ?? "Couldn’t Load Episodes"
         }
     }

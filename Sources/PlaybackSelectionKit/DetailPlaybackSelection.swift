@@ -1,10 +1,7 @@
 import Foundation
 import CoreModels
 
-/// Platform-neutral detail-page server and media-version selection.
 public enum DetailPlaybackSelection {
-    /// One synchronous selection for picker presentation and Play. Recompute from
-    /// current model state at activation; this is neither cached state nor authorization.
     public struct Resolution: Sendable {
         public let serverChoices: [MediaSourceRef]
         public let source: MediaSourceRef?
@@ -15,8 +12,6 @@ public enum DetailPlaybackSelection {
         fileprivate let explicitSource: Bool
         fileprivate let explicitVersion: Bool
 
-        /// Routing is deferred so presenting picker options does not construct
-        /// a playback item or reconcile resume state.
         public var playItem: MediaItem {
             DetailPlaybackSelection.playItem(
                 for: item, sources: sources, activeAccountID: source?.accountID,
@@ -131,7 +126,6 @@ public enum DetailPlaybackSelection {
         activeAccountID: String?
     ) -> [MediaVersion] {
         let inventory = providerOrderedVersions(for: item, sources: sources, activeAccountID: activeAccountID)
-        // Separate single-file items discovered by Plozz have no provider version order.
         if inventory.count > 1, inventory.allSatisfy({ $0.playbackMediaSourceID == nil }) {
             return inventory.sortedForPicker()
         }
@@ -146,7 +140,6 @@ public enum DetailPlaybackSelection {
             $0.accountID == activeAccountID && ($0.kind == nil || $0.kind == item.kind)
         }
         guard !active.isEmpty else { return item.versions }
-        // Keep each item's inventory intact, with the opened item's files ahead of discovered editions.
         let ordered = active.filter { $0.itemID == item.id } + active.filter { $0.itemID != item.id }
         let versions = ordered.flatMap { source -> [MediaVersion] in
             guard source.versions.isEmpty,
@@ -175,20 +168,14 @@ public enum DetailPlaybackSelection {
         if let versionOverride, let selected = matchingVersion(versionOverride, in: versions, for: item) {
             return selected.id
         }
-        if mode != .serverOrder || item.explicitVersionSelection {
-            let owned = item.explicitVersionSelection ? versions.filter {
-                ($0.sourceAccountID == nil || $0.sourceAccountID == item.sourceAccountID)
-                    && ($0.sourceItemID == nil || $0.sourceItemID == item.id)
-            } : versions
-            if let selectedID = item.selectedVersionID,
-               let selected = matchingVersion(selectedID, in: owned, for: item) {
-                return selected.id
-            }
-            if item.explicitVersionSelection, item.selectedVersionID == nil {
-                return owned.first { !$0.isExternalSource }?.id
-            }
+        if item.explicitVersionSelection {
+            return explicitVersion(for: item, in: versions)?.id
         }
-        let candidates: [MediaVersion]
+        if item.kind != .episode, mode != .serverOrder, let selectedID = item.selectedVersionID,
+           let selected = matchingVersion(selectedID, in: versions, for: item) {
+            return selected.id
+        }
+        var candidates: [MediaVersion]
         if let opening = item.editionOpeningSource {
             let editionVersions = versions.filter { version in
                 if let account = version.sourceAccountID, let id = version.sourceItemID {
@@ -212,19 +199,14 @@ public enum DetailPlaybackSelection {
             }
             return nil
         }
+        candidates = episodeCandidates(for: item, in: candidates, recovering: false)
+        if item.kind == .episode, !item.explicitVersionSelection, let selectedID = item.selectedVersionID,
+           let selected = matchingVersion(selectedID, in: candidates, for: item) {
+            return selected.id
+        }
         let key = versionPreferenceKey(for: item)
-        // An exact file id, but ONLY for a title whose key is its own — a movie
-        // you return to, where that id IS the choice.
-        //
-        // Deliberately skipped for an episode. Its key is the SERIES', so the id
-        // stored there is one episode's file: replaying that episode matched the
-        // id and returned it, while every other episode fell through to the shape
-        // below. One episode played the old pick forever and the rest played the
-        // remembered kind — the same show behaving two different ways depending
-        // on which episode you happened to have chosen from.
-        //
-        // A file id cannot express "play this show like that", so for a series it
-        // is not consulted at all; the descriptor is the only honest answer.
+        // Exact file IDs belong to individual titles. A series preference must resolve by
+        // descriptor even on the episode that supplied the original pick.
         let remembersChoice = preferences.shouldRememberVersion(for: item)
         if remembersChoice, item.seriesID == nil {
             let remembered = preferences.preferredVersionID(forTitle: key)
@@ -232,13 +214,8 @@ public enum DetailPlaybackSelection {
                 return selected.id
             }
         }
-        // Otherwise the remembered SHAPE. This is what carries a choice across a
-        // series: every episode's files have their own provider ids, so the id
-        // above can never match another episode — only "2160p Dolby Vision
-        // Bluray" can. Falls through when nothing is close enough, because
-        // forcing a bad match is worse than the device-recommended pick.
-        // Legacy unqualified ids cannot prove ownership across servers that reuse
-        // numeric ids. Their portable descriptors remain useful during migration.
+        // Legacy unqualified IDs cannot establish ownership across servers. Use portable
+        // descriptors and fall back to the device recommendation on a poor match.
         let descriptor = remembersChoice
             ? preferences.preferredVersionDescriptor(forTitle: key)
                 ?? preferences.preferredVersionDescriptor(forTitle: item.seriesID ?? item.id)
@@ -247,29 +224,96 @@ public enum DetailPlaybackSelection {
            let match = candidates.bestMatch(for: descriptor) {
             return match.id
         }
-        return candidates.recommendedSelection(for: capabilities)?.id
+        return reliableCandidates(candidates).recommendedSelection(
+            for: capabilities, preferProviderOrderOnTie: true
+        )?.id
     }
 
-    /// The item as it should actually be played: the show's remembered version
-    /// resolved against THIS item's own files.
-    ///
-    /// Exists so version resolution can be applied by construction rather than by
-    /// remembering. `preferredVersionID` was already shared, but every play path
-    /// had to opt in by calling it — and four of them didn't: the tvOS and iOS
-    /// episode auto-advance, and both platforms' Continue Watching rows. Each
-    /// handed the player an item straight from the provider, so it played the
-    /// server default however deliberately the viewer had chosen otherwise, and
-    /// the bug had to be found once per path.
-    ///
-    /// A no-op when the item already carries an explicit choice, or has nothing
-    /// to choose between.
+    static func reliableCandidates(_ matches: [MediaVersion]) -> [MediaVersion] {
+        guard matches.count > 1 else { return matches }
+        let playable = matches.filter { !$0.isExternalSource }
+        guard playable.count > 1 else { return matches }
+        let credible = playable.filter { version in
+            guard let seconds = version.duration, seconds >= 600,
+                  let bytes = version.sizeBytes, bytes > 0,
+                  version.sourceMetadata?.video?.frameRate == nil else { return true }
+            let bytesPerSecond = Double(bytes) / seconds
+            return bytesPerSecond >= 1_000 && bytesPerSecond <= 25_000_000
+        }
+        let pool = credible.isEmpty ? playable : credible
+        let measured = Set(pool.compactMap { version -> Int? in
+            guard (version.sourceMetadata?.video?.frameRate ?? 0) > 0,
+                  (version.sourceMetadata?.audio?.sampleRate ?? 0) > 0 else { return nil }
+            return version.height
+        })
+        guard !measured.isEmpty else { return pool }
+        return pool.filter { version in
+            guard let height = version.height, measured.contains(height) else { return true }
+            return version.sourceMetadata?.video?.frameRate != nil || version.sourceMetadata?.audio?.sampleRate != nil
+                || version.sourceMetadata?.video?.bitrate != nil
+        }
+    }
+
+    // Narrow mixed inventories only on positive episode evidence. Preserve provider order and
+    // allow opaque names or alternate numbering.
+    private static let episodeMarker = try? NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\d])S(\d{1,4})[^\p{L}\d\r\n]*E(\d{1,5})(?!\d)((?:[-–]E?|E)\d+)?"#
+    )
+
+    static func episodeCandidates(
+        for item: MediaItem, in versions: [MediaVersion], recovering: Bool
+    ) -> [MediaVersion] {
+        guard item.kind == .episode, let episodeMarker,
+              let season = item.seasonNumber, let episode = item.episodeNumber,
+              item.episodeNumberEnd == nil || item.episodeNumberEnd == episode else {
+            return recovering && item.kind == .episode ? [] : versions
+        }
+        let series = MediaItemIdentity.normalizedTitle(item.parentTitle ?? "")
+        let episodeTitle = MediaItemIdentity.normalizedTitle(item.title)
+        var matches = [MediaVersion]()
+        var seriesMatches = [MediaVersion]()
+        for version in versions where !version.isExternalSource {
+            if let file = version.fileName, file.first?.isNumber == true,
+               !episodeTitle.isEmpty, !episodeTitle.hasPrefix("episode "),
+               let separator = file.firstIndex(where: { !$0.isNumber }),
+               Int(file[..<separator]) == episode,
+               MediaItemIdentity.normalizedTitle(String(file[separator...])) == episodeTitle {
+                seriesMatches.append(version)
+                continue
+            }
+            for label in [version.fileName, version.name] {
+                guard let label,
+                      let match = episodeMarker.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)),
+                      let seasonRange = Range(match.range(at: 1), in: label),
+                      let episodeRange = Range(match.range(at: 2), in: label),
+                      let marker = Range(match.range, in: label) else { continue }
+                guard match.range(at: 3).location == NSNotFound,
+                      Int(label[seasonRange]) == season, Int(label[episodeRange]) == episode else { break }
+                matches.append(version)
+                guard !series.isEmpty else { break }
+                let prefix = label[..<marker.lowerBound].split(
+                    omittingEmptySubsequences: false, whereSeparator: \.isNewline
+                ).last ?? ""
+                let title = MediaItemIdentity.normalizedTitle(String(prefix))
+                if title == series || title.hasSuffix(" " + series) {
+                    seriesMatches.append(version)
+                }
+                break
+            }
+        }
+        if !seriesMatches.isEmpty { return seriesMatches }
+        return matches.isEmpty && !recovering ? versions : matches
+    }
+
+    /// Resolve remembered preferences against this item's files on every play path, including
+    /// automatic advances. Never override an explicit choice.
     public static func playbackReady(
         _ item: MediaItem,
         preferences: any VersionPreferenceStoring,
         capabilities: MediaCapabilities
     ) -> MediaItem {
         guard item.versions.count > 1, !item.explicitVersionSelection,
-              item.selectedVersionID == nil || preferences.selectionMode == .serverOrder
+              item.selectedVersionID == nil || item.kind == .episode || preferences.selectionMode == .serverOrder
         else { return item }
         guard let id = preferredVersionID(
             for: item,
@@ -287,6 +331,15 @@ public enum DetailPlaybackSelection {
         return "account:\(Data(account.utf8).base64EncodedString()):\(Data(title.utf8).base64EncodedString())"
     }
 
+    static func explicitVersion(for item: MediaItem, in versions: [MediaVersion]) -> MediaVersion? {
+        let owned = versions.filter {
+            ($0.sourceAccountID == nil || $0.sourceAccountID == item.sourceAccountID)
+                && ($0.sourceItemID == nil || $0.sourceItemID == item.id)
+        }
+        guard let id = item.selectedVersionID else { return owned.first { !$0.isExternalSource } }
+        return matchingVersion(id, in: owned, for: item)
+    }
+
     private static func matchingVersion(
         _ id: String,
         in versions: [MediaVersion],
@@ -299,8 +352,8 @@ public enum DetailPlaybackSelection {
                     && version.sourceItemID.map { "synth:\($0)" } == id) {
                 return true
             }
-            // Reconstruct the qualified identity from proven ownership rather
-            // than stripping a saved token down to a potentially colliding id.
+            // Reconstruct qualified identity from known ownership. Stripping a saved
+            // token to its raw ID can match another server.
             guard let account = version.sourceAccountID ?? item.sourceAccountID else { return false }
             return version.qualified(
                 accountID: account,

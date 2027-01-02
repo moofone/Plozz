@@ -16,15 +16,15 @@ final class LiveTVGuideClockTests: XCTestCase {
 
     private func program(
         _ id: String, _ channelID: String, from start: Date, minutes: Double
-    ) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    ) -> LiveTVProgram {
+        LiveTVProgram(
             id: id, channelID: channelID, title: id, subtitle: "",
             start: start, end: start.addingTimeInterval(minutes * 60))
     }
 
-    private func model(now: Date, programs: (String) -> [LiveTVPrototypeProgram] = { _ in [] }) throws
-        -> (LiveTVPrototypeModel, String) {
-        let model = LiveTVPrototypeModel(now: now, channels: LiveTVPrototypeCatalog.channels)
+    private func model(now: Date, programs: (String) -> [LiveTVProgram] = { _ in [] }) throws
+        -> (LiveTVModel, String) {
+        let model = LiveTVModel(now: now, channels: LiveTVCatalog.channels)
         let channelID = model.channels[0].id
         try model.replacePrograms(programs(channelID))
         return (model, channelID)
@@ -213,7 +213,7 @@ final class LiveTVGuideClockTests: XCTestCase {
         XCTAssertTrue(endedActions.showsEndedLabel)
         XCTAssertEqual(LiveTVHeroActions(program: now, isPlayingChannel: false, now: clock).primary, .watch(resumes: false))
         XCTAssertEqual(LiveTVHeroActions(program: now, isPlayingChannel: true, now: clock).primary, .watch(resumes: true))
-        // Mockup `heroButtons`: Multiview only for another channel's programme on now (or its channel without a guide).
+        // Mockup hero buttons: Multiview only for another channel's programme on now (or its channel without a guide).
         XCTAssertTrue(LiveTVHeroActions(program: now, isPlayingChannel: false, now: clock).showsMultiview)
         XCTAssertFalse(LiveTVHeroActions(program: now, isPlayingChannel: true, now: clock).showsMultiview)
         XCTAssertEqual(LiveTVHeroActions(program: future, isPlayingChannel: true, now: clock).primary, .upcoming)
@@ -338,12 +338,12 @@ final class LiveTVGuideClockTests: XCTestCase {
         for count in [600, 56_000] {
             let channels = await Task.detached {
                 (0..<count).map { index in
-                    LiveTVPrototypeChannel(
+                    LiveTVChannel(
                         id: "c\(index)", number: index, name: "Channel \(index)", category: "Group \(index % 50)",
                         symbol: "tv", accent: 0, source: .iptv, tagline: "")
                 }
             }.value
-            let model = LiveTVPrototypeModel(now: at(29, 59), channels: channels)
+            let model = LiveTVModel(now: at(29, 59), channels: channels)
             let revisionBefore = model.catalogRevision
             let clock = ContinuousClock()
             let elapsed = clock.measure { model.synchronizeClock(to: at(30, 1)) }

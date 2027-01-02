@@ -27,12 +27,12 @@ final class LiveTVRelaunchZeroWorkTests: XCTestCase {
         var total: Int { lock.withLock { counts.values.reduce(0, +) } }
     }
 
-    private func lineup(_ count: Int) -> [LiveTVPrototypeChannel] {
+    private func lineup(_ count: Int) -> [LiveTVChannel] {
         (0..<count).map { index in
-            LiveTVPrototypeChannel(
+            LiveTVChannel(
                 id: "ch-\(index)", number: index + 1, name: index % 3 == 0 ? "CA EN: CBC HALIFAX \(index % 50) HD" : "CA EN: NETWORK \(index) HD",
-                category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: Self.sourceID,
-                groups: ["CA| GENERAL EN"])
+                category: "CA| ENTERTAINMENT EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: Self.sourceID,
+                groups: ["CA| ENTERTAINMENT EN"])
         }
     }
 
@@ -99,7 +99,7 @@ final class LiveTVRelaunchZeroWorkTests: XCTestCase {
         first.store.flush()
 
         // First launch of this lineup: counts are computed once and saved.
-        let firstModel = LiveTVPrototypeModel(channels: [], logoService: first)
+        let firstModel = LiveTVModel(channels: [], logoService: first)
         try firstModel.replaceChannels(channels, isCompleteLineup: true)
         try await settle(firstModel, channels: channels)
         first.store.flush()
@@ -112,7 +112,7 @@ final class LiveTVRelaunchZeroWorkTests: XCTestCase {
         second.store.onLocalChange = { published += 1 }
         let stamps = second.store.syncSnapshot().map(\.modified).reduce(0, +)
         let baseline = second.store.writeCount
-        let model = LiveTVPrototypeModel(channels: [], logoService: second)
+        let model = LiveTVModel(channels: [], logoService: second)
         try model.replaceChannels(Array(channels.prefix(150)), isCompleteLineup: false)
         try model.replaceChannels(channels, isCompleteLineup: true)
         try await settle(model, channels: channels)
@@ -138,7 +138,7 @@ final class LiveTVRelaunchZeroWorkTests: XCTestCase {
         return averages.map { String(format: "%.1f", $0) }.joined(separator: "/")
     }
 
-    private func settle(_ model: LiveTVPrototypeModel, channels: [LiveTVPrototypeChannel]) async throws {
+    private func settle(_ model: LiveTVModel, channels: [LiveTVChannel]) async throws {
         for _ in 0..<600 where model.isResolvingLogos { try await Task.sleep(for: .milliseconds(25)) }
         _ = model.regionLabel(for: channels[0])
         try await Task.sleep(for: .milliseconds(1_800))

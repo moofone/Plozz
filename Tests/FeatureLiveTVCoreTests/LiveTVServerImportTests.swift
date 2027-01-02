@@ -10,7 +10,7 @@ final class LiveTVServerImportTests: XCTestCase {
 
     func testBuildMatchesSerialCatalog() async throws {
         let source = source()
-        for kind in [LiveTVPrototypeSource.jellyfin, .plex, .iptv] {
+        for kind in [LiveTVSource.jellyfin, .plex, .iptv] {
             let context = authorized(source, ServerImportProvider(channels: []), kind: kind)
             for count in [0, 7, 16_387] {
                 let channels = (0..<count).map { index in
@@ -81,10 +81,10 @@ final class LiveTVServerImportTests: XCTestCase {
             channels: [channel()], programs: [program()], suspended: .guide, started: started
         )
         let contexts = [first.accountID: authorized(first, firstProvider), second.accountID: authorized(second, secondProvider)]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [first, second]), serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let refresh = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 3)
 
@@ -114,11 +114,11 @@ final class LiveTVServerImportTests: XCTestCase {
             id: "playlist", name: "Playlist", playlistURL: URL(string: "https://example.test/list.m3u")!
         )
         let loader = ServerMixPlaylistLoader()
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(playlists: [playlist], servers: [first, second]), loader: loader,
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(imports.serverSources.first?.failure, .serviceUnavailable)
         let healthy = imports.serverSources.last
@@ -155,11 +155,11 @@ final class LiveTVServerImportTests: XCTestCase {
         for servers in [[], [source(isEnabled: false)]] {
             let authorization = ServerAuthorizationFixture()
             let loader = ServerMixPlaylistLoader()
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: LiveTVSourcesConfiguration(servers: servers), loader: loader,
                 serverProviderResolver: { authorization.resolve($0) }
             )
-            let model = LiveTVPrototypeModel(channels: [])
+            let model = LiveTVModel(channels: [])
             await imports.reload(into: model)
             XCTAssertTrue(authorization.resolvedAccountIDs.isEmpty)
             XCTAssertTrue(model.channels.isEmpty)
@@ -185,11 +185,11 @@ final class LiveTVServerImportTests: XCTestCase {
         )
         let loader = ServerMixPlaylistLoader()
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(playlists: [playlist], servers: [server]), loader: loader,
             serverProviderResolver: { $0 == server.accountID ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(model.channels.count, 3)
         XCTAssertEqual(imports.catalogPhase, .loaded)
@@ -221,12 +221,12 @@ final class LiveTVServerImportTests: XCTestCase {
             programs: []
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(playlists: [], servers: [server]),
             loader: ServerMixPlaylistLoader(),
             serverProviderResolver: { $0 == server.accountID ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         XCTAssertEqual(imports.serverChannelReferencesRevision, 0)
         XCTAssertTrue(imports.serverChannelReferences.isEmpty)
 
@@ -249,11 +249,11 @@ final class LiveTVServerImportTests: XCTestCase {
             first.accountID: authorized(first, firstProvider),
             second.accountID: authorized(second, secondProvider, kind: .plex)
         ]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [first, second]),
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(Set(model.channels.map(\.id)).count, 2)
         let programs = try model.channels.map { try XCTUnwrap(model.currentProgram(for: $0.id)) }
@@ -280,11 +280,11 @@ final class LiveTVServerImportTests: XCTestCase {
                 availability: ServerLiveTVAvailability(status: status), channels: [channel()]
             )
             let context = authorized(server, provider)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: LiveTVSourcesConfiguration(servers: [server]),
                 serverProviderResolver: { _ in context }
             )
-            let model = LiveTVPrototypeModel(channels: [])
+            let model = LiveTVModel(channels: [])
             await imports.reload(into: model)
             XCTAssertEqual(imports.serverSources[0].availability?.status, status)
             XCTAssertTrue(model.channels.isEmpty)
@@ -305,10 +305,10 @@ final class LiveTVServerImportTests: XCTestCase {
             channels: [ServerLiveTVChannel(id: "native", name: "Native", currentProgramme: current)]
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let imported = try XCTUnwrap(model.channels.first)
         XCTAssertEqual(model.currentProgram(for: imported.id)?.title, current.title)
@@ -324,10 +324,10 @@ final class LiveTVServerImportTests: XCTestCase {
             availability: ServerLiveTVAvailability(status: .available, channelCount: 1), channels: []
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(channels: [])
+        let model = LiveTVModel(channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(imports.serverSources[0].availability?.status, .noChannels)
         XCTAssertNil(imports.serverSources[0].failure)
@@ -342,11 +342,11 @@ final class LiveTVServerImportTests: XCTestCase {
         let contexts = [
             first.accountID: authorized(first, providerOne), second.accountID: authorized(second, providerTwo)
         ]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [first, second]),
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let original = Set(model.channels.map(\.id))
         model.configuredSourceID = first.id
@@ -366,10 +366,10 @@ final class LiveTVServerImportTests: XCTestCase {
             channels: [channel()], programs: [program()]
         )
         let context = authorized(server, provider, kind: .plex)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(model.channels.count, 1)
         XCTAssertEqual(imports.serverSources[0].availability?.status, .unsupportedPlaybackMode)
@@ -382,10 +382,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()], programs: [program(title: "Last good")])
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let id = try XCTUnwrap(model.channels.first?.id)
         await provider.replaceGuide([program(channelID: "not-in-catalog", title: "Wrong channel")])
@@ -401,10 +401,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()], programs: [program()])
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let original = model.channels
         await provider.setAvailability(ServerLiveTVAvailability(status: .serviceUnavailable))
@@ -428,11 +428,11 @@ final class LiveTVServerImportTests: XCTestCase {
             first.accountID: authorized(first, providerOne),
             second.accountID: authorized(second, providerTwo)
         ]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [first, second]),
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 2)
         try imports.applyConfiguration(LiveTVSourcesConfiguration(servers: [second]), into: model)
@@ -451,11 +451,11 @@ final class LiveTVServerImportTests: XCTestCase {
         let started = expectation(description: "Catalog suspended")
         let provider = ServerImportProvider(channels: [channel()], suspended: .channels, started: started)
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(playlists: [playlist], servers: [server]),
             loader: ServerMixPlaylistLoader(), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 2)
         try imports.applyConfiguration(LiveTVSourcesConfiguration(playlists: [playlist]), into: model)
@@ -477,10 +477,10 @@ final class LiveTVServerImportTests: XCTestCase {
         )
         let fresh = ServerImportProvider(channels: [channel()], programs: [program(title: "New account")])
         let contexts = [server.accountID: authorized(server, old), replacement.accountID: authorized(replacement, fresh)]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 2)
         let oldID = try XCTUnwrap(model.channels.first?.id)
@@ -498,10 +498,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()], programs: [program()])
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         model.tune(try XCTUnwrap(model.channels.first?.id))
         try imports.setServerProviderResolver({ _ in nil }, into: model)
@@ -530,7 +530,6 @@ final class LiveTVServerImportTests: XCTestCase {
             source: server, context: authorized(server, ServerImportProvider(channels: [])),
             channels: [channel(), ServerLiveTVChannel(id: "ünï:2", name: "Second")]
         )
-        // Favourites, hidden channels and guide state are keyed by these identifiers.
         let expected = ["native", "ünï:2"].map { nativeID in
             "server-channel-" + SHA256.hash(data: Data("srv\u{1F}acct\u{1F}\(nativeID)".utf8))
                 .map { String(format: "%02x", $0) }.joined()
@@ -565,11 +564,11 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertNil(secondPrototype.guideLogoURL)
         XCTAssertNil(secondPrototype.logoURL)
 
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]),
             serverProviderResolver: { $0 == server.accountID ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         XCTAssertEqual(model.channel(id: firstPrototype.id)?.guideLogoURL, guideLogo)
         XCTAssertNil(model.channel(id: firstPrototype.id)?.logoURL)
@@ -610,11 +609,11 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let channels = [ServerLiveTVChannel(id: "feed-r", name: "CA EN: NORTHWIND LONDON HD(R)", groups: ["CA| ENGLISH"])]
         let context = authorized(server, ServerImportProvider(channels: channels), kind: .iptv)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]),
             serverProviderResolver: { $0 == server.accountID ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let catalog = try LiveTVServerCatalog(source: server, context: context, channels: channels)
         let shown = try XCTUnwrap(model.channel(id: try XCTUnwrap(catalog.channels.first).id))
@@ -671,11 +670,11 @@ final class LiveTVServerImportTests: XCTestCase {
             accessProvider: { .disabled }
         )
         let context = authorized(server, ServerImportProvider(channels: channels), kind: .iptv)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]),
             serverProviderResolver: { $0 == server.accountID ? context : nil }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [], logoService: logoService)
+        let model = LiveTVModel(now: now, channels: [], logoService: logoService)
         let resolved = expectation(description: "model.resolveLogos finished")
         let observer = NotificationCenter.default.addObserver(
             forName: LiveTVChannelLogoStore.didResolveArtworkChoices, object: store, queue: .main
@@ -706,10 +705,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let provider = ServerImportProvider(channels: [channel()])
         let fixture = ServerAuthorizationFixture()
         fixture.contexts[server.accountID] = authorized(server, provider, authorizationID: "first")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: fixture.resolve
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reloadServers(into: model, forceRefresh: false)
         let id = try XCTUnwrap(model.channels.first?.id)
         XCTAssertEqual(imports.serverChannelReferences[id]?.authorizationID, "first")
@@ -725,27 +724,25 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = (1...400).map { ServerLiveTVChannel(id: "n\($0)", name: "Channel \($0)", number: "\($0)", groups: ["Group \($0 % 4)"]) }
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
         let saved = try XCTUnwrap(store.load())
         XCTAssertEqual(saved.sources.first?.entries.count, LiveTVLastSeenSnapshot.maximumChannels)
         XCTAssertEqual(saved.browse.totalCount, 400)
 
-        // Same effective viewer after token/session rotation, not another Plex Home viewer.
-        // The lineup read is held, so only the saved rows can be on screen.
         let started = expectation(description: "Lineup read suspended")
         let provider = ServerImportProvider(channels: lineup, suspended: .channels, started: started)
         let context = authorized(server, provider, authorizationID: "next-session")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 2)
 
@@ -754,11 +751,9 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertEqual(model.categoryChannelCount(nil), 150)
         XCTAssertNil(model.provisionalBrowse, "Unproven full-lineup aggregates must not be installed")
         XCTAssertEqual(model.browsingCategories.map(\.name), firstModel.browsingCategories.map(\.name))
-        // A saved row is playable: it is referenced under this session's authorization.
         let reference = try XCTUnwrap(imports.serverChannelReferences[model.channels[0].id])
         XCTAssertEqual(reference.authorizationID, "next-session")
         XCTAssertEqual(reference.channelID, "n1")
-        // Rows alone are never remembered as the lineup.
         XCTAssertNil(imports.saveLastSeen(from: model))
 
         await provider.resume()
@@ -773,12 +768,12 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = (1...400).map { ServerLiveTVChannel(id: "n\($0)", name: "Channel \($0)", number: "\($0)") }
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
 
@@ -786,10 +781,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let started = expectation(description: "Saved-rows guide read suspended")
         let provider = ServerImportProvider(channels: lineup, suspended: .guide, started: started)
         let context = authorized(server, provider, authorizationID: "next-session")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let reload = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 2)
         XCTAssertEqual(model.channels.count, 150)
@@ -811,22 +806,22 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = (1...400).map { ServerLiveTVChannel(id: "n\($0)", name: "Channel \($0)", number: "\($0)") }
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
 
         let started = expectation(description: "Saved-rows guide read suspended")
         let provider = ServerImportProvider(channels: lineup, suspended: .guide, started: started)
         let context = authorized(server, provider, authorizationID: "next-session")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let reload = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 2)
         XCTAssertEqual(model.guideChannels.count, 150, "the saved rows are on screen while their guide read is held")
@@ -855,12 +850,12 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = (1...400).map { ServerLiveTVChannel(id: "n\($0)", name: "Channel \($0)", number: "\($0)") }
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         let rows = firstModel.guideChannels.map(\.id)
         XCTAssertNil(first.restoredGuideViewport)
@@ -875,11 +870,11 @@ final class LiveTVServerImportTests: XCTestCase {
 
         let started = expectation(description: "Lineup read suspended")
         let provider = ServerImportProvider(channels: lineup, suspended: .channels, started: started)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, provider) }, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 2)
         XCTAssertEqual(model.guideChannels.map(\.id), Array(rows[230..<380]))
@@ -896,12 +891,12 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = [ServerLiveTVChannel(id: "n1", name: "Old profile", groups: ["Old category"])]
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
 
@@ -909,11 +904,11 @@ final class LiveTVServerImportTests: XCTestCase {
         let provider = ServerImportProvider(channels: lineup, suspended: .channels, started: started)
         var profileIsCurrent = true
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context },
             lastSeen: store, catalogIsAuthorized: { profileIsCurrent }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let preload = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [started], timeout: 2)
         XCTAssertNil(model.provisionalBrowse)
@@ -937,26 +932,26 @@ final class LiveTVServerImportTests: XCTestCase {
         let server = source()
         let lineup = [channel()]
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
         let saved = try XCTUnwrap(store.load())
 
         func seeded(_ snapshot: LiveTVLastSeenSnapshot, _ source: LiveTVServerSource,
-                    kind: LiveTVPrototypeSource = .jellyfin) async -> Int {
+                    kind: LiveTVSource = .jellyfin) async -> Int {
             let started = expectation(description: "Lineup read suspended")
             let provider = ServerImportProvider(channels: lineup, suspended: .channels, started: started)
             let context = authorized(source, provider, kind: kind)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: .init(servers: [source]), serverProviderResolver: { _ in context },
                 lastSeen: LastSeenMemoryStore(snapshot)
             )
-            let model = LiveTVPrototypeModel(now: now, channels: [])
+            let model = LiveTVModel(now: now, channels: [])
             let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
             await fulfillment(of: [started], timeout: 2)
             let count = model.channels.count
@@ -981,16 +976,16 @@ final class LiveTVServerImportTests: XCTestCase {
 
     func testLastSeenRowsDistinguishEffectiveViewerChangesFromSessionRotationForPlexJellyfinAndEmby() async throws {
         let server = source()
-        for kind: LiveTVPrototypeSource in [.plex, .jellyfin, .emby] {
+        for kind: LiveTVSource in [.plex, .jellyfin, .emby] {
             let store = LastSeenMemoryStore()
             let firstContext = authorized(
                 server, ServerImportProvider(channels: [channel()]), kind: kind,
                 authorizationID: "old-session", viewerScopeID: "profile-account-server-viewer-one"
             )
-            let first = LiveTVPrototypeImportModel(
+            let first = LiveTVImportModel(
                 configuration: .init(servers: [server]), serverProviderResolver: { _ in firstContext }, lastSeen: store
             )
-            let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+            let firstModel = LiveTVModel(now: now, channels: [])
             await first.reload(into: firstModel, forceServerRefresh: false)
             let anchor = try XCTUnwrap(firstModel.guideChannels.first?.id)
             first.noteGuideViewport(anchor: anchor, relativeOffset: 17)
@@ -998,19 +993,17 @@ final class LiveTVServerImportTests: XCTestCase {
             let saved = try XCTUnwrap(store.load())
             XCTAssertEqual(saved.sources[0].viewerScopeID, "profile-account-server-viewer-one")
 
-            // For Plex these are distinct Home viewers (including owner vs mapped user);
-            // Jellyfin/Emby use the effective server user, not the expiring session token.
             for scope: String? in ["profile-account-server-viewer-one", "profile-account-server-viewer-two", nil, ""] {
                 let started = expectation(description: "Current viewer lineup suspended: \(kind) / \(scope ?? "absent")")
                 let provider = ServerImportProvider(channels: [channel()], suspended: .channels, started: started)
                 let context = authorized(
                     server, provider, kind: kind, authorizationID: "rotated-session", viewerScopeID: scope
                 )
-                let imports = LiveTVPrototypeImportModel(
+                let imports = LiveTVImportModel(
                     configuration: .init(servers: [server]), serverProviderResolver: { _ in context },
                     lastSeen: LastSeenMemoryStore(saved)
                 )
-                let model = LiveTVPrototypeModel(now: now, channels: [])
+                let model = LiveTVModel(now: now, channels: [])
                 let reload = Task { await imports.reload(into: model, forceServerRefresh: false) }
                 await fulfillment(of: [started], timeout: 2)
                 if scope == "profile-account-server-viewer-one" {
@@ -1032,7 +1025,7 @@ final class LiveTVServerImportTests: XCTestCase {
 
     func testLegacyAndEmptySnapshotViewerScopesCannotRestoreRows() throws {
         let server = source()
-        for kind: LiveTVPrototypeSource in [.plex, .jellyfin, .emby] {
+        for kind: LiveTVSource in [.plex, .jellyfin, .emby] {
             let context = authorized(server, ServerImportProvider(channels: [channel()]), kind: kind)
             let catalog = try LiveTVServerCatalog(source: server, context: context, channels: [channel()])
             let entry = LiveTVLastSeenSnapshot.Entry(nativeID: "native", channel: catalog.channels[0])
@@ -1061,7 +1054,7 @@ final class LiveTVServerImportTests: XCTestCase {
         let catalog = try LiveTVServerCatalog(source: server, context: context, channels: [channel()])
         let row = catalog.channels[0]
         let now = Date(timeIntervalSince1970: 1_000_000)
-        func program(_ id: String, channel: String, from start: TimeInterval, to end: TimeInterval) -> LiveTVPrototypeProgram {
+        func program(_ id: String, channel: String, from start: TimeInterval, to end: TimeInterval) -> LiveTVProgram {
             .init(id: id, channelID: channel, title: id, subtitle: "",
                   start: now.addingTimeInterval(start), end: now.addingTimeInterval(end))
         }
@@ -1104,10 +1097,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let provider = ServerImportProvider(channels: [channel()], suspended: .channels, started: lineupStarted)
         let authorization = ServerAuthorizationFixture()
         authorization.contexts[server.accountID] = oldContext
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: authorization.resolve, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let reload = Task { await imports.reload(into: model, forceServerRefresh: false) }
         await fulfillment(of: [loadStarted], timeout: 2)
         authorization.contexts[server.accountID] = authorized(
@@ -1133,10 +1126,10 @@ final class LiveTVServerImportTests: XCTestCase {
             kept.accountID: authorized(kept, ServerImportProvider(channels: [keptChannel])),
             removed.accountID: authorized(removed, ServerImportProvider(channels: [removedChannel]))
         ]
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [kept, removed]), serverProviderResolver: { original[$0] }, lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
         let saved = try XCTUnwrap(store.load())
@@ -1153,12 +1146,12 @@ final class LiveTVServerImportTests: XCTestCase {
                 kept.accountID: authorized(kept, provider),
                 removed.accountID: authorized(removed, ServerImportProvider(channels: [removedChannel]))
             ]
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: .init(servers: servers),
                 serverProviderResolver: { boundary == "unauthorized" && $0 == removed.accountID ? nil : contexts[$0] },
                 lastSeen: LastSeenMemoryStore(saved)
             )
-            let model = LiveTVPrototypeModel(now: now, channels: [])
+            let model = LiveTVModel(now: now, channels: [])
             let reload = Task { await imports.reload(into: model, forceServerRefresh: false) }
             await fulfillment(of: [started], timeout: 2)
             let unchanged = boundary == "unchanged"
@@ -1194,12 +1187,12 @@ final class LiveTVServerImportTests: XCTestCase {
                 ServerLiveTVChannel(id: "excluded", name: "Excluded", groups: ["Excluded category"])
             ]
             let store = LastSeenMemoryStore()
-            let first = LiveTVPrototypeImportModel(
+            let first = LiveTVImportModel(
                 configuration: .init(servers: [server]),
                 serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: lineup)) },
                 lastSeen: store
             )
-            let original = LiveTVPrototypeModel(now: now, channels: [], preferencesStore: preferences)
+            let original = LiveTVModel(now: now, channels: [], preferencesStore: preferences)
             await first.reload(into: original, forceServerRefresh: false)
             await first.saveLastSeen(from: original)?.value
             let saved = try XCTUnwrap(store.load())
@@ -1215,10 +1208,10 @@ final class LiveTVServerImportTests: XCTestCase {
             let started = expectation(description: "Lineup held after \(boundary) preference changed")
             let provider = ServerImportProvider(channels: lineup, suspended: .channels, started: started)
             let context = authorized(server, provider)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: store
             )
-            let reopened = LiveTVPrototypeModel(now: now, channels: [], preferencesStore: preferences)
+            let reopened = LiveTVModel(now: now, channels: [], preferencesStore: preferences)
             let reload = Task { await imports.reload(into: reopened, forceServerRefresh: false) }
             await fulfillment(of: [started], timeout: 2)
             XCTAssertEqual(reopened.visibleChannels.map(\.name), ["Kept"])
@@ -1238,12 +1231,12 @@ final class LiveTVServerImportTests: XCTestCase {
     func testLastSeenRowsAreDroppedWhenTheLineupCannotBeRead() async throws {
         let server = source()
         let store = LastSeenMemoryStore()
-        let first = LiveTVPrototypeImportModel(
+        let first = LiveTVImportModel(
             configuration: .init(servers: [server]),
             serverProviderResolver: { [self] _ in authorized(server, ServerImportProvider(channels: [channel()])) },
             lastSeen: store
         )
-        let firstModel = LiveTVPrototypeModel(now: now, channels: [])
+        let firstModel = LiveTVModel(now: now, channels: [])
         await first.reload(into: firstModel, forceServerRefresh: false)
         await first.saveLastSeen(from: firstModel)?.value
         XCTAssertNotNil(store.load())
@@ -1252,10 +1245,10 @@ final class LiveTVServerImportTests: XCTestCase {
             availability: .init(status: .serviceUnavailable, channelCount: 0), channels: []
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }, lastSeen: store
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model, forceServerRefresh: false)
 
         XCTAssertTrue(model.channels.isEmpty)
@@ -1270,11 +1263,12 @@ final class LiveTVServerImportTests: XCTestCase {
             channels: [channel()], programs: [program()]
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.restoreCachedServerCatalogs(into: model)
+        XCTAssertEqual(model.preparedInstallCount, 1, "A saved lineup must be built off the main actor.")
         let restored = model.channels
 
         await imports.reloadServers(into: model, forceRefresh: false)
@@ -1297,10 +1291,10 @@ final class LiveTVServerImportTests: XCTestCase {
             channels: [channel()], programs: [program()], suspended: .guide, started: started
         )
         let context = authorized(server, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [server]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let reload = Task { await imports.reloadServers(into: model) }
         await fulfillment(of: [started], timeout: 2)
         await imports.restoreCachedServerCatalogs(into: model)
@@ -1317,11 +1311,11 @@ final class LiveTVServerImportTests: XCTestCase {
             let provider = ServerImportProvider(channels: [channel()], suspended: .cache, started: started)
             let authorization = ServerAuthorizationFixture()
             authorization.contexts[server.accountID] = authorized(server, provider, authorizationID: "profile-one")
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: .init(servers: [server]),
                 serverProviderResolver: { authorization.resolve($0) }
             )
-            let model = LiveTVPrototypeModel(now: now, channels: [])
+            let model = LiveTVModel(now: now, channels: [])
             let restore = Task { await imports.restoreCachedServerCatalogs(into: model) }
             await fulfillment(of: [started], timeout: 2)
             switch boundary {
@@ -1349,11 +1343,11 @@ final class LiveTVServerImportTests: XCTestCase {
         let provider = ServerImportProvider(channels: [channel()], suspended: .channels, started: started)
         let authorization = ServerAuthorizationFixture()
         authorization.contexts[server.accountID] = authorized(server, provider, authorizationID: "profile-one")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [server]),
             serverProviderResolver: { authorization.resolve($0) }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let task = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 2)
         authorization.contexts[server.accountID] = authorized(server, provider, authorizationID: "profile-two")
@@ -1369,10 +1363,10 @@ final class LiveTVServerImportTests: XCTestCase {
         let unauthorized = source(accountID: "household")
         let provider = ServerImportProvider(channels: [channel()])
         let context = authorized(unauthorized, provider)
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [configured]), serverProviderResolver: { _ in context }
         )
-        let model = LiveTVPrototypeModel(channels: [])
+        let model = LiveTVModel(channels: [])
         await imports.reload(into: model)
         XCTAssertTrue(model.channels.isEmpty)
         XCTAssertEqual(imports.serverSources[0].failure, .accountUnavailable)
@@ -1386,10 +1380,10 @@ final class LiveTVServerImportTests: XCTestCase {
             let provider = ServerImportProvider(channels: [channel()], programs: [program()])
             await provider.cancelNext(boundary)
             let context = authorized(server, provider)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
             )
-            let model = LiveTVPrototypeModel(now: now, channels: [])
+            let model = LiveTVModel(now: now, channels: [])
             PerformanceDiagnostics.shared.start()
             defer { PerformanceDiagnostics.shared.stop() }
 
@@ -1429,10 +1423,10 @@ final class LiveTVServerImportTests: XCTestCase {
                 channels: [channel()], programs: [program()], suspended: boundary, started: started
             )
             let context = authorized(server, provider)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: LiveTVSourcesConfiguration(servers: [server]), serverProviderResolver: { _ in context }
             )
-            let model = LiveTVPrototypeModel(now: now, channels: [])
+            let model = LiveTVModel(now: now, channels: [])
             let task = Task { await imports.reload(into: model) }
             await fulfillment(of: [started], timeout: 2)
             task.cancel()
@@ -1467,7 +1461,7 @@ final class LiveTVServerImportTests: XCTestCase {
 
     private func authorized(
         _ source: LiveTVServerSource, _ provider: ServerImportProvider,
-        kind: LiveTVPrototypeSource = .jellyfin, authorizationID: String = "active-profile",
+        kind: LiveTVSource = .jellyfin, authorizationID: String = "active-profile",
         viewerScopeID: String? = "same-profile-account-server-viewer"
     ) -> LiveTVAuthorizedServerProvider {
         LiveTVAuthorizedServerProvider(
@@ -1523,7 +1517,7 @@ private final class ServerAuthorizationFixture {
 
 private actor ServerMixPlaylistLoader: LiveTVSourceLoading {
     private(set) var playlistLoads = 0
-    private(set) var submittedGuideSources: [LiveTVPrototypeSource] = []
+    private(set) var submittedGuideSources: [LiveTVSource] = []
 
     func loadPlaylist(from url: URL) async throws -> LiveTVPlaylistImport {
         playlistLoads += 1
@@ -1534,7 +1528,7 @@ private actor ServerMixPlaylistLoader: LiveTVSourceLoading {
             """)
     }
 
-    func loadGuide(from url: URL, channels: [LiveTVPrototypeChannel], now: Date) async throws -> LiveTVGuideImport {
+    func loadGuide(from url: URL, channels: [LiveTVChannel], now: Date) async throws -> LiveTVGuideImport {
         submittedGuideSources += channels.map(\.source)
         return LiveTVGuideImport(
             programs: [], matchedChannelCount: 0, guideChannelCount: 0, programCount: 0,

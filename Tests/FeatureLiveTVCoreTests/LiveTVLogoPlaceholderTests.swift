@@ -8,7 +8,7 @@ import XCTest
 final class LiveTVLogoPlaceholderTests: XCTestCase {
     private func channel(
         _ id: String, _ name: String, guide: String? = nil, provider: String? = nil, source: String = "playlist-1"
-    ) -> LiveTVPrototypeChannel {
+    ) -> LiveTVChannel {
         .init(
             id: id, number: 1, name: name, category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             logoURL: provider.flatMap(URL.init(string:)), playlistSourceID: source,
@@ -18,7 +18,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
 
     private let flag = "https://cdn.example/flags/ca.png"
 
-    private func lineup() -> [LiveTVPrototypeChannel] {
+    private func lineup() -> [LiveTVChannel] {
         ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"].enumerated().map { channel("f\($0.offset + 1)", "CA EN: \($0.element) HD", guide: flag) }
             + [
                 channel("cbc1", "CA EN: CBC CALGARY HD", guide: "https://cdn.example/cbc.png"),
@@ -41,10 +41,10 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
 
     /// A model whose logos have been resolved and whose guide icons are measured.
     private func resolvedModel(
-        _ channels: [LiveTVPrototypeChannel], service: LiveTVChannelLogoService? = nil,
+        _ channels: [LiveTVChannel], service: LiveTVChannelLogoService? = nil,
         measure: @escaping @Sendable (URL) async -> LiveTVLogoSize? = { _ in .raster(width: 1_000, height: 400) }
-    ) async throws -> LiveTVPrototypeModel {
-        let model = LiveTVPrototypeModel(channels: channels, logoService: service ?? makeService(measure: measure))
+    ) async throws -> LiveTVModel {
+        let model = LiveTVModel(channels: channels, logoService: service ?? makeService(measure: measure))
         model.resolveLogos()
         for _ in 0..<400 where model.isResolvingLogos { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertFalse(model.isResolvingLogos, "the logo run finished")
@@ -146,7 +146,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
     }
 
     func testAGuideIconIsNotDrawnBeforeItIsMeasured() {
-        let model = LiveTVPrototypeModel(channels: lineup(), logoService: makeService { _ in .vector })
+        let model = LiveTVModel(channels: lineup(), logoService: makeService { _ in .vector })
         XCTAssertNil(model.effectiveLogoURL(for: lineup()[8]))
     }
 
@@ -181,7 +181,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
             ["AT&T: FOX (WNYW)", "AT&T: FOX 10 LOCAL PHOENIX", "AT&T: FOX 13 LOCAL SEATTLE", "AT&T: FOX 2 LOCAL DETROIT"],
             ["TV: CARTOON NETWORK", "PRIME: CARTOON NETWORK", "AT&T: CARTOON NETWORK", "CA EN| CARTOON NETWORK HD"],
             ["AT&T: THE BOB ROSS CHANNEL", "TV: BOB ROSS CHANNEL"],
-            ["AF: TRACE NAIJA", "MUSIC: TRACE NAIJA", "UGA: TRACE NAIJA"]
+            ["AF: TRACE SAHEL", "MUSIC: TRACE SAHEL", "UGA: TRACE SAHEL"]
         ]
         for names in groups {
             let channels = names.enumerated().map { channel("c\($0.offset)", $0.element, guide: "https://x/shared.png") }
@@ -236,7 +236,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
     }
 
     func testFallbackNameIsTheCleanedChannelName() {
-        XCTAssertEqual(LiveTVPrototypeModel.fallbackLogoName(for: lineup()[5]), "CBC CALGARY")
+        XCTAssertEqual(LiveTVModel.fallbackLogoName(for: lineup()[5]), "CBC CALGARY")
     }
 
     func testSectionMarkerRowsDoNotCount() {

@@ -38,14 +38,31 @@ final class DialogSurfaceTests: XCTestCase {
                     .environment(\.themePalette, palette)
             )
             for (gradient, reduced) in preferences {
-                let settings = try render(
+                let settings = try renderSettings(
                     Color.clear.frame(width: 120, height: 80)
                         .settingsGroupSurface(cornerRadius: 16)
                         .padding(40).background(.black)
                         .environment(\.themePalette, palette)
                         .environment(\.gradientBackgroundsEnabled, gradient)
-                        .environment(\.plozzReduceTransparency, reduced)
+                        .environment(\.plozzReduceTransparency, reduced),
+                    native: gradient && reduced
                 )
+                #if os(iOS)
+                if gradient && reduced {
+                    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    let style = palette.gradientSurface
+                    let fallback = try renderSettings(
+                        palette.raised.fill.frame(width: 120, height: 80)
+                            .clipShape(shape)
+                            .overlay(shape.strokeBorder(try XCTUnwrap(style.border), lineWidth: style.borderWidth))
+                            .modifier(OptionalSurfaceShadow(shadow: style.shadow))
+                            .padding(40).background(.black),
+                        native: true
+                    )
+                    XCTAssertEqual(settings, fallback)
+                    continue
+                }
+                #endif
                 XCTAssertEqual(settings, original)
             }
         }
@@ -82,7 +99,7 @@ final class DialogSurfaceTests: XCTestCase {
                     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
                     XCTAssertTrue(UIColor(solid.fill).getRed(&r, green: &g, blue: &b, alpha: &a))
                     let fill = [Double(r), Double(g), Double(b)]
-                    let pixels = try render(
+                    let pixels = try renderSettings(
                         Color.white.frame(width: 20, height: 20)
                             .frame(width: 120, height: 80)
                             .settingsGroupSurface(cornerRadius: 16)
@@ -90,7 +107,8 @@ final class DialogSurfaceTests: XCTestCase {
                             .background(backdrop)
                             .environment(\.themePalette, palette)
                             .environment(\.gradientBackgroundsEnabled, gradient)
-                            .environment(\.plozzReduceTransparency, reduced)
+                            .environment(\.plozzReduceTransparency, reduced),
+                        native: gradient && reduced
                     )
                     let translucent = gradient && !reduced
                     let opacity = translucent ? 0.05 : 1.0
@@ -106,6 +124,39 @@ final class DialogSurfaceTests: XCTestCase {
                 }
             }
         }
+    }
+
+    private func renderSettings(_ content: some View, native: Bool) throws -> [UInt8] {
+        #if os(iOS)
+        if native {
+            // ImageRenderer replaces NativeGradientCardFill with a yellow placeholder.
+            let host = UIHostingController(rootView: content)
+            host.safeAreaRegions = []
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+            let bounds = CGRect(x: 0, y: 0, width: 200, height: 160)
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            window.layoutIfNeeded()
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+                if scene != nil {
+                    XCTAssertTrue(window.drawHierarchy(in: bounds, afterScreenUpdates: true))
+                } else {
+                    host.view.layer.render(in: context.cgContext)
+                }
+            }
+            return try render(Image(uiImage: image))
+        }
+        #endif
+        return try render(content)
     }
 
     func testOrdinaryRaisedSurfacesStayOpaqueWithGradientsOn() throws {
@@ -179,7 +230,7 @@ final class DialogSurfaceTests: XCTestCase {
         source.gradientBackgroundsEnabled = true
         source.artworkGradientTintSaturation = 0.4
         var destination = EnvironmentValues()
-        destination.copyHostedPresentation(from: source)
+        destination.copyHostedPresentation(from: source, isEnabled: source.isEnabled)
         XCTAssertEqual(destination.themePalette, .pureBlack)
         XCTAssertTrue(destination.gradientBackgroundsEnabled)
         XCTAssertEqual(destination.artworkGradientTintSaturation, 0.4)

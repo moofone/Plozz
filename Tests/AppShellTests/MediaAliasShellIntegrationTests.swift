@@ -55,24 +55,20 @@ final class MediaAliasShellIntegrationTests: XCTestCase {
         let state = makeState()
         let sync = state.cloudSync
 
-        // Config V3 remains the PRIMARY channel's defaults, unchanged by
-        // multiplexing.
         XCTAssertEqual(sync?.schema, .configV3)
         XCTAssertEqual(sync?.stateFileURL.lastPathComponent, "cloud-config-v3.json")
 
-        // One service multiplexes the channels onto the same CKSyncEngine —
-        // assert their schemas + state files are disjoint rather than reaching for
-        // a second service instance.
         let schemas = sync?.channelSchemas ?? []
         let stateFileURLs = sync?.channelStateFileURLs ?? []
         var expectedSchemas: [CloudSyncSchemaDescriptor] = [
-            .configV3, .mediaStateV1, .trackerTokensV1, .providerCredentialsV1
+            .configV3, .mediaStateV1, .trackerTokensV1, .providerCredentialsV1, .seerCredentialsV1
         ]
         var expectedFiles = [
             "cloud-config-v3.json",
             "cloud-media-state-v1.json",
             "cloud-tracker-tokens-v1.json",
-            "cloud-provider-credentials-v1.sealed"
+            "cloud-provider-credentials-v1.sealed",
+            "cloud-seer-credentials-v1.sealed"
         ]
         expectedSchemas.append(.liveTVStateV1)
         expectedFiles.append("cloud-live-tv-state-v1.json")
@@ -80,6 +76,8 @@ final class MediaAliasShellIntegrationTests: XCTestCase {
         expectedFiles.append("cloud-live-tv-sources-v1.sealed")
         expectedSchemas.append(.liveTVLogosV1)
         expectedFiles.append("cloud-live-tv-logos-v1.json")
+        expectedSchemas.append(.droppedShowsV1)
+        expectedFiles.append("cloud-dropped-shows-v1.json")
         XCTAssertEqual(schemas, expectedSchemas)
         XCTAssertEqual(
             stateFileURLs.map(\.lastPathComponent),
@@ -92,11 +90,10 @@ final class MediaAliasShellIntegrationTests: XCTestCase {
             "channel zones must be disjoint"
         )
 
-        // Every credential-bearing channel must use encrypted payloads.
         XCTAssertEqual(
             schemas.filter(\.encryptsValue),
-            [.trackerTokensV1, .providerCredentialsV1, .liveTVSourcesV1],
-            "tracker tokens, server sign-ins and complete Live TV sources carry encrypted payloads"
+            [.trackerTokensV1, .providerCredentialsV1, .seerCredentialsV1, .liveTVSourcesV1],
+            "tracker tokens, server and Seerr sign-ins and complete Live TV sources carry encrypted payloads"
         )
     }
 

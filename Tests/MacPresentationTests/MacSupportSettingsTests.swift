@@ -89,14 +89,124 @@ final class MacSupportSettingsTests: XCTestCase {
         XCTAssertEqual(URLComponents(url: feedback, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name), ["subject"])
     }
 
-    func testAttributionsSearchOpensSupportAndAllNoticesCanScrollToTheLastLicense() async throws {
+    func testAppreciationCardDismissesWithoutOpeningAndStarsOnlyOnRequest() async throws {
+        var dismissed = 0
+        var opened: [URL] = []
+        let host = NSHostingView(rootView: MacAppreciationCard { dismissed += 1 }
+            .environment(\.locale, Locale(identifier: "en_US"))
+            .environment(\.openURL, OpenURLAction { url in
+                opened.append(url)
+                return .handled
+            }))
+        let window = offscreenWindow(size: .init(width: 440, height: 200))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        _ = try await renderedPoint("Enjoying Plozz", in: host, capture: "Mac-Appreciation")
+        try click(window, at: try await renderedPoint("Dismiss", in: host))
+        XCTAssertEqual(dismissed, 1)
+        XCTAssertTrue(opened.isEmpty)
+        try click(window, at: try await renderedPoint("Star on GitHub", in: host))
+        XCTAssertEqual(dismissed, 2)
+        XCTAssertEqual(opened, [AppLinks.repository])
+    }
+
+    func testHelpAndAboutStayReachableWithoutScrolling() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = MacSession(defaults: defaults, initialVolume: 0)
         session.restore { AccountStore(secureStore: InMemorySecureStore()) }
         let catalog = MacSettingsCatalog(session: session)
-        XCTAssertEqual(catalog.pages["attributions"], .support)
+        let index = SettingsSearchIndex(entries: catalog.entries, locale: .init(identifier: "en"))
+        XCTAssertEqual(index.results(for: "Report code").first?.id, "send-diagnostics")
+        XCTAssertFalse(session.diagnosticSharing.isEnabled)
+        let host = NSHostingView(rootView: MacPlaybackSettings(session: session, page: .appearance)
+            .defaultAppStorage(defaults).environment(\.locale, Locale(identifier: "en_US"))
+            .environment(\._accessibilityReduceMotion, true))
+        let window = offscreenWindow(size: .init(width: 800, height: 580))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        try click(window, at: try await renderedPoint("Help & Diagnostics", in: host))
+        _ = try await renderedPoint("Send Diagnostics", in: host, capture: "Mac-Help")
+        try click(window, at: try await renderedPoint("About", in: host))
+        _ = try await renderedPoint("Attributions", in: host, capture: "Mac-About")
+        XCTAssertFalse(session.diagnosticSharing.isEnabled)
+    }
+
+    func testReturningParticipantCanDeclineBothKindsOfSharing() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = CrashReportingSettingsStore(defaults: defaults)
+        store.save(.init(isEnabled: true, consentVersion: 1))
+        let session = try startupSession(defaults)
+        var presented = true
+        var backgroundClicks = 0
+        let host = NSHostingView(rootView: Button("Background") { backgroundClicks += 1 }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .macDiagnosticConsent(session, isPresented: Binding(get: { presented }, set: { presented = $0 }))
+            .environment(\.locale, Locale(identifier: "en_US")))
+        let window = offscreenWindow(size: .init(width: 760, height: 400))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        _ = try await renderedPoint("Help improve Plozz", in: host, capture: "Mac-Returning-Consent")
+        _ = try await renderedPoint("Sure", in: host)
+        try click(window, at: try await renderedPoint("Background", in: host))
+        XCTAssertEqual(backgroundClicks, 0)
+        XCTAssertTrue(presented)
+        XCTAssertTrue(session.diagnosticSharing.diagnosticsHaveChanged)
+        try click(window, at: try await renderedPoint("No Thanks", in: host))
+        XCTAssertFalse(presented)
+        XCTAssertFalse(session.diagnosticSharing.needsConsent)
+        XCTAssertFalse(store.load().authorizesSharing)
+    }
+
+    func testManualReportRequiresConsentAndReturnsACopyableReference() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = try startupSession(defaults)
+        let reference = DiagnosticReference()
+        var submitted: [String] = []
+        let host = NSHostingView(rootView: Form {
+            MacDiagnosticSubmission(session: session, configured: true, consent: .constant(false)) { note in
+                submitted.append(note)
+                return .sent(reference)
+            }
+        }.formStyle(.grouped).environment(\.locale, Locale(identifier: "en_US")))
+        let window = keyboardFixtureWindow(size: .init(width: 550, height: 440))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        window.makeKey()
+        defer { window.close() }
+        try click(window, at: try await renderedPoint("What went wrong", in: host))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("  Opening video skipped  ", replacementRange: editor.selectedRange())
+        let send = try await renderedPoint("Send", in: host)
+        try click(window, at: send)
+        XCTAssertTrue(submitted.isEmpty)
+        session.diagnosticSharing.isEnabled = true
+        _ = try await renderedPoint("Opening video skipped", in: host)
+        XCTAssertTrue(submitted.isEmpty)
+        try click(window, at: try await renderedPoint("Send", in: host))
+        _ = try await renderedPoint("Copy code", in: host, capture: "Mac-Report-Code")
+        XCTAssertEqual(submitted, ["Opening video skipped"])
+        XCTAssertTrue(reference.issueDraftURL.absoluteString.contains("report-code=\(reference.code)"))
+    }
+
+    func testAttributionsSearchOpensAboutAndAllNoticesCanScrollToTheLastLicense() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = MacSession(defaults: defaults, initialVolume: 0)
+        session.restore { AccountStore(secureStore: InMemorySecureStore()) }
+        let catalog = MacSettingsCatalog(session: session)
+        XCTAssertEqual(catalog.pages["attributions"], .about)
         XCTAssertTrue(catalog.entries.contains { $0.id == "attributions" })
         let host = NSHostingView(rootView: MacAttributions().environment(\.locale, Locale(identifier: "fr_FR")))
         let window = offscreenWindow(size: .init(width: 570, height: 470))
@@ -257,8 +367,6 @@ extension MacSupportSettingsTests {
             try await waitForSheet(sheet, open: true)
             let alert = try XCTUnwrap(sheet.attachedSheet)
             if confirm {
-                // The native alert exposes a virtual button. Verify the persisted
-                // result below rather than relying on its accessibility return value.
                 _ = try XCTUnwrap(disableButton(alert)).accessibilityPerformPress?()
             } else {
                 alert.cancelOperation(nil)
@@ -276,9 +384,9 @@ extension MacSupportSettingsTests {
         XCTAssertFalse(update.hasPendingStartupNotes)
         XCTAssertEqual(store.loadLastSeenReleaseID(), "release/004")
         let catalog = MacSettingsCatalog(session: session)
-        XCTAssertEqual(catalog.pages["release-notes-startup"], .support)
+        XCTAssertEqual(catalog.pages["release-notes-startup"], .about)
         XCTAssertTrue(catalog.entries.contains { $0.id == "release-notes-startup" })
-        let settings = NSHostingView(rootView: MacSupportSettings(notes: update)
+        let settings = NSHostingView(rootView: MacAboutSettings(notes: update)
             .formStyle(.grouped).environment(session).environment(\.locale, Locale(identifier: "en_US")))
         window.contentView = settings
         let history = try await renderedPoint("Release Notes", in: settings)

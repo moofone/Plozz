@@ -7,7 +7,7 @@ import Observation
 public final class LiveTVMultiviewPane: Identifiable {
     public let id: UUID
     public let preparation: LiveTVPlaybackPreparation
-    public fileprivate(set) var requestedChannel: LiveTVPrototypeChannel?
+    public fileprivate(set) var requestedChannel: LiveTVChannel?
     public fileprivate(set) var hasPresentedFrame = false
     public fileprivate(set) var playPauseRequest = 0
     fileprivate var pausedPreparationID: UUID?
@@ -21,7 +21,7 @@ public final class LiveTVMultiviewPane: Identifiable {
     @ObservationIgnored fileprivate var reportTail: Task<Void, Never>?
     @ObservationIgnored fileprivate var requestID = UUID()
 
-    public var channel: LiveTVPrototypeChannel? {
+    public var channel: LiveTVChannel? {
         preparation.current?.channel ?? requestedChannel
     }
 
@@ -31,7 +31,6 @@ public final class LiveTVMultiviewPane: Identifiable {
     }
 }
 
-/// Pane identity, prepared streams and audible selection survive every layout change.
 @MainActor
 @Observable
 public final class LiveTVMultiviewCoordinator {
@@ -51,7 +50,7 @@ public final class LiveTVMultiviewCoordinator {
     @ObservationIgnored private let makePreparation: @MainActor () -> LiveTVPlaybackPreparation
     @ObservationIgnored private let reference: @MainActor (String) -> LiveTVServerChannelReference?
     @ObservationIgnored private let authorizes: @MainActor @Sendable (
-        LiveTVPrototypeChannel, LiveTVServerChannelReference?
+        LiveTVChannel, LiveTVServerChannelReference?
     ) -> Bool
     @ObservationIgnored private let recordWatched: @MainActor (String) -> Void
     @ObservationIgnored private var active = true
@@ -63,7 +62,7 @@ public final class LiveTVMultiviewCoordinator {
         makePreparation: @escaping @MainActor () -> LiveTVPlaybackPreparation,
         reference: @escaping @MainActor (String) -> LiveTVServerChannelReference?,
         authorizes: @escaping @MainActor @Sendable (
-            LiveTVPrototypeChannel, LiveTVServerChannelReference?
+            LiveTVChannel, LiveTVServerChannelReference?
         ) -> Bool,
         recordWatched: @escaping @MainActor (String) -> Void
     ) {
@@ -116,7 +115,7 @@ public final class LiveTVMultiviewCoordinator {
     }
 
     @discardableResult
-    public func restore(_ favorite: LiveTVMultiviewFavorite, from channels: [LiveTVPrototypeChannel]) -> Bool {
+    public func restore(_ favorite: LiveTVMultiviewFavorite, from channels: [LiveTVChannel]) -> Bool {
         guard active, !isEnabled, !isClosing, panes.count == 1 else {
             issue = "Close the current Multiview before opening a favorite."
             return false
@@ -142,7 +141,6 @@ public final class LiveTVMultiviewCoordinator {
         let retained = panes[0]
         let retainedChannelID = retained.preparation.current?.channel.id
         let retainedIndex = resolved.firstIndex { $0.id == retainedChannelID } ?? 0
-        // Reuse the current renderer even when it belongs in the saved side column.
         panes = resolved.enumerated().map { index, channel in
             let pane = index == retainedIndex ? retained : LiveTVMultiviewPane(preparation: makePreparation())
             pane.requestedChannel = channel
@@ -195,7 +193,7 @@ public final class LiveTVMultiviewCoordinator {
     }
 
     @discardableResult
-    public func add(_ channel: LiveTVPrototypeChannel) -> Task<Void, Never>? {
+    public func add(_ channel: LiveTVChannel) -> Task<Void, Never>? {
         if let existing = panes.first(where: { $0.channel?.id == channel.id || $0.requestedChannel?.id == channel.id }) {
             if existing.preparation.current != nil { selectAudio(existing.id) }
             return nil
@@ -211,7 +209,7 @@ public final class LiveTVMultiviewCoordinator {
     }
 
     @discardableResult
-    public func replace(_ id: UUID, with channel: LiveTVPrototypeChannel) -> Task<Void, Never>? {
+    public func replace(_ id: UUID, with channel: LiveTVChannel) -> Task<Void, Never>? {
         guard isEnabled, let pane = panes.first(where: { $0.id == id }) else { return nil }
         if let existing = panes.first(where: {
             $0.id != id && ($0.channel?.id == channel.id || $0.requestedChannel?.id == channel.id)
@@ -238,7 +236,6 @@ public final class LiveTVMultiviewCoordinator {
         retire(pane)
     }
 
-    /// The caller adopts this preparation, keeping its existing renderer and tuner lease.
     public func exit() -> LiveTVPlaybackPreparation? {
         let survivor = audiblePane.flatMap { $0.preparation.current == nil ? nil : $0 }
             ?? panes.first { $0.preparation.current != nil }
@@ -327,7 +324,7 @@ public final class LiveTVMultiviewCoordinator {
     }
 
     private func prepare(
-        _ channel: LiveTVPrototypeChannel, in pane: LiveTVMultiviewPane
+        _ channel: LiveTVChannel, in pane: LiveTVMultiviewPane
     ) -> Task<Void, Never> {
         pane.task?.cancel()
         let requestID = UUID()

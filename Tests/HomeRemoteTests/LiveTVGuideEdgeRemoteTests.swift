@@ -59,7 +59,7 @@ final class LiveTVGuideEdgeRemoteTests: XCTestCase {
     private func measure() -> (CGFloat, [Int: CGFloat]) {
         let plate = app.buttons[ID.plate(1)]
         XCTAssertTrue(plate.waitForExistence(timeout: 20))
-        // 1080p list gap (`PrototypeLayout.cellGap`, 12 pt); this runs on the 1080p simulator.
+        // 1080p list gap (`LiveTVLayout.cellGap`, 12 pt); this runs on the 1080p simulator.
         let leadingX = plate.frame.maxX + 12
         var rows: [Int: CGFloat] = [:]
         for row in 1...3 {

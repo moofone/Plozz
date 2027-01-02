@@ -1,22 +1,17 @@
 #if os(tvOS)
+import CoreModels
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Set Up My Channels: the tag sheet, with countries instead of tags. Title, live "N of M channels" and Apply (dim until something
-/// changed), a subtitle and "Find a country", then Countries, Regions, Without a Country, Adult and Always Keep, each country a bare word
-/// with its count. Nothing changes until Apply; Back discards. Like the tag sheet, it fills the screen and gives each section a row: its name in a column at the left, its chips
-/// beside it. Laid out in 1080p units; the host draws it scaled.
 struct LiveTVGlassLineupSheet: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
     typealias Layout = LiveTVGlassLineupMetrics
 
     let state: LiveTVLineupState
     let size: CGSize
-    /// Applies the draft; the host then reloads and goes back.
     let onApply: () -> Void
     let onBack: () -> Void
-    /// From Settings: its Hidden Channels row, as a last section.
     var hiddenChannelsRow: AnyView? = nil
 
     @State private var query = ""
@@ -32,14 +27,13 @@ struct LiveTVGlassLineupSheet: View {
             titleRow
                 .offset(x: Metrics.padding, y: Metrics.padding)
             Text(LiveTVGlassLineupText.subtitle)
-                .font(.system(size: Layout.subtitleSize))
+                .font(PlozzTypography.font(size: Layout.subtitleSize, weight: .regular))
                 .foregroundStyle(LiveTVGlassInk.menuSecondary)
                 .lineLimit(1)
                 .frame(width: size.width - 2 * Metrics.padding, alignment: .leading)
                 .offset(x: Metrics.padding, y: Layout.subtitleTop)
             searchField
                 .frame(width: Metrics.searchWidth, height: Metrics.chipHeight)
-                // Full width: a chip anywhere below can move Up into the row and reach the field.
                 .frame(width: size.width - 2 * Metrics.padding, alignment: .leading)
                 .focusSection()
                 .offset(x: Metrics.padding, y: Layout.fixedRowTop)
@@ -60,17 +54,16 @@ struct LiveTVGlassLineupSheet: View {
         }
     }
 
-    /// As the tag sheet's: the title and the live count on the left, Apply at the line's end (dim until something changed).
     private var titleRow: some View {
         HStack(spacing: 0) {
             HStack(spacing: 20) {
                 Text(LiveTVGlassLineupText.title)
-                    .font(.system(size: Metrics.titleSize, weight: .bold))
+                    .font(PlozzTypography.font(size: Metrics.titleSize, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Text(LiveTVGlassLineupText.countResource(kept: state.draftCount, total: state.totalCount, locale: locale))
-                    .font(.system(size: Metrics.noteSize).monospacedDigit())
+                    .font(PlozzTypography.font(size: Metrics.noteSize, weight: .regular).monospacedDigit())
                     .foregroundStyle(LiveTVGlassInk.menuSecondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -90,7 +83,6 @@ struct LiveTVGlassLineupSheet: View {
         .focusSection()
     }
 
-    /// "Find a country": Select opens the tvOS keyboard in a text-input alert, as the tag sheet's search does. Up goes to Apply.
     private var searchField: some View {
         Button {
             alertText = query
@@ -117,6 +109,8 @@ private struct LiveTVGlassLineupChips: View {
     let query: String
     let hiddenChannelsRow: AnyView?
     @FocusState private var focusedKey: String?
+    @State private var isAskingForPIN = false
+    @State private var pinError: LocalizedStringResource?
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -128,7 +122,7 @@ private struct LiveTVGlassLineupChips: View {
                     row(Text(verbatim: section.title), first: index == 0, height: Metrics.chipHeight) {
                         LiveTVGlassFlowLayout(spacing: Layout.wordGap, lineSpacing: Layout.lineGap) {
                             ForEach(section.chips) { chip in
-                                Button { state.toggle(chip) } label: {
+                                Button { select(chip) } label: {
                                     LiveTVGlassTagWordLabel(
                                         title: chip.title, query: query, isPicked: chip.isOn,
                                         count: chip.count.formatted(),
@@ -140,15 +134,14 @@ private struct LiveTVGlassLineupChips: View {
                                 .accessibilityAddTraits(chip.isOn ? .isSelected : [])
                             }
                         }
-                        // The words' own padding sits outside the column: the first word's text is on the column's edge.
                         .padding(.horizontal, -Columns.tagPadding)
                         if section.kind == .withoutCountry { note(LiveTVGlassLineupText.withoutCountryNote) }
-                        if section.kind == .adult { note(LiveTVGlassLineupText.adultNote) }
+                        if section.kind == .adult { note(adultNote) }
                     }
                 }
                 if sections.isEmpty {
                     Text(LiveTVGlassLineupText.noMatchResource(query))
-                        .font(.system(size: Columns.labelSize, weight: .semibold))
+                        .font(PlozzTypography.font(size: Columns.labelSize, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.45))
                         .frame(height: Metrics.chipHeight, alignment: .leading)
                 }
@@ -180,18 +173,54 @@ private struct LiveTVGlassLineupChips: View {
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Metrics.bottomFade)
             }
         }
+        .plozzSheet(isPresented: $isAskingForPIN) { pinPrompt }
         .onAppear {
             if focusedKey == nil, let section = sections.first, let chip = section.chips.first { focusedKey = "\(section.id):\(chip.id)" }
         }
     }
 
-    /// One section: its name in the left column, level with its first row; its content beside it; a hairline above all but the first.
+    private var adultNote: LocalizedStringResource {
+        state.adultAccess()?.status == .needsParentalPIN
+            ? LiveTVGlassLineupText.adultNeedsPINNote : LiveTVGlassLineupText.adultNote
+    }
+
+    private func select(_ chip: LiveTVLineupChip) {
+        guard chip.kind == .adult, !chip.isOn else { return state.toggle(chip) }
+        guard state.adultAccess()?.status == .available else { return }
+        pinError = nil
+        isAskingForPIN = true
+    }
+
+    private var pinPrompt: some View {
+        PINEntryScaffold(
+            title: KidsProfileCopy.parentalPINEnter,
+            name: Text(KidsProfileCopy.parentalPIN),
+            errorMessage: pinError,
+            onSubmit: { pin in
+                if state.turnOnAdult(parentalPIN: pin) || state.adultAccess()?.status != .available {
+                    isAskingForPIN = false
+                } else {
+                    pinError = ProfileLockCopy.incorrectPIN
+                }
+            },
+            onCancel: {
+                TVBackConsumption.consume()
+                isAskingForPIN = false
+            }
+        ) {
+            PINBadge {
+                Image(systemName: "figure.and.child.holdinghands")
+                    .font(PlozzTypography.font(size: PINLayout.badgeSize * 0.45, weight: .semibold))
+            }
+        }
+    }
+
     private func row<Content: View>(
         _ title: Text, first: Bool, height: CGFloat, @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(alignment: .top, spacing: 0) {
             title
-                .font(.system(size: Columns.labelSize, weight: .semibold))
+                .font(PlozzTypography.font(size: Columns.labelSize, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(2)
                 .frame(width: Columns.labelColumn, height: height, alignment: .leading)
@@ -209,7 +238,7 @@ private struct LiveTVGlassLineupChips: View {
 
     private func note(_ text: LocalizedStringResource) -> some View {
         Text(text)
-            .font(.system(size: Layout.sublabelSize))
+            .font(PlozzTypography.font(size: Layout.sublabelSize, weight: .regular))
             .foregroundStyle(LiveTVGlassInk.menuSecondary)
     }
 }
@@ -225,14 +254,14 @@ private struct KeepRowLabel: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.title).font(.system(size: Metrics.fontSize, weight: .semibold)).foregroundStyle(.white)
+                Text(row.title).font(PlozzTypography.font(size: Metrics.fontSize, weight: .semibold)).foregroundStyle(.white)
                 if let note = row.note {
-                    Text(note).font(.system(size: 22)).foregroundStyle(.white.opacity(0.5))
+                    Text(note).font(PlozzTypography.font(size: 22, weight: .regular)).foregroundStyle(.white.opacity(0.5))
                 }
             }
             Spacer(minLength: 0)
             Text(isOn ? "On" : "Off")
-                .font(.system(size: Metrics.fontSize, weight: .medium))
+                .font(PlozzTypography.font(size: Metrics.fontSize, weight: .medium))
                 .foregroundStyle(.white.opacity(isOn ? 0.9 : 0.5))
         }
         .padding(.horizontal, Metrics.chipPadding)

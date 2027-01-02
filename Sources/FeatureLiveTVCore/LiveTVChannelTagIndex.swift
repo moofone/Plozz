@@ -2,8 +2,6 @@ import CoreModels
 import Foundation
 import os
 
-/// Who is a favourite or was recently watched right now. Those two tags are checked against these sets every time,
-/// never stored in the index, so they follow the stars and the watching as they change.
 public struct LiveTVLiveTagMembers: Equatable, Sendable {
     public var favouriteIDs: Set<String>
     public var recentIDs: Set<String>
@@ -20,34 +18,23 @@ public struct LiveTVLiveTagMembers: Equatable, Sendable {
     }
 }
 
-/// Which channel of a lineup carries which tag. Built once per lineup build, off the main actor: one sorted list of
-/// channel positions per tag (about five entries per channel), so matching several tags is a list intersection and a
-/// count is a list length. Positions refer to the `channels` array the index was built from.
 public struct LiveTVChannelTagIndex: Sendable {
     public static let empty = LiveTVChannelTagIndex(channelCount: 0, postings: [:])
 
     public let channelCount: Int
-    /// Stored tags only: tag identifier → ascending channel positions.
     let postings: [String: [Int32]]
 
-    /// The tags at least one channel of the lineup carries, by identifier. The two live tags are not stored.
     public var storedTagIDs: Set<String> { Set(postings.filter { !$0.value.isEmpty }.keys) }
 
-    /// The channels carrying a stored tag.
     public func count(ofStoredTag id: String) -> Int { postings[id]?.count ?? 0 }
 
-    /// Whether the channel at `position` carries the stored tag.
     public func has(_ id: String, at position: Int) -> Bool {
         guard let list = postings[id], position >= 0, position <= Int(Int32.max) else { return false }
         return Self.contains(list, Int32(position))
     }
 
-    /// The positions of the channels that match `tagIDs`, ascending: tags of one section widen (a channel needs any of them), different
-    /// sections narrow (it needs one from each) — English + Canada + United States is English channels from either country
-    /// (`LiveTVFilterTagCatalog.groups(of:)`). Exclusion tags (`No 24/7`) then remove the channels carrying the tag they exclude;
-    /// with only exclusion tags, every channel but those matches. An empty list of tags matches nothing.
     public func positions(
-        matching tagIDs: [String], channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers
+        matching tagIDs: [String], channels: [LiveTVChannel], live: LiveTVLiveTagMembers
     ) -> [Int] {
         guard !tagIDs.isEmpty else { return [] }
         let excluded = tagIDs.compactMap(LiveTVFilterTagCatalog.excludedTagID(for:)).compactMap { postings[$0] }
@@ -62,9 +49,8 @@ public struct LiveTVChannelTagIndex: Sendable {
     }
 
     private func includedPositions(
-        matching tagIDs: [String], channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers
+        matching tagIDs: [String], channels: [LiveTVChannel], live: LiveTVLiveTagMembers
     ) -> [Int] {
-        // A group of stored tags is the union of their lists; a group with a live tag is checked per candidate.
         var storedLists: [[Int32]] = []
         var liveGroups: [[String]] = []
         for group in LiveTVFilterTagCatalog.groups(of: tagIDs) {
@@ -98,7 +84,6 @@ public struct LiveTVChannelTagIndex: Sendable {
         return candidates
     }
 
-    /// A copy whose genre tags also carry what the guide's programme categories say (`genres`: channel position → tag identifiers).
     public func addingGuideGenres(_ genres: [Int: [String]]) -> LiveTVChannelTagIndex {
         guard !genres.isEmpty else { return self }
         var merged = postings
@@ -140,21 +125,17 @@ public struct LiveTVChannelTagIndex: Sendable {
 }
 
 extension LiveTVChannelTagIndex {
-    /// Derives every channel's stored tags from what the lineup already knows (see `LiveTVChannelTagging`) and indexes them.
-    /// Section markers are not channels and carry no tags. `measuredResolution` supplies the measured-quality rule for 4K.
     public static func build(
-        channels: [LiveTVPrototypeChannel],
-        measuredResolution: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel? = { $0.measuredResolution() }
+        channels: [LiveTVChannel],
+        measuredResolution: (LiveTVChannel) -> LiveChannelResolutionLabel? = { $0.measuredResolution() }
     ) -> LiveTVChannelTagIndex {
         LiveTVChannelTagIndex(
             channelCount: channels.count,
             postings: buildPostings(channels: channels[...], measuredResolution: measuredResolution))
     }
 
-    /// Catalog preparation uses the same bounded chunking as channel naming. Each chunk owns its tagger and memo tables;
-    /// joining in input order keeps every posting sorted without a second sort or a shared per-channel lock.
-    static func buildInParallel(channels: [LiveTVPrototypeChannel]) -> LiveTVChannelTagIndex {
-        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, channels.count / 4_096)
+    static func buildInParallel(channels: [LiveTVChannel]) -> LiveTVChannelTagIndex {
+        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, channels.count / 2_048)
         guard workers > 1 else { return build(channels: channels) }
         let chunks = OSAllocatedUnfairLock(initialState: [[String: [Int32]]](repeating: [:], count: workers))
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
@@ -171,8 +152,8 @@ extension LiveTVChannelTagIndex {
     }
 
     private static func buildPostings(
-        channels: ArraySlice<LiveTVPrototypeChannel>,
-        measuredResolution: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel?
+        channels: ArraySlice<LiveTVChannel>,
+        measuredResolution: (LiveTVChannel) -> LiveChannelResolutionLabel?
     ) -> [String: [Int32]] {
         var tagger = LiveTVChannelTagging()
         var lists = [[Int32]](repeating: [], count: LiveTVChannelTagging.vocabulary.count)
@@ -187,9 +168,8 @@ extension LiveTVChannelTagIndex {
         return postings
     }
 
-    /// Tag identifiers of a single channel, for tests and the detail views (not used when building).
     public static func storedTagIDs(
-        of channel: LiveTVPrototypeChannel, measured: LiveChannelResolutionLabel? = nil
+        of channel: LiveTVChannel, measured: LiveChannelResolutionLabel? = nil
     ) -> [String] {
         var tagger = LiveTVChannelTagging()
         var slots: [Int] = []

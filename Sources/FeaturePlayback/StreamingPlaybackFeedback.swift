@@ -37,10 +37,40 @@ struct StreamingPlaybackFailureView: View {
     let report: PlaybackDiagnosticReport?
     var showsForcedTranscodingHint = false
     var onRetryOriginal: (() -> Void)?
+    var versions: PlayerVersionMenuModel?
     let onRetry: (() -> Void)?
     let onDismiss: () -> Void
+    @State private var choosingVersion = false
 
     var body: some View {
+        if choosingVersion, let versions, !versions.alternatives.isEmpty {
+            MediaVersionPicker(
+                versions: versions.alternatives, selectedVersionID: nil,
+                onClose: { choosingVersion = false }, onSelect: versions.select
+            )
+            #if os(tvOS)
+            .onExitCommand { choosingVersion = false }
+            #endif
+        } else {
+            failure
+        }
+    }
+
+    private var showsChooseVersionAction: Bool {
+        guard case .onDemand(let error, _, _, let stage, _, _, _) = report else { return false }
+        switch error {
+        case .sourceUnavailable:
+            return stage == .preparation
+        case .startupTimedOut:
+            return true
+        case .playback(let failure):
+            return failure.kind == .timedOut || failure.kind == .network
+        default:
+            return false
+        }
+    }
+
+    private var failure: some View {
         PlaybackFailureView(
             message: message, report: report,
             recoveryHint: onRetryOriginal != nil ? "Original quality may use more data."
@@ -49,6 +79,12 @@ struct StreamingPlaybackFailureView: View {
                 : nil,
             onRetry: onRetry
         ) {
+            if showsChooseVersionAction,
+               let versions, !versions.alternatives.isEmpty {
+                Button("Choose a version") { choosingVersion = true }
+                    .plozzActionButton(role: .secondary)
+                    .accessibilityIdentifier("playback-failure-version")
+            }
             if let onRetryOriginal {
                 Button("Try original quality", action: onRetryOriginal)
                     .plozzActionButton(role: .secondary)

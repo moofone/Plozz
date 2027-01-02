@@ -6,8 +6,8 @@ import XCTest
 final class LiveTVArtworkIdentityTests: XCTestCase {
     private func row(_ name: String, source: String = "first", id: String = "1", guideID: String? = nil,
                      guideName: String? = nil, language: String? = nil, country: String? = nil,
-                     groups: [String] = [], symbol: String = "tv") -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(id: id, number: 1, name: name, category: "Live TV", symbol: symbol,
+                     groups: [String] = [], symbol: String = "tv") -> LiveTVChannel {
+        LiveTVChannel(id: id, number: 1, name: name, category: "Live TV", symbol: symbol,
                                accent: 0, source: .iptv, tagline: "", guideID: guideID, guideName: guideName,
                                playlistSourceID: source, language: language, country: country, groups: groups)
     }

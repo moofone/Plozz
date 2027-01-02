@@ -4,7 +4,6 @@ import HomeBrowseKit
 import SharedRendering
 import SwiftUI
 
-/// The connected requests service supplies the viewer identity and its bound lookup together.
 struct MacHomeReleaseRequests {
     let identity: SeerRequestIdentity
     let revision: UUID
@@ -51,8 +50,6 @@ extension MacLibrary {
     }
 
     func upcomingValidity(scope: String, accounts: [ResolvedAccount]) -> @MainActor @Sendable () -> Bool {
-        // The loader checks twice per title. Reopening the whole household's
-        // credential vault here serializes every concurrent lookup on the UI thread.
         return { [weak self] in
             guard let self, active, releaseScope == scope else { return false }
             return accounts.allSatisfy { self.source($0.account.id)?.authorized == true }
@@ -62,6 +59,7 @@ extension MacLibrary {
     func refreshUpcoming(force: Bool = false) async {
         let scope = releaseScope
         let accounts = releaseAccounts
+        let historyAccounts = serverFeedAccounts
         let requests = hero.allowsDiscovery ? releaseRequests : nil
         let language = (viewer.appLanguage.locale ?? .current).identifier
         let region = Locale.current.region?.identifier
@@ -89,7 +87,8 @@ extension MacLibrary {
             }
             guard await current() else { throw CancellationError() }
             var result = try await UpcomingFeedLoader.load(
-                accounts: accounts, watchlist: saved, regionCode: region,
+                accounts: historyAccounts, watchlist: saved,
+                aliases: await self.universal?.mediaAliasLedger.activeSnapshot ?? .empty, regionCode: region,
                 interval: UpcomingFeedLoader.window(),
                 requestedTitles: {
                     guard let requests else { return [] }
@@ -147,9 +146,33 @@ struct MacHomeReleaseLifecycle: ViewModifier {
     }
 }
 
+struct MacUpcomingRail: View {
+    let library: MacLibrary
+    let source: HomePresentationRow.Source?
+    let name: String?
+    let appearance: HomeRowAppearance
+
+    var body: some View {
+        let width = appearance.style?.macWidth ?? FeaturedArtwork.releaseDesktopWidth
+        if case .releases(let releases) = source {
+            MacCardRail(title: Text("Upcoming"), customTitle: name, preferredWidth: width, browse: .page(.upcoming)) { width in
+                ForEach(releases) { release in
+                    MacUpcomingLink(release: release, library: library, appearance: appearance).frame(width: width)
+                }
+            }
+        } else if library.upcoming.isLoading {
+            let card = appearance.style.map {
+                MacPosterSkeleton(style: $0, titleLogo: appearance.titleLogo, showsSubtitle: true)
+            } ?? MacPosterSkeleton(layout: .artwork(aspect: 1 / FeaturedArtwork.releaseHeightRatio))
+            MacCardRail(title: Text("Upcoming"), customTitle: name, preferredWidth: width, loadingCard: card) { _ in EmptyView() }
+        }
+    }
+}
+
 struct MacUpcomingCard: View {
     let release: UpcomingRelease
     let appearance: HomeRowAppearance
+    var showsDay = true
     @Environment(MacSession.self) private var session
 
     var body: some View {
@@ -169,13 +192,17 @@ struct MacUpcomingCard: View {
                     MacCardFace(item: item, style: style, titleLogo: appearance.titleLogo, showsCaption: labels, showsStatus: false)
                     if labels {
                         item.posterCaptionText(spoilerSettings: session.spoilers).font(.headline).lineLimit(1)
-                        let compact = SeriesUpcoming.compactReleaseLine(for: release)
-                        ViewThatFits(in: .horizontal) {
-                            Text(line).fixedSize()
-                            Text(compact.short).fixedSize()
-                            Text(release.date, format: compact.dateFormat)
+                        if showsDay {
+                            let compact = SeriesUpcoming.compactReleaseLine(for: release)
+                            ViewThatFits(in: .horizontal) {
+                                Text(line).fixedSize()
+                                Text(compact.short).fixedSize()
+                                Text(release.date, format: compact.dateFormat)
+                            }
+                            .lineLimit(1).foregroundStyle(.secondary)
+                        } else {
+                            Text(release.cardCue).foregroundStyle(.secondary)
                         }
-                        .lineLimit(1).foregroundStyle(.secondary)
                     }
                 }
                 .macCardPresentation(session.viewer?.cards.style ?? .default)
@@ -190,7 +217,7 @@ struct MacUpcomingCard: View {
     }
 }
 
-private struct MacReleaseArtwork: View {
+struct MacReleaseArtwork: View {
     let release: UpcomingRelease
     @Environment(MacSession.self) private var session
     @Environment(\.macReduceTransparency) private var reduceTransparency
@@ -223,13 +250,10 @@ private struct MacReleaseArtwork: View {
                         }.frame(width: size.width, height: size.height)
                         FeaturedArtwork.scrim(height: size.height).opacity(ContinueWatchingCardShape.scrimDepth)
                         ReleaseCardCaption(width: size.width, cue: release.cardCue, fontSize: fontSize, inset: 12 * scale) {
-                            let logos = spoilers.shouldHideText(for: item) ? [] : item.artworkReferences(for: .logo)
-                            MacArtwork(candidates: logos, fadeIn: true) { logo, _, _ in
+                            MacLogoArtwork(item: item, area: .homeRows, local: item.artworkReferences(for: .logo)) { logo, pending in
                                 if let logo {
-                                    Image(decorative: logo, scale: 1).resizable().scaledToFit()
-                                        .frame(maxWidth: size.width * 0.55, maxHeight: size.height * 0.26, alignment: .bottomLeading)
-                                        .shadow(color: .black.opacity(0.5), radius: 3)
-                                } else {
+                                    MacWordmarkImage(logo: logo, bounds: CGSize(width: size.width * 0.55, height: size.height * 0.26))
+                                } else if !pending {
                                     Text(verbatim: spoilers.title(for: item)).font(.system(size: fontSize, weight: .bold))
                                         .lineLimit(2)
                                 }
@@ -257,12 +281,12 @@ struct MacUpcomingLink: View {
         }
         .modifier(MacBrowseCardInteraction())
         .contextMenu {
-            MacTitleMenuAction(item: release.item) {
-                library.active && library.upcoming.scopeKey == library.releaseScope
-            }
-            Button("Hide title", systemImage: "eye.slash") {
+            RemoveFromUpcomingButton {
                 guard library.active, library.upcoming.scopeKey == library.releaseScope else { return }
                 library.upcoming.hide(release)
+            }
+            DropShowMenuButton(item: release.item, model: library.upcoming.droppedShows) {
+                library.active && library.upcoming.scopeKey == library.releaseScope
             }
         }
     }
@@ -275,6 +299,8 @@ struct MacUpcomingPage: View {
     @Environment(MacSession.self) private var session
     @State private var day = Date()
     @State private var positioned = false
+    @Environment(\.macBrowserPath) private var path
+    private var timeline: Bool { library.upcoming.layout == .timeline }
 
     var body: some View {
         @Bindable var model = library.upcoming
@@ -286,9 +312,16 @@ struct MacUpcomingPage: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: MacPageLayout.spacing) {
                         MacPageHeader(Text("Upcoming")) {
-                            DatePicker("Date", selection: $day, in: interval.start...interval.end.addingTimeInterval(-1),
-                                       displayedComponents: .date).labelsHidden()
-                            Button("Today") { day = .now }
+                            Picker("View", selection: $model.layout) {
+                                Text("Timeline").tag(UpcomingFeedModel.Layout.timeline)
+                                Text("Week").tag(UpcomingFeedModel.Layout.week)
+                                Text("Month").tag(UpcomingFeedModel.Layout.month)
+                            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                            if timeline {
+                                DatePicker("Date", selection: $day, in: interval.start...interval.end.addingTimeInterval(-1),
+                                           displayedComponents: .date).labelsHidden()
+                                Button("Today") { day = .now }
+                            }
                             Menu("Filters") {
                                 Picker("Media", selection: $model.filters.mediaType) {
                                     ForEach(UpcomingFilters.MediaType.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -327,7 +360,34 @@ struct MacUpcomingPage: View {
                                 )
                             }
                         }
-                        ForEach(groups.keys.sorted(), id: \.self) { date in
+                        if !timeline && !groups.isEmpty {
+                            UpcomingReleaseCalendar(
+                                period: UpcomingPeriod(selected: calendar.startOfDay(for: day), month: model.layout == .month,
+                                                       interval: interval, calendar: calendar),
+                                releases: visible,
+                                selected: Binding(get: { calendar.startOfDay(for: day) }, set: { day = $0 }),
+                                maximumCardWidth: CollectionSection.CardStyle.poster.macWidth * scale,
+                                navigate: { path?.wrappedValue.append(MacTitleRoute(item: $0)) },
+                                hide: { release in
+                                    guard library.active, model.scopeKey == library.releaseScope else { return }
+                                    model.hide(release)
+                                },
+                                droppedShows: model.droppedShows,
+                                canChange: { library.active && model.scopeKey == library.releaseScope }
+                            ) { release in
+                                MacCardFace(item: release.item, style: .poster, titleLogo: .off, showsStatus: false)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } card: { release, width in
+                                Button { path?.wrappedValue.append(MacTitleRoute(item: release.item)) } label: {
+                                    MacUpcomingCard(release: release, appearance: .init(style: .poster), showsDay: false)
+                                }
+                                .buttonStyle(.plain)
+                                .frame(width: width)
+                            } status: { EmptyView() }
+                            .containerRelativeFrame(.vertical) { height, _ in max(420, height - 110) }
+                            .padding(.horizontal, MacPageLayout.inset)
+                        }
+                        ForEach(timeline ? groups.keys.sorted() : [], id: \.self) { date in
                             VStack(alignment: .leading, spacing: DesktopMediaRailLayout.headingSpacing) {
                                 Text(date, format: .dateTime.weekday(.wide).month(.wide).day()).macRailHeading()
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * scale), spacing: 16 * scale)],
@@ -344,7 +404,7 @@ struct MacUpcomingPage: View {
                     }.padding(.vertical, MacPageLayout.verticalInset)
                 }
                 .onChange(of: !groups.isEmpty && !model.isLoading, initial: true) { _, hasDates in
-                    guard hasDates, !positioned else { return }
+                    guard timeline, hasDates, !positioned else { return }
                     positioned = true
                     let today = calendar.startOfDay(for: .now)
                     if let first = groups.keys.filter({ $0 >= today }).min(),
@@ -353,6 +413,7 @@ struct MacUpcomingPage: View {
                     }
                 }
                 .onChange(of: day) {
+                    guard timeline else { return }
                     let dates = groups.keys.sorted()
                     if let target = dates.first(where: { $0 >= calendar.startOfDay(for: day) }) ?? dates.last {
                         proxy.scrollTo(target, anchor: .top)

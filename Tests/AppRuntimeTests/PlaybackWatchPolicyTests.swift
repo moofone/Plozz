@@ -39,6 +39,60 @@ final class PlaybackWatchPolicyTests: XCTestCase {
         )?.played, true)
     }
 
+    func testShortUnresumedStopDoesNotClobberOtherServersViaCrossServerSync() throws {
+        let episode = MediaItem(
+            id: "iptv-s1e1", title: "Pilot", kind: .episode,
+            seasonNumber: 1, episodeNumber: 1, seriesID: "iptv-series",
+            runtime: 2700, providerIDs: ["Tmdb": "999"], sourceAccountID: "iptv"
+        )
+        let jellyfinCopy = MediaSourceRef(accountID: "jellyfin", itemID: "jf-s1e1", providerKind: .jellyfin)
+
+        // A 3-second play on IPTV must remain durable locally on IPTV without triggering
+        // cross-server episode expansion that would overwrite Jellyfin's S3 E1 resume point.
+        let brief = try XCTUnwrap(WatchMutationFactory.playbackStop(
+            item: episode, position: 3, watchedPercent: 0.1,
+            primaryAccountID: "iptv", additionalSources: [jellyfinCopy], crossServerSync: true
+        ))
+        XCTAssertEqual(brief.resumePosition, 3)
+        XCTAssertEqual(brief.targets.map(\.id), ["iptv:iptv-s1e1"])
+        XCTAssertNil(brief.episodeOrigin)
+        XCTAssertFalse(brief.expansionPending)
+        XCTAssertTrue(brief.identities.isEmpty)
+
+        // Once watched past the cross-server floor (30s), episode resume expands across servers.
+        let real = try XCTUnwrap(WatchMutationFactory.playbackStop(
+            item: episode, position: 35, watchedPercent: 1.3,
+            primaryAccountID: "iptv", additionalSources: [jellyfinCopy], crossServerSync: true
+        ))
+        XCTAssertEqual(real.episodeOrigin, EpisodeOrigin(accountID: "iptv", itemID: "iptv-s1e1"))
+        XCTAssertTrue(real.expansionPending)
+
+        // An episode that already had >= 30s resume still syncs even if stopped early.
+        var resumedEpisode = episode
+        resumedEpisode.resumePosition = 60
+        let updated = try XCTUnwrap(WatchMutationFactory.playbackStop(
+            item: resumedEpisode, position: 10, watchedPercent: 0.4,
+            primaryAccountID: "iptv", additionalSources: [jellyfinCopy], crossServerSync: true
+        ))
+        XCTAssertEqual(updated.episodeOrigin, EpisodeOrigin(accountID: "iptv", itemID: "iptv-s1e1"))
+        XCTAssertTrue(updated.expansionPending)
+
+        // Movies also suppress direct additionalSources fan-out below the 30s floor.
+        let movieCopy = MediaSourceRef(accountID: "jellyfin", itemID: "jf-movie", providerKind: .jellyfin)
+        let briefMovie = try XCTUnwrap(WatchMutationFactory.playbackStop(
+            item: movie(), position: 3, watchedPercent: 0.04,
+            primaryAccountID: "origin", additionalSources: [movieCopy], crossServerSync: true
+        ))
+        XCTAssertEqual(briefMovie.targets.map(\.id), ["origin:movie"])
+        XCTAssertFalse(briefMovie.expansionPending)
+        let realMovie = try XCTUnwrap(WatchMutationFactory.playbackStop(
+            item: movie(), position: 35, watchedPercent: 0.5,
+            primaryAccountID: "origin", additionalSources: [movieCopy], crossServerSync: true
+        ))
+        XCTAssertEqual(Set(realMovie.targets.map(\.id)), ["origin:movie", "jellyfin:jf-movie"])
+        XCTAssertTrue(realMovie.expansionPending)
+    }
+
     func testDurableTrackerReportRetainsAbsoluteOrderingAndCombinedEpisodeBoundary() throws {
         let item = MediaItem(
             id: "episode", title: "Fixture", kind: .episode, seasonNumber: 2, episodeNumber: 13,

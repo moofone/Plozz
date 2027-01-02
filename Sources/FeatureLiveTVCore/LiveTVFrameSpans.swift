@@ -1,8 +1,6 @@
 #if DEBUG
 import QuartzCore
 
-/// Debug-only: main-thread time per named span since the last display frame, so the guide's frame pacing probe can name
-/// the work behind a late frame. Records nothing until the probe turns it on.
 @MainActor
 public enum LiveTVFrameSpans {
     public static var isRecording = false
@@ -16,7 +14,6 @@ public enum LiveTVFrameSpans {
         return try body()
     }
 
-    /// For a span over a whole function: `let span = LiveTVFrameSpans.begin(); defer { LiveTVFrameSpans.end("name", span) }`.
     @inline(__always) public static func begin() -> Double { isRecording ? CACurrentMediaTime() : 0 }
 
     @inline(__always) public static func end(_ name: String, _ start: Double) {

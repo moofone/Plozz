@@ -1,30 +1,25 @@
 import CoreModels
+import CryptoKit
 import Foundation
+import os
 
-/// "Your Lineup": which of a provider's channels Live TV loads at all. It is applied to the playlist the moment it is read
-/// (`LiveTVLineupFilter`), before identity reconciliation, storage, guide matching, logo matching, tagging or sorting see a row.
-///
-/// A channel belongs to exactly one of: a **country** (ISO code from the name's `CA EN:` prefix, else the provider's country,
-/// else the group title's `CA|` prefix: all read by `IPTVChannelName.split`), a **group without a country** (the 4K groups
-/// among them; each its own chip), or **Adult**. Adult rows are never loaded unless the lineup includes them.
 public struct LiveTVLineup: Codable, Equatable, Sendable {
-    /// Country codes ("CA") and region ids ("region.africa") that are loaded.
     public var placeIDs: Set<String>
-    /// Groups without a country the viewer removed; every other one, including groups that appear later, is kept.
+    public var includesEveryPlace: Bool
     public var removedGroupIDs: Set<String>
     public var includesAdult: Bool
-    /// "Always keep": favourites and recently watched channels stay whatever their country.
+    public var adultApproval: String?
     public var keepsFavouritesAndRecents: Bool
-    /// "Always keep": every live event slot stays.
     public var keepsLiveEvents: Bool
-    /// "Always keep": a left-out channel can still be found by name.
     public var searchesLeftOut: Bool
 
     public init(
         placeIDs: Set<String>, removedGroupIDs: Set<String> = [], includesAdult: Bool = false,
-        keepsFavouritesAndRecents: Bool = true, keepsLiveEvents: Bool = true, searchesLeftOut: Bool = true
+        keepsFavouritesAndRecents: Bool = true, keepsLiveEvents: Bool = true, searchesLeftOut: Bool = true,
+        includesEveryPlace: Bool = false
     ) {
         self.placeIDs = placeIDs
+        self.includesEveryPlace = includesEveryPlace
         self.removedGroupIDs = removedGroupIDs
         self.includesAdult = includesAdult
         self.keepsFavouritesAndRecents = keepsFavouritesAndRecents
@@ -32,25 +27,42 @@ public struct LiveTVLineup: Codable, Equatable, Sendable {
         self.searchesLeftOut = searchesLeftOut
     }
 
-    /// The lineup of every profile and source on first run: Canada, the United States and the United Kingdom.
-    public static let standard = LiveTVLineup(placeIDs: ["CA", "US", "GB"])
+    public static let standard = LiveTVLineup(placeIDs: [], includesEveryPlace: true)
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        placeIDs = try values.decode(Set<String>.self, forKey: .placeIDs)
+        removedGroupIDs = try values.decode(Set<String>.self, forKey: .removedGroupIDs)
+        includesAdult = try values.decode(Bool.self, forKey: .includesAdult)
+        keepsFavouritesAndRecents = try values.decode(Bool.self, forKey: .keepsFavouritesAndRecents)
+        keepsLiveEvents = try values.decode(Bool.self, forKey: .keepsLiveEvents)
+        searchesLeftOut = try values.decode(Bool.self, forKey: .searchesLeftOut)
+        adultApproval = try values.decodeIfPresent(String.self, forKey: .adultApproval)
+        includesEveryPlace = try values.decodeIfPresent(Bool.self, forKey: .includesEveryPlace) ?? false
+    }
+
+    public func allowing(_ access: LiveTVAdultAccess?) -> LiveTVLineup {
+        if includesAdult, access?.allows(adultApproval) == true { return self }
+        var lineup = self
+        lineup.includesAdult = false
+        lineup.adultApproval = nil
+        return lineup
+    }
+
+    func keepsPlace(_ id: String) -> Bool { includesEveryPlace || placeIDs.contains(id) }
 
     public func keeps(code: String) -> Bool {
-        placeIDs.contains(code) || LiveTVLineupPlace.regionIDs(containing: code).contains(where: placeIDs.contains)
+        keepsPlace(code) || LiveTVLineupPlace.regionIDs(containing: code).contains(where: placeIDs.contains)
     }
 
     public func keepsGroup(_ id: String) -> Bool { !removedGroupIDs.contains(id) }
 }
 
-/// Country and region chips of the lineup sheet.
 public enum LiveTVLineupPlace {
     public struct Region: Sendable {
         public let id: String
         public let title: String
-        /// Countries the region contains. Asia, Europe, Kurdistan and the Caribbean hold only rows whose group prefix names them
-        /// ("ASIA| HINDI"); the countries inside them stay their own chips.
         let codes: Set<String>
-        /// The provider's group prefixes that name the region itself ("AFR|", "ASIA|"), upper case.
         let prefixes: Set<String>
     }
 
@@ -67,8 +79,6 @@ public enum LiveTVLineupPlace {
         Region(id: "region.caribbean", title: "Caribbean", codes: [], prefixes: ["CARIB", "CARIBBEAN", "CRB", "CR"])
     ]
 
-    /// Prefixes this provider writes for a country that are not its ISO 3166 alpha-2 code. Each was checked against the provider's
-    /// own channel names (`UK: ITV…`, `ARG: CANAL 9`, `BH: HERCEG TV` = Bosnia, `KN: CITIZEN TV` = Kenya, `PR: GOL PERU` = Peru, `BAN: ZEE BANGLA`, `CG: RTV PLJEVLJA` = Montenegro, `SR: AGRO TV` = Serbia, `SU| SURINAME 4K` = Suriname).
     static let countryPrefixAliases: [String: String] = [
         "UK": "GB", "ARG": "AR", "ARM": "AM", "ETH": "ET", "SRI": "LK", "NIG": "NG", "GHA": "GH", "SEN": "SN", "IRL": "IE",
         "AFG": "AF", "CHL": "CL", "CAM": "CM", "CON": "CD", "GUI": "GN", "MOZ": "MZ", "TOG": "TG", "NIC": "NI", "UGA": "UG",
@@ -76,7 +86,6 @@ public enum LiveTVLineupPlace {
         "BH": "BA", "KN": "KE", "PR": "PE", "SU": "SR", "FL": "FI"
     ]
 
-    /// ISO country codes this provider uses for a package or service, not a country ("TV: 1+1 INTERNACIONAL", "MC: 90S R&B", "NF: NETFLIX 01", "SC: CFL Plays", "TK: AD SPORTS", "TF: COMEDIA").
     static let packagePrefixes: Set<String> = ["TV", "MC", "SS", "TF", "NF", "SC", "TK"]
 
     private static let isoCountryCodes: Set<String> = Set(
@@ -84,42 +93,58 @@ public enum LiveTVLineupPlace {
 
     static func isISOCountry(_ code: String) -> Bool { isoCountryCodes.contains(code) }
 
-    /// ISO codes the tables above read as something else (`AR|` Arabic or Argentina, `SR|` Serbia or Suriname). Providers disagree,
-    /// so `LiveTVCountryConvention` settles each from the list; the tables are only the reading of a row seen alone.
     static let reusedISOCodes: Set<String> = isoCountryCodes.filter {
         $0 != "TV" && (countryPrefixAliases[$0] != nil || packagePrefixes.contains($0) || region(forPrefix: $0) != nil)
     }
 
+    private static let subdivisionCodes: [String: Set<String>] = [
+        "US": ["AL", "AR", "AZ", "CA", "CO", "DE", "GA", "ID", "IL", "IN", "KY", "LA", "MA", "MD", "ME", "MN", "MO", "MS", "MT", "NC", "NE", "PA", "SC",
+               "SD", "TN", "VA"],
+        "CA": ["NL", "NU", "PE", "SK"],
+        "AU": ["NT", "SA"]
+    ]
+
+    static func statedCountry(of row: some LiveTVLineupRow, tags: [IPTVChannelTag], classifier: inout LiveTVLineupClassifier) -> String? {
+        guard let code = tags.lazy.compactMap(\.country).first else { return nil }
+        let isReused = reusedISOCodes.contains(code)
+        if case .country(let country) = classifier.placement(of: row),
+           isReused || subdivisionCodes[country]?.contains(code) == true { return country }
+        return isReused ? nil : code
+    }
+
     static func region(forPrefix prefix: String) -> Region? { regions.first { $0.prefixes.contains(prefix) } }
 
-    /// 2-letter prefixes providers commonly reuse for another country's first two letters (`CH| CHINA`, `MA| MALTA`,
-    /// `MA| MALAYSIA`, `TN| TAIWAN`, `UK| UKRAINE`, `VI| VIETNAM`, `AG| AFGHANISTAN`). When the group text after `|`
-    /// explicitly names a country, that named country wins over the 2-letter prefix.
+    static func contains(_ country: String, inRegion id: String) -> Bool {
+        if regions.first(where: { $0.id == id })?.codes.contains(country) == true { return true }
+        let place = Locale.Region(country)
+        return switch id {
+        case "region.asia": place.continent?.identifier == "142"
+        case "region.europe": place.continent?.identifier == "150"
+        case "region.caribbean": place.containingRegion?.identifier == "029"
+        case "region.kurdistan": ["IQ", "IR", "SY", "TR"].contains(country)
+        default: false
+        }
+    }
+
     static let collidingCountryPrefixes: Set<String> = Set(["AG", "CH", "MA", "TN", "UK", "VI"]).union(reusedISOCodes)
 
-    /// Removes diaspora timezone markers such as `+6H USA` or `+6H NA` before reading a country name from a group suffix.
     static func strippingDiasporaTimezone(_ text: String) -> String {
         text.replacingOccurrences(of: #"[+-]\s*\d{1,2}\s*H\s+[A-Za-z]{2,12}\b"#, with: " ", options: .regularExpression)
     }
 
-    /// Unified country/region placement for a provider group label (shared by `LiveTVLineupClassifier` and `LiveTVChannelTagging`).
-    /// `isExplicitlyCountryless` is true for global topic groups (`HR| HORSE RACING`) whose prefix must not be re-read as a country.
     static func groupPlacement(prefix: String, suffix: String, fullGroup: String) -> (country: String?, regionID: String?, isExplicitlyCountryless: Bool) {
         let cleanedSuffix = strippingDiasporaTimezone(suffix)
         let suffixUpper = IPTVChannelName.foldingSuperscripts(cleanedSuffix)
             .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
         let suffixWords = Set(suffixUpper.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
 
-        // `HR| HORSE RACING` is a global horse-racing group, not Croatia.
         if prefix == "HR", suffixWords.contains("HORSE"), suffixWords.contains("RACING") {
             return (nil, nil, true)
         }
-        // `FR| CANAL+ AFRICA` carries African (`AF:`) feeds, not metropolitan France.
         if prefix == "FR", suffixWords.contains("AFRICA") || suffixWords.contains("AFRIQUE") {
             return (nil, "region.africa", false)
         }
         if let region = region(forPrefix: prefix) {
-            // "ASIA| BANGLADESH" is Bangladesh; "CR| HAITI" is Haiti; "AR| MBC +6H USA" stays Arabic after timezone strip.
             if let code = countryNamed(in: cleanedSuffix) { return (code, nil, false) }
             return (nil, region.id, false)
         }
@@ -129,7 +154,6 @@ public enum LiveTVLineupPlace {
         if let alias = countryPrefixAliases[prefix] {
             return (alias, nil, false)
         }
-        // `de| Nachrichten`: a separated code counts in either case.
         if !packagePrefixes.contains(prefix), isISOCountry(prefix) { return (prefix, nil, false) }
         if !packagePrefixes.contains(prefix),
            let raw = IPTVChannelName.split(fullGroup).tags.lazy.compactMap(\.country).first {
@@ -137,13 +161,11 @@ public enum LiveTVLineupPlace {
             let code = LiveTVChannelTagging.countryCodes[key] ?? (key.count == 2 ? key : nil)
             if let code { return (code, nil, false) }
         }
-        // No prefix this app knows: read what the title spells out. Two countries (`USA & Canada`) place nothing by themselves.
         let named = LiveTVCountryConvention.countriesNamed(in: fullGroup)
         if named.count == 1 { return (named.first, nil, false) }
         return (nil, named.isEmpty ? LiveTVCountryConvention.regionNamed(in: fullGroup) : nil, false)
     }
 
-    /// A country the text names ("24/7 INDIA", "BANGLADESH"), read as whole words; `nil` when it names several (`INDIA & PAKISTAN`).
     static func countryNamed(in text: String) -> String? {
         var found: String?
         let words = IPTVChannelName.foldingSuperscripts(strippingDiasporaTimezone(text))
@@ -165,11 +187,10 @@ public enum LiveTVLineupPlace {
         return found
     }
 
-    /// The country a folded, upper-case name spells, in English or in another language lists are written in (`DEUTSCHLAND`).
     static func country(named name: String) -> String? { countryByName[name] ?? countryByLocalName[name] }
 
-    /// Country names in the country's own languages and the most common list languages, from the system's data. Names that mean two
-    /// countries, or are too short to be safe, are left out.
+    private static let englishWordsInLocalNames: Set<String> = ["ISLAND", "SOMALI", "GRANADA", "NORFOLK", "MAURICE", "ASCENSION"]
+
     private static let countryByLocalName: [String: String] = {
         var found: [String: Set<String>] = [:]
         func add(_ code: String, in locale: Locale) {
@@ -177,7 +198,7 @@ public enum LiveTVLineupPlace {
             let key = name.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
                 .split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
             guard key.utf8.contains(where: { $0 >= 0x80 }) ? key.count >= 2 : key.count >= 5,
-                  key.split(separator: " ").count <= 3 else { return }
+                  key.split(separator: " ").count <= 3, !englishWordsInLocalNames.contains(key) else { return }
             found[key, default: []].insert(code)
         }
         for identifier in Locale.availableIdentifiers {
@@ -220,7 +241,6 @@ public enum LiveTVLineupPlace {
             ?? Locale(identifier: "en_GB").localizedString(forRegionCode: code) ?? code
     }
 
-    /// The short name the heading and tray use for a place ("UK", "US").
     public static func shortTitle(ofCode code: String) -> String {
         switch code {
         case "GB": "UK"
@@ -230,11 +250,8 @@ public enum LiveTVLineupPlace {
     }
 }
 
-/// How many channels of the provider's list fall in each place, counted once per import over the whole list
-/// (so the sheet can show them for countries that are not loaded).
 public struct LiveTVLineupInventory: Codable, Equatable, Sendable {
     public struct Group: Codable, Equatable, Identifiable, Sendable {
-        /// The provider's group title, or "" for channels with no group ("Everything Else").
         public let id: String
         public let title: String
         public var count: Int
@@ -250,7 +267,6 @@ public struct LiveTVLineupInventory: Codable, Equatable, Sendable {
     public var codeCounts: [String: Int]
     public var groups: [Group]
     public var adultCount: Int
-    /// Channels whose group names a region and no country inside it ("AFR| SOMALI TV": Africa, "ASIA| HINDI": Asia).
     public var regionCounts: [String: Int]
 
     public init(total: Int, codeCounts: [String: Int], groups: [Group], adultCount: Int, regionCounts: [String: Int] = [:]) {
@@ -267,7 +283,6 @@ public struct LiveTVLineupInventory: Codable, Equatable, Sendable {
         codeCounts = try container.decode([String: Int].self, forKey: .codeCounts)
         groups = try container.decode([Group].self, forKey: .groups)
         adultCount = try container.decode(Int.self, forKey: .adultCount)
-        // An inventory saved before regions were counted has none.
         regionCounts = try container.decodeIfPresent([String: Int].self, forKey: .regionCounts) ?? [:]
     }
 
@@ -291,26 +306,22 @@ public struct LiveTVLineupInventory: Codable, Equatable, Sendable {
         return merged
     }
 
-    /// The channels the lineup loads from this list (always-keep rows excluded: they are not countable from the list alone).
     public func keptCount(by lineup: LiveTVLineup) -> Int {
         codeCounts.reduce(0) { $0 + (lineup.keeps(code: $1.key) ? $1.value : 0) }
-            + regionCounts.reduce(0) { $0 + (lineup.placeIDs.contains($1.key) ? $1.value : 0) }
+            + regionCounts.reduce(0) { $0 + (lineup.keepsPlace($1.key) ? $1.value : 0) }
             + groups.reduce(0) { $0 + (lineup.keepsGroup($1.id) ? $1.count : 0) }
             + (lineup.includesAdult ? adultCount : 0)
     }
 }
 
-/// A channel the lineup left out, kept by name only so Search can still offer it.
 public struct LiveTVLeftOutChannel: Equatable, Sendable {
     public let id: String
     public let name: String
 }
 
-/// How one playlist row is placed. Names, groups and country lists repeat across a provider's list, so each is read once.
 struct LiveTVLineupClassifier {
     enum Placement: Equatable {
         case country(String)
-        /// The group names a region ("AFR| …") and no country inside it.
         case region(String)
         case group(String)
         case adult
@@ -321,16 +332,18 @@ struct LiveTVLineupClassifier {
         var regionID: String?
         var isAdult: Bool
         var isExplicitlyCountryless: Bool
-        /// The text before the group's `|` ("AFR"), upper case; "" when there is none.
         var prefix: String
     }
 
-    /// Which rule read the last row: "provider-country", "group-country:AFR", "group-region:ASIA", "name-prefix:UK", "adult", "none".
     private(set) var lastRule = "none"
     private var groupInfo: [String: GroupInfo] = [:]
     private var countryByList: [String: String?] = [:]
 
     mutating func placement(of channel: some LiveTVLineupRow) -> Placement {
+        if channel.lineupIsAdult {
+            lastRule = "adult"
+            return .adult
+        }
         let groups = channel.lineupGroups
         var groupCode: String?
         var groupRegion: String?
@@ -345,7 +358,6 @@ struct LiveTVLineupClassifier {
         }
         lastRule = "adult"
         if adult || Self.nameIsAdult(channel.lineupName) { return .adult }
-        // The provider's own country and group win over a name prefix: "TV: Weather" is a US channel in "US| TV", not Tuvalu.
         if let code = providerCode(of: channel) { lastRule = "provider-country"; return .country(code) }
         if let groupCode { lastRule = "group-country:" + (groups.first.map { information($0).prefix } ?? ""); return .country(groupCode) }
         if let groupRegion { lastRule = "group-region:" + (groups.first.map { information($0).prefix } ?? ""); return .region(groupRegion) }
@@ -355,13 +367,11 @@ struct LiveTVLineupClassifier {
         return .group(groups.first ?? "")
     }
 
-    /// The country the row's group files it under, which may differ from the country the row itself states.
     mutating func groupCountry(of channel: some LiveTVLineupRow) -> String? {
         for group in channel.lineupGroups { if let code = information(group).code { return code } }
         return nil
     }
 
-    /// The class of the row's first group, for the `prefixes` log: the prefix text and "country", "region" or "none".
     mutating func prefixClass(of channel: some LiveTVLineupRow, placement: Placement) -> (prefix: String, kind: String) {
         var prefix = channel.lineupGroups.first.map { information($0).prefix } ?? ""
         if prefix.isEmpty { prefix = Self.namePrefixToken(channel.lineupName) ?? "" }
@@ -373,8 +383,6 @@ struct LiveTVLineupClassifier {
         }
     }
 
-    /// The name's prefix ("CA EN:", "UK :", "ARG:", "PL VP:"): a region, a provider alias, or an ISO country code. Aliases: "AR:" is
-    /// Arabic (not Argentina; the mockup), "AF:" is Africa, "TV:" is a package, not Tuvalu.
     private func namePrefixPlacement(of channel: some LiveTVLineupRow) -> Placement? {
         guard let token = Self.namePrefixToken(channel.lineupName) else { return nil }
         if let region = LiveTVLineupPlace.region(forPrefix: token) { return .region(region.id) }
@@ -383,8 +391,6 @@ struct LiveTVLineupClassifier {
         return LiveTVLineupPlace.isISOCountry(token) ? .country(token) : nil
     }
 
-    /// The first word before a `:` or `|` within the name's first characters, upper case, with at most one short word (a language)
-    /// after it; case and a space before the colon do not matter. `nil` when the name has no such prefix.
     static func namePrefixToken(_ name: String) -> String? {
         let text = name.drop { $0 == "|" || $0 == " " }
         guard let end = text.prefix(14).firstIndex(where: { $0 == ":" || $0 == "|" }) else { return nil }
@@ -394,13 +400,12 @@ struct LiveTVLineupClassifier {
         return first.uppercased()
     }
 
-    /// The provider's own country value, which may list several ("CA;US").
     private mutating func providerCode(of channel: some LiveTVLineupRow) -> String? {
         if let list = channel.lineupCountry, !list.isEmpty {
             if let known = countryByList[list] {
                 if let known { return known }
             } else {
-                let code = LiveTVPrototypeChannel.metadataValues(list).lazy.compactMap(Self.isoCode).first
+                let code = LiveTVChannel.metadataValues(list).lazy.compactMap(Self.isoCode).first
                 countryByList[list] = code
                 if let code { return code }
             }
@@ -424,7 +429,6 @@ struct LiveTVLineupClassifier {
         return info
     }
 
-    /// The upper-case letters or digits before the group's `|`: "AFR" of "AFR| AFRICA VIP"; "" when the group has no such prefix.
     private static func prefix(of group: String) -> String {
         let text = IPTVChannelName.foldingSuperscripts(group)
         guard let bar = text.firstIndex(of: "|") else { return "" }
@@ -437,13 +441,11 @@ struct LiveTVLineupClassifier {
         return LiveTVChannelTagging.countryCodes[key] ?? LiveTVCountryConvention.country(of: key)
     }
 
-    /// Groups marked for adults, in the languages lists are written in.
     private static let adultWords: Set<String> = [
         "XXX", "18+", "+18", "PORN", "PORNO", "HENTAI", "EROTIC", "EROTICA", "EROTIK", "EROTIQUE", "EROTICO", "EROTICOS",
         "ADULT", "ADULTS", "ADULTE", "ADULTES", "ADULTO", "ADULTOS", "ADULTI", "ERWACHSENE", "VOLWASSENEN", "DOROSLYCH", "YETISKIN",
         "ВЗРОСЛЫЕ", "ВЗРОСЛЫХ", "للكبار"
     ]
-    /// `ADULT` is also an ordinary word: `ADULT SWIM`, `ADULT CONTEMPORARY`, `YOUNG ADULT`.
     private static let harmlessAfterAdult: Set<String> = ["SWIM", "CONTEMPORARY", "HITS", "EDUCATION", "LEARNING"]
 
     private static func isAdult(_ tokens: [String]) -> Bool {
@@ -463,33 +465,41 @@ struct LiveTVLineupClassifier {
         }
         return false
     }
+
+    static func isAdultDisplayName(_ name: String) -> Bool {
+        if nameIsAdult(name) { return true }
+        let tokens = IPTVChannelName.foldingSuperscripts(name).uppercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "+" })
+            .map(String.init)
+        return isAdult(tokens)
+    }
 }
 
-/// What the lineup needs to read of a row, so one filter serves a playlist's rows and a server's rows.
-protocol LiveTVLineupRow {
-    /// The id storage gives the row (what favourites and recents remember).
+protocol LiveTVLineupRow: Sendable {
     var lineupID: String { get }
     var lineupName: String { get }
-    /// The channel number as the provider wrote it, for the DEBUG audit only.
     var lineupNumber: String? { get }
-    /// `tvg-id` / `epg_channel_id`, `tvg-name` and the provider's radio flag, for the DEBUG snapshot only.
     var lineupGuideID: String? { get }
     var lineupGuideName: String? { get }
     var lineupIsRadio: Bool { get }
+    var lineupIsAdult: Bool { get }
     var lineupCountry: String? { get }
-    /// The provider's group titles; empty for a row without one.
     var lineupGroups: [String] { get }
-    /// The groups the live-event classifier reads (a row without a group is read under its single fallback category).
     var lineupEventGroups: [String] { get }
 }
 
-extension LiveTVPrototypeChannel: LiveTVLineupRow {
+extension LiveTVLineupRow {
+    var lineupIsAdult: Bool { false }
+}
+
+extension LiveTVChannel: LiveTVLineupRow {
     var lineupID: String { id }
     var lineupName: String { name }
     var lineupNumber: String? { String(number) }
     var lineupGuideID: String? { guideID }
     var lineupGuideName: String? { guideName }
     var lineupIsRadio: Bool { false }
+    var lineupIsAdult: Bool { isAdult }
     var lineupCountry: String? { country }
     var lineupGroups: [String] { groups ?? [] }
     var lineupEventGroups: [String] { categories }
@@ -502,6 +512,7 @@ extension LiveTVLastSeenSnapshot.Entry: LiveTVLineupRow {
     var lineupGuideID: String? { channel.guideID }
     var lineupGuideName: String? { channel.guideName }
     var lineupIsRadio: Bool { false }
+    var lineupIsAdult: Bool { channel.isAdult }
     var lineupCountry: String? { channel.country }
     var lineupGroups: [String] { channel.groups ?? [] }
     var lineupEventGroups: [String] { channel.categories }
@@ -514,12 +525,12 @@ extension ServerLiveTVChannel: LiveTVLineupRow {
     var lineupGuideID: String? { guideID }
     var lineupGuideName: String? { guideName }
     var lineupIsRadio: Bool { isRadio }
+    var lineupIsAdult: Bool { isAdult }
     var lineupCountry: String? { guideCountry }
     var lineupGroups: [String] { groups }
     var lineupEventGroups: [String] { groups.isEmpty ? [isRadio ? "Radio" : "Live TV"] : groups }
 }
 
-/// Why rows were loaded or left out, for the `lineupApplied` log line.
 struct LiveTVLineupSummary: Equatable, Sendable {
     var read = 0
     var kept = 0
@@ -527,10 +538,8 @@ struct LiveTVLineupSummary: Equatable, Sendable {
     var keptByGroupWithoutCountry: [String: Int] = [:]
     var keptAdult = 0
     var keptAlways = 0
-    /// Rows dropped as placeholders before any other rule (`LiveTVPlaceholder`); not part of `read - kept` accounting of places.
     var placeholders = 0
     var keptByRegion: [String: Int] = [:]
-    /// Every row's first-group prefix with how it was read ("country", "region", "none", "adult"), whether or not it was kept.
     var prefixCounts: [PrefixKey: Int] = [:]
 
     struct PrefixKey: Hashable, Sendable {
@@ -541,7 +550,6 @@ struct LiveTVLineupSummary: Equatable, Sendable {
     var dropped: Int { read - kept - placeholders }
     var keptWithoutCountry: Int { keptByGroupWithoutCountry.values.reduce(0, +) }
 
-    /// `event=lineupApplied` fields. Country codes and group titles only; never a URL or a channel name.
     func logFields(source: String, topGroups: Int = 30, topPrefixes: Int = 60) -> String {
         let countries = keptByCountry.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(12)
             .map { "\($0.key)=\($0.value)" }.joined(separator: "|")
@@ -556,27 +564,70 @@ struct LiveTVLineupSummary: Equatable, Sendable {
     }
 }
 
-/// Applies a lineup to a freshly read list of rows.
 enum LiveTVLineupFilter {
     struct Result<Row: LiveTVLineupRow> {
         var kept: [Row]
         var leftOut: [LiveTVLeftOutChannel]
         var inventory: LiveTVLineupInventory
         var summary: LiveTVLineupSummary
-        /// A debug audit that was told to defer its work: `finishInBackground()` it once the list is published.
         var audit: LiveTVLineupAudit?
     }
 
-    /// - Parameters:
-    ///   - keepIDs: ids (as `scopedID` makes them) of the channels always kept: favourites and recently watched.
-    ///   - scopedID: the id a raw channel gets in storage; called only for a row that is otherwise left out.
-    static func apply<Row: LiveTVLineupRow>(
-        _ lineup: LiveTVLineup, to channels: [Row], keepIDs: Set<String> = [],
-        scopedID: (Row) -> String = { $0.lineupID }, audit: LiveTVLineupAudit? = nil
-    ) -> Result<Row> {
-        audit?.begin(rows: channels.count)
-        defer { if audit?.defersWork != true { audit?.finish() } }
-        var classifier = LiveTVLineupClassifier()
+    private struct DigestKey: Hashable, Sendable {
+        let a: UInt64
+        let b: UInt64
+        let c: UInt64
+        let d: UInt64
+
+        init(_ digest: SHA256.Digest) {
+            var a: UInt64 = 0, b: UInt64 = 0, c: UInt64 = 0, d: UInt64 = 0
+            digest.withUnsafeBytes { raw in
+                a = raw.loadUnaligned(fromByteOffset: 0, as: UInt64.self)
+                b = raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self)
+                c = raw.loadUnaligned(fromByteOffset: 16, as: UInt64.self)
+                d = raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self)
+            }
+            self.a = a; self.b = b; self.c = c; self.d = d
+        }
+
+        static func parse(serverChannelID id: String) -> DigestKey? {
+            let prefix = "server-channel-"
+            guard id.hasPrefix(prefix) else { return nil }
+            let hex = id.utf8.dropFirst(prefix.utf8.count)
+            guard hex.count == 64 else { return nil }
+            var bytes = [UInt8](repeating: 0, count: 32)
+            var index = hex.startIndex
+            for byteIndex in 0..<32 {
+                guard let high = hexValue(hex[index]) else { return nil }
+                index = hex.index(after: index)
+                guard let low = hexValue(hex[index]) else { return nil }
+                index = hex.index(after: index)
+                bytes[byteIndex] = (high << 4) | low
+            }
+            return bytes.withUnsafeBytes { raw in
+                DigestKey(
+                    a: raw.loadUnaligned(fromByteOffset: 0, as: UInt64.self),
+                    b: raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self),
+                    c: raw.loadUnaligned(fromByteOffset: 16, as: UInt64.self),
+                    d: raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self)
+                )
+            }
+        }
+
+        private init(a: UInt64, b: UInt64, c: UInt64, d: UInt64) {
+            self.a = a; self.b = b; self.c = c; self.d = d
+        }
+
+        private static func hexValue(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 0x30...0x39: byte - 0x30
+            case 0x61...0x66: byte - 0x61 + 10
+            default: nil
+            }
+        }
+    }
+
+    private struct ChunkResult<Row: LiveTVLineupRow>: Sendable {
         var kept: [Row] = []
         var leftOut: [LiveTVLeftOutChannel] = []
         var codeCounts: [String: Int] = [:]
@@ -584,7 +635,129 @@ enum LiveTVLineupFilter {
         var groupOrder: [String] = []
         var regionCounts: [String: Int] = [:]
         var adultCount = 0
-        var summary = LiveTVLineupSummary(read: channels.count)
+        var summary = LiveTVLineupSummary()
+    }
+
+    static func apply<Row: LiveTVLineupRow>(
+        _ lineup: LiveTVLineup, to channels: [Row], keepIDs: Set<String> = [],
+        scopedID: (Row) -> String = { $0.lineupID }, serverKeepPrefix: String? = nil, audit: LiveTVLineupAudit? = nil
+    ) -> Result<Row> {
+        audit?.begin(rows: channels.count)
+        defer { if audit?.defersWork != true { audit?.finish() } }
+        let keptRegions = LiveTVLineupPlace.regions.filter { lineup.placeIDs.contains($0.id) }
+        var keptCountryCodes = lineup.placeIDs
+        for region in keptRegions { keptCountryCodes.formUnion(region.codes) }
+        let keepsEveryPlace = lineup.includesEveryPlace
+
+        var keepServerDigests: Set<DigestKey> = []
+        var keepOtherIDs: Set<String> = []
+        var prefixHasher: SHA256?
+        if lineup.keepsFavouritesAndRecents, !keepIDs.isEmpty {
+            if let serverKeepPrefix {
+                var hasher = SHA256()
+                let prefixBytes = Array(serverKeepPrefix.utf8)
+                prefixBytes.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+                prefixHasher = hasher
+                for id in keepIDs {
+                    if let digest = DigestKey.parse(serverChannelID: id) {
+                        keepServerDigests.insert(digest)
+                    } else {
+                        keepOtherIDs.insert(id)
+                    }
+                }
+            } else {
+                keepOtherIDs = keepIDs
+            }
+        }
+        let keepsAnyServer = prefixHasher != nil && !keepServerDigests.isEmpty
+        let keepsAnyOther = !keepOtherIDs.isEmpty
+        let cutTime = Date()
+        let stampZone = LiveTVEventTimeZoneInference.infer(
+            from: channels.lazy.map(\.lineupName).filter(LiveTVEventSlotClassifier.mentionsStamp))?.timeZone ?? .current
+
+        let workers = (audit == nil && !keepsAnyOther && channels.count >= 4_096)
+            ? min(6, ProcessInfo.processInfo.activeProcessorCount, channels.count / 2_048)
+            : 1
+        let merged: ChunkResult<Row>
+        if workers > 1 {
+            let immutableKeptCountryCodes = keptCountryCodes
+            let immutableKeepServerDigests = keepServerDigests
+            let immutablePrefixHasher = prefixHasher
+            let chunkBox = OSAllocatedUnfairLock(initialState: [ChunkResult<Row>?](repeating: nil, count: workers))
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                let start = channels.count * worker / workers
+                let end = channels.count * (worker + 1) / workers
+                let chunk = applyChunk(
+                    lineup: lineup, slice: channels[start..<end],
+                    keepsEveryPlace: keepsEveryPlace, keptCountryCodes: immutableKeptCountryCodes,
+                    keepServerDigests: immutableKeepServerDigests, keepOtherIDs: [],
+                    prefixHasher: immutablePrefixHasher, keepsAnyServer: keepsAnyServer, keepsAnyOther: false,
+                    cutTime: cutTime, stampZone: stampZone,
+                    scopedID: { _ in "" }, allowsScopedIDFallback: false, audit: nil
+                )
+                chunkBox.withLock { $0[worker] = chunk }
+            }
+            var acc = ChunkResult<Row>()
+            acc.kept.reserveCapacity(channels.count)
+            acc.summary.read = channels.count
+            var seenGroups = Set<String>()
+            for maybeChunk in chunkBox.withLock({ $0 }) {
+                guard let chunk = maybeChunk else { continue }
+                acc.kept.append(contentsOf: chunk.kept)
+                acc.leftOut.append(contentsOf: chunk.leftOut)
+                acc.codeCounts.merge(chunk.codeCounts, uniquingKeysWith: +)
+                acc.regionCounts.merge(chunk.regionCounts, uniquingKeysWith: +)
+                acc.groupCounts.merge(chunk.groupCounts, uniquingKeysWith: +)
+                for group in chunk.groupOrder where seenGroups.insert(group).inserted {
+                    acc.groupOrder.append(group)
+                }
+                acc.adultCount += chunk.adultCount
+                acc.summary.placeholders += chunk.summary.placeholders
+                acc.summary.keptAdult += chunk.summary.keptAdult
+                acc.summary.keptAlways += chunk.summary.keptAlways
+                acc.summary.keptByCountry.merge(chunk.summary.keptByCountry, uniquingKeysWith: +)
+                acc.summary.keptByRegion.merge(chunk.summary.keptByRegion, uniquingKeysWith: +)
+                acc.summary.keptByGroupWithoutCountry.merge(chunk.summary.keptByGroupWithoutCountry, uniquingKeysWith: +)
+                acc.summary.prefixCounts.merge(chunk.summary.prefixCounts, uniquingKeysWith: +)
+            }
+            merged = acc
+        } else {
+            merged = applyChunk(
+                lineup: lineup, slice: channels[...],
+                keepsEveryPlace: keepsEveryPlace, keptCountryCodes: keptCountryCodes,
+                keepServerDigests: keepServerDigests, keepOtherIDs: keepOtherIDs,
+                prefixHasher: prefixHasher, keepsAnyServer: keepsAnyServer, keepsAnyOther: keepsAnyOther,
+                cutTime: cutTime, stampZone: stampZone,
+                scopedID: scopedID, allowsScopedIDFallback: true, audit: audit
+            )
+        }
+        var summary = merged.summary
+        summary.read = channels.count
+        summary.kept = merged.kept.count
+        let groups = merged.groupOrder.map {
+            LiveTVLineupInventory.Group(id: $0, title: $0.isEmpty ? "Everything Else" : $0, count: merged.groupCounts[$0] ?? 0)
+        }.sorted { ($0.count, $1.title) > ($1.count, $0.title) }
+        return Result(
+            kept: merged.kept, leftOut: merged.leftOut,
+            inventory: LiveTVLineupInventory(
+                total: channels.count - summary.placeholders, codeCounts: merged.codeCounts,
+                groups: groups, adultCount: merged.adultCount, regionCounts: merged.regionCounts
+            ),
+            summary: summary, audit: audit
+        )
+    }
+
+    private static func applyChunk<Row: LiveTVLineupRow>(
+        lineup: LiveTVLineup, slice: ArraySlice<Row>,
+        keepsEveryPlace: Bool, keptCountryCodes: Set<String>,
+        keepServerDigests: Set<DigestKey>, keepOtherIDs: Set<String>,
+        prefixHasher: SHA256?, keepsAnyServer: Bool, keepsAnyOther: Bool,
+        cutTime: Date, stampZone: TimeZone,
+        scopedID: (Row) -> String, allowsScopedIDFallback: Bool, audit: LiveTVLineupAudit?
+    ) -> ChunkResult<Row> {
+        var classifier = LiveTVLineupClassifier()
+        var out = ChunkResult<Row>()
+        out.kept.reserveCapacity(slice.count)
         var groupIsEvent: [String: Bool] = [:]
         let isEventGroup: (String) -> Bool = { group in
             if let known = groupIsEvent[group] { return known }
@@ -592,78 +765,80 @@ enum LiveTVLineupFilter {
             groupIsEvent[group] = value
             return value
         }
-        let keepsAny = lineup.keepsFavouritesAndRecents && !keepIDs.isEmpty
-        kept.reserveCapacity(channels.count)
-        let cutTime = Date()
-        // The catalogue reads a source's stamps in the zone its names give; the cut must not drop tonight's game before that.
-        let stampZone = LiveTVEventTimeZoneInference.infer(
-            from: channels.lazy.map(\.lineupName).filter(LiveTVEventSlotClassifier.mentionsStamp))?.timeZone ?? .current
-        for channel in channels {
-            // Placeholders (headers, idle or ended event slots) are dropped first: no count, chip, audit row or later stage sees them.
-            if LiveTVPlaceholder.isPlaceholder(
-                name: channel.lineupName, groups: channel.lineupGroups, eventGroups: channel.lineupEventGroups,
-                now: cutTime, timeZone: stampZone, isEventGroup: isEventGroup) {
-                summary.placeholders += 1
+        @inline(__always) func keepsCountry(_ code: String) -> Bool {
+            keepsEveryPlace || keptCountryCodes.contains(code)
+        }
+        for channel in slice {
+            let eventGroups = channel.lineupEventGroups
+            let name = channel.lineupName
+            if LiveTVChannelKind.isSectionMarker(name: name, groups: channel.lineupGroups)
+                || LiveTVDiscontinuedChannel.isDiscontinuedChannelName(name) {
+                out.summary.placeholders += 1
                 continue
+            }
+            var classifiedEventSlot: LiveTVEventSlot?
+            if LiveTVEventSlotClassifier.isCandidate(name: name, groups: eventGroups, groupIsEvent: isEventGroup) {
+                if let slot = LiveTVEventSlotClassifier.classify(name: name, groups: eventGroups, timeZone: stampZone) {
+                    if LiveTVPlaceholder.isPlaceholder(slot, inEventGroup: eventGroups.contains(where: isEventGroup), now: cutTime) {
+                        out.summary.placeholders += 1
+                        continue
+                    }
+                    classifiedEventSlot = slot
+                }
             }
             let placement = classifier.placement(of: channel)
             let prefixClass = classifier.prefixClass(of: channel, placement: placement)
-            summary.prefixCounts[LiveTVLineupSummary.PrefixKey(prefix: prefixClass.prefix, kind: prefixClass.kind), default: 0] += 1
+            out.summary.prefixCounts[LiveTVLineupSummary.PrefixKey(prefix: prefixClass.prefix, kind: prefixClass.kind), default: 0] += 1
             let inLineup: Bool
             switch placement {
             case .country(let code):
-                codeCounts[code, default: 0] += 1
-                // `Premier Sports 1 IE` under `United Kingdom` is the Irish feed of a channel the list offers UK viewers.
-                inLineup = lineup.keeps(code: code) || classifier.groupCountry(of: channel).map(lineup.keeps) == true
-                if inLineup { summary.keptByCountry[code, default: 0] += 1 }
+                out.codeCounts[code, default: 0] += 1
+                inLineup = keepsCountry(code) || classifier.groupCountry(of: channel).map(keepsCountry) == true
+                if inLineup { out.summary.keptByCountry[code, default: 0] += 1 }
             case .region(let id):
-                regionCounts[id, default: 0] += 1
-                inLineup = lineup.placeIDs.contains(id)
-                if inLineup { summary.keptByRegion[id, default: 0] += 1 }
+                out.regionCounts[id, default: 0] += 1
+                inLineup = keepsEveryPlace || lineup.placeIDs.contains(id)
+                if inLineup { out.summary.keptByRegion[id, default: 0] += 1 }
             case .group(let id):
-                if groupCounts[id] == nil { groupOrder.append(id) }
-                groupCounts[id, default: 0] += 1
+                if out.groupCounts[id] == nil { out.groupOrder.append(id) }
+                out.groupCounts[id, default: 0] += 1
                 inLineup = lineup.keepsGroup(id)
-                if inLineup { summary.keptByGroupWithoutCountry[id, default: 0] += 1 }
+                if inLineup { out.summary.keptByGroupWithoutCountry[id, default: 0] += 1 }
             case .adult:
-                adultCount += 1
+                out.adultCount += 1
                 inLineup = lineup.includesAdult
-                if inLineup { summary.keptAdult += 1 }
+                if inLineup { out.summary.keptAdult += 1 }
             }
             if inLineup {
-                kept.append(channel)
+                out.kept.append(channel)
                 audit?.record(channel, scopedID: scopedID(channel), placement: placement, rule: classifier.lastRule, kept: true, reason: Self.reason(of: placement))
                 continue
             }
-            // Left out. Adult is never loaded unless the lineup includes it, whatever else would keep it.
             if placement != .adult {
-                // Only a slot with an event on (the cheap candidate test first); "NO EVENT STREAMING" placeholders are not kept.
-                if lineup.keepsLiveEvents,
-                   LiveTVEventSlotClassifier.isCandidate(
-                    name: channel.lineupName, groups: channel.lineupEventGroups, groupIsEvent: isEventGroup),
-                   LiveTVEventSlotClassifier.classify(name: channel.lineupName, groups: channel.lineupEventGroups) != nil {
-                    kept.append(channel); summary.keptAlways += 1
+                if lineup.keepsLiveEvents, classifiedEventSlot != nil {
+                    out.kept.append(channel); out.summary.keptAlways += 1
                     audit?.record(channel, scopedID: scopedID(channel), placement: placement, rule: classifier.lastRule, kept: true, reason: "always-keep:live-event")
                     continue
                 }
-                if keepsAny, keepIDs.contains(scopedID(channel)) {
-                    kept.append(channel); summary.keptAlways += 1
+                var isKeptByID = false
+                if keepsAnyServer, var hasher = prefixHasher {
+                    var rawID = channel.lineupID
+                    rawID.withUTF8 { bytes in hasher.update(bufferPointer: UnsafeRawBufferPointer(bytes)) }
+                    isKeptByID = keepServerDigests.contains(DigestKey(hasher.finalize()))
+                }
+                if !isKeptByID, keepsAnyOther, allowsScopedIDFallback {
+                    isKeptByID = keepOtherIDs.contains(scopedID(channel))
+                }
+                if isKeptByID {
+                    out.kept.append(channel); out.summary.keptAlways += 1
                     audit?.record(channel, scopedID: scopedID(channel), placement: placement, rule: classifier.lastRule, kept: true, reason: "always-keep:favourite-or-recent")
                     continue
                 }
             }
             audit?.record(channel, scopedID: scopedID(channel), placement: placement, rule: classifier.lastRule, kept: false, reason: Self.reason(of: placement) + "-off")
-            if lineup.searchesLeftOut { leftOut.append(LiveTVLeftOutChannel(id: channel.lineupID, name: channel.lineupName)) }
+            if lineup.searchesLeftOut, placement != .adult { out.leftOut.append(LiveTVLeftOutChannel(id: channel.lineupID, name: name)) }
         }
-        summary.kept = kept.count
-        let groups = groupOrder.map {
-            LiveTVLineupInventory.Group(id: $0, title: $0.isEmpty ? "Everything Else" : $0, count: groupCounts[$0] ?? 0)
-        }.sorted { ($0.count, $1.title) > ($1.count, $0.title) }
-        return Result(
-            kept: kept, leftOut: leftOut,
-            inventory: LiveTVLineupInventory(total: channels.count - summary.placeholders, codeCounts: codeCounts, groups: groups, adultCount: adultCount, regionCounts: regionCounts),
-            summary: summary, audit: audit
-        )
+        return out
     }
 
     private static func reason(of placement: LiveTVLineupClassifier.Placement) -> String {
@@ -675,7 +850,11 @@ enum LiveTVLineupFilter {
         }
     }
 
-    /// Re-applies a lineup to rows that were already filtered once (a cached list); changes nothing about counts.
+    static func withoutAdult<Row: LiveTVLineupRow>(_ channels: [Row]) -> [Row] {
+        var classifier = LiveTVLineupClassifier()
+        return channels.filter { classifier.placement(of: $0) != .adult }
+    }
+
     static func narrow<Row: LiveTVLineupRow>(_ lineup: LiveTVLineup, _ channels: [Row], keepIDs: Set<String>) -> [Row] {
         apply(lineup, to: channels, keepIDs: keepIDs).kept
     }

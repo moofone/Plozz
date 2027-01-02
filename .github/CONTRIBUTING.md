@@ -1,6 +1,6 @@
 # Contributing to Plozz
 
-Plozz is a free, open source media client for Apple TV, iPhone, and iPad.
+Plozz is a free, open source media client for Apple TV, iPhone, iPad and Mac.
 **One PR, one focused change:** make it easy to understand, reproduce, and verify.
 
 ## Development pipeline
@@ -9,11 +9,15 @@ Plozz is a free, open source media client for Apple TV, iPhone, and iPad.
 - Submit one bug fix, feature, or refactor with its tests and documentation.
   Split independently useful changes; leave unrelated cleanup, formatting,
   dependency upgrades, and features for separate PRs.
-- Follow [coding norms](#coding-norms) and reuse shared behavior rather than
-  copying it between providers or platforms.
+- Apply the [product principles](../AGENTS.md#product-principles) and
+  [keep changes small](../AGENTS.md#keep-changes-small). The same standards
+  apply to human and agent contributions.
 - Add regression tests that fail without the fix, including relevant failure
   and cancellation paths. Build and test affected platforms and sources using
   the [smallest meaningful checks](#tests).
+- When user-facing behavior changes, update the affected [feature map](../docs/features/README.md)
+  entry and its verification steps in the same change. Internal refactors alone
+  don't require a map edit.
 
 ### Design and UX
 
@@ -35,8 +39,8 @@ compile.
 
 ### Before opening a PR
 
-Review the final diff yourself. **Independent agent review before submission
-is strongly recommended**, including for human-written code. Check correctness,
+Run `tools/check.sh` and review the final diff yourself. **Independent agent
+review is strongly recommended**, including for human-written code. Check correctness,
 regressions, provider/platform assumptions, and test gaps; resolve or explain
 findings. No specific tool/model is required. Agent review does not replace
 tests or author responsibility. See [agent guidance](../AGENTS.md).
@@ -44,7 +48,7 @@ tests or author responsibility. See [agent guidance](../AGENTS.md).
 Complete the [PR template](pull_request_template.md): explain the outcome,
 affected sources/platforms, [verification](#tests), and review status. For UI
 changes, a screenshot or short recording is a helpful courtesy, not a PR
-requirement. See [visual review](../docs/screenshots.md#feature-review).
+requirement. See [visual review](../docs/feature-review.md).
 Keep evidence current and address CI failures before requesting merge.
 
 Keep defects from active, unreleased work in its current task or existing issue.
@@ -205,15 +209,12 @@ PLOZZ_SIM_ID="$UDID" tools/xcbuild.sh ios -scheme PlozziOSPresentationTests test
   -only-testing:PlozziOSPresentationTests/LibraryNavigationTests
 ```
 
-The wrapper generates a missing project. Pass `--regen` after project inputs
-or source paths change. Debug app and hosted test builds reuse
+The wrapper regenerates a missing project or stale workspace package lock.
+Pass `--regen` for other project input or source path changes. Debug app and hosted test builds reuse
 `.build/xcbuild/<platform>-debug` inside this checkout, including the private
 SwiftPM checkout. iPhone and iPad simulators share the iOS build. Each test
 run gets its own `.build/xcresults` directory. Xcode still checks inputs and
 rebuilds changed code; the wrapper never installs a previous binary.
-If a stale shared repository cache lacks a locked revision, retry with
-`PLOZZ_PACKAGE_CACHE_PATH="$PWD/.build/package-cache"` rather than deleting
-shared data or changing the pin.
 
 Builds using the same folder wait automatically. Independent worktrees can
 build in parallel. Within a worktree, regenerating or moving `Plozz.xcodeproj`
@@ -228,31 +229,8 @@ TV, iPhone and iPad probes default to direct simulator input and capture
 for supported commands. Mac probes stay offscreen. Keep XCTest for regression
 assertions, gesture coverage and remote-specific behavior.
 
-Apple HomeView uses the iPhone app's [CarPlay Audio scene](https://developer.apple.com/documentation/carplay/audio),
-not a separate app target. Signed builds require CarPlay Audio on the iOS App ID
-and in its provisioning profile. The iPhone app declares `LongFormVideo` as its
-initial AirPlay route-sharing policy so the system can route video before
-playback starts. HomeView movie playback also selects that policy when it
-activates the audio session, including after music playback. Side-by-side builds with a different bundle ID
-do not inherit the canonical app's entitlement. When testing the scene, exercise
-both a cold connection and a switch to a locked profile while browsing. Use a
-session that reports no video support to verify the library remains browsable.
-On iOS 26.4 and later, playable rows request system video presentation; the
-system decides whether to show video or fall back to Now Playing. Verify an
-actual picture on HomeView separately from library visibility. On Jellyfin and
-Emby, HomeView prefers the original file. For Matroska or an HEVC tag that
-needs repair, it requests a remux. Jellyfin negotiates HLS using its
-transcoding profile, but the playback URL must request both video and audio
-stream copy; an offer requiring a codec change is not used for repair. Verify that
-compatible MP4 files still direct play. After switching profiles, verify that
-HomeView Live TV shows the new profile's channels without waiting for program
-titles and that no channels from the previous profile remain selectable.
-Try a known-working channel with a phone guide preview already active. The
-preview must not veto a HomeView tune; provider tuner limits still apply.
-Also cold-launch the iPhone into an IPTV profile: an unchanged account refresh
-must not interrupt the first lineup load or an active channel stream. The guide
-should load when foreground storage becomes available, without a tab switch;
-an interrupted request is not evidence that the source has zero channels.
+HomeView support uses the iPhone app's CarPlay scene and needs its entitlement;
+see [HomeView](../docs/homeview.md).
 
 Normal builds need no Java disc runtime. See
 [disc navigation](../docs/playback-engines.md#native-only-distribution-and-experimental-local-builds)
@@ -300,14 +278,17 @@ tools/run-focus-tests.sh -only-testing:PlozzFocusTests/DetailPrimaryFocusHostedT
 ```
 
 The package runner takes test target names; omitting them runs its full matrix.
-Both examples target tvOS simulators. iOS presentation coverage is separate;
-see the [testing policy](../docs/testing-policy.md) for runners and selection.
-Do not use desktop `swift test` for this Apple-platform package.
+Both examples target tvOS simulators. CI also requires fixture-backed tests
+in the iPhone and Mac app hosts. Run those selections locally with:
 
-Changes to hero first paint, shared animation, or cross-tab navigation state
-need a regression that exercises the surface (rendered/hosted fixture or an
-app-hosted interaction), plus a manual device/simulator recipe. A guard that
-only scans source text is not behavior coverage.
+```bash
+PLOZZ_SIM_ID="$IPHONE_UDID" python3 tools/ci-hosted.py ios
+XCODE_XCCONFIG_FILE="$PWD/.github/actions/ci-prepare/mac-tests.xcconfig" python3 tools/ci-hosted.py macos
+```
+
+These selections exclude live accounts and interactive desktop checks. See
+the [testing policy](../docs/testing-policy.md) for other runners and selection.
+Do not use desktop `swift test` for this Apple-platform package.
 
 Report exact commands and pass/fail/skip results, plus a short manual recipe:
 source, OS/device or simulator, settings, steps, and expected/actual behavior.
@@ -316,7 +297,7 @@ from hardware, and compilation from behavior. Docs-only changes need no app buil
 
 ### Screenshots
 
-For a visible fix or feature, the [visual review tools](../docs/screenshots.md#feature-review)
+For a visible fix or feature, the [visual review tools](../docs/feature-review.md)
 can capture a single view or compare affected platforms. Share only sanitized
 media you have permission to publish; ordinary manual screenshots are welcome too.
 
@@ -358,8 +339,10 @@ stay thin. Start with the relevant owner:
 | Metadata, ratings, tracking | [MetadataKit](../Sources/MetadataKit/README.md), [RatingsService](../Sources/RatingsService/README.md), [TraktService](../Sources/TraktService/README.md), [WetrakrService](../Sources/WetrakrService/README.md), [CoreTrackerAuth](../Sources/CoreTrackerAuth/README.md) |
 | Downloads and Top Shelf | [MediaDownloads](../Sources/MediaDownloads/README.md), [TopShelfKit](../Sources/TopShelfKit/README.md) |
 
-Keep cross-view/platform state in core or runtime modules, not app shells.
-See the [architecture roadmap](../docs/architecture-roadmap.md) for proposed work.
+Give a product rule one owner in core or runtime. For example, share which
+copy Play selects, not how a viewer selects it. Keep OS services and UI at
+the edges. Prefer portable rules, but don't add abstractions for hypothetical
+ports or force unlike native interactions through one component.
 
 ## Coding norms
 

@@ -4,9 +4,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Says what the guide is waiting for while it shows placeholder rows: the provider's catalogue import (with its measured
-/// count), the guide download, or a plain loading note. Appears only once a load has lasted long enough to notice, so a
-/// quick cached open never flashes it.
 struct PrototypeGuideLoadingStatus: View {
     let preparation: LiveTVGuidePreparationModel.Status?
     private let activity = ServerCatalogImportActivity.shared
@@ -28,7 +25,7 @@ struct PrototypeGuideLoadingStatus: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .task {
-            try? await Task.sleep(for: Self.revealDelay)
+            try? await LiveTVTimer.sleep(for: Self.revealDelay)
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { isShown = true }
         }
@@ -58,13 +55,8 @@ struct PrototypeGuideLoadingStatus: View {
         }
     }
 
-    #if os(tvOS)
     private static let maxWidth: CGFloat = 760
     private static let margin: CGFloat = 48
-    #else
-    private static let maxWidth: CGFloat = 480
-    private static let margin: CGFloat = 20
-    #endif
 }
 
 private extension ServerCatalogImportActivity.Import.Stage {

@@ -54,7 +54,6 @@ public struct LiveTVRegionalFilter: Codable, Equatable, Sendable {
     }
 }
 
-/// Provider metadata only; category labels are never guessed to be country or language tags.
 public struct LiveTVChannelOrganizationMetadata: Codable, Equatable, Sendable {
     public let sourceID: String?
     public let categories: [String]
@@ -73,7 +72,6 @@ public enum LiveTVChannelHiddenReason: Equatable, Sendable {
     case channel, category, region, missingMetadata, scan
 }
 
-/// Profile choices, separate from catalog membership and individual favorites/hiding.
 public struct LiveTVChannelOrganization: Codable, Equatable, Sendable {
     public var categories: [String: LiveTVCategoryRule] = [:]
     public var region = LiveTVRegionalFilter()
@@ -169,9 +167,6 @@ public enum LiveTVRegionMetadata {
         return languageAliases[key] ?? key
     }
 
-    /// The one language a playlist field states, however it writes it: `EN`, `eng`, `en-US`, `English`, `Français`.
-    /// `nil` for several languages, for none (`und`) and for text that is no language. Unlike `language(_:)`, whose
-    /// results are saved in region choices, an unknown value never comes back as a key of its own.
     public static func singleLanguageCode(_ values: [String]) -> String? {
         let codes = Set(values.compactMap { value -> String? in
             let key = normalized(value)
@@ -186,7 +181,6 @@ public enum LiveTVRegionMetadata {
 
     private static let unspecificLanguages: Set<String> = ["und", "mul", "mis", "zxx"]
 
-    /// Languages in their own words, and the older three-letter codes (ISO 639-2/B) broadcasters still write.
     private static let otherLanguageNames: [String: String] = {
         var result: [String: String] = [:]
         for language in Locale.LanguageCode.isoLanguageCodes where language.identifier.count == 2 {

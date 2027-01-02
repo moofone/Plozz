@@ -1,24 +1,13 @@
 import Foundation
 
-/// What kind of lineup row a channel is, for logo matching. Computed from the name and the provider's
-/// group labels alone, once per catalog build.
 public enum LiveTVChannelKind: String, Equatable, Sendable {
-    /// A decorated line that only labels a run of channels ("## 24/7 ACTION/ADVENTURE ##"); it is not a channel.
     case sectionMarker
-    /// A dated game, PPV slot or bundle. It is not a channel, so no logo is matched (it belongs to the Events filter).
     case event
-    /// A radio station inside a TV group ("CA: CJWV Oldies 96.7 FM", "Best Hits Radio 80's"). It has no TV guide.
     case radio
-    /// A 24/7 single-show channel ("24/7: NCIS"); its logo is the show's title logo.
     case showLoop
-    /// A free ad-supported streaming channel or provider-curated stream (AT&T, PRIME, RK, TUBI prefixes).
     case fast
-    /// Everything else: a linear channel.
     case linear
 
-    /// Provider name prefixes that mark FAST/streaming lineups, for a row whose name the guide does not know as a station.
-    /// Evidence: the export's `AT&T:` (846 rows), `PRIME:` (1,032), `RK:` (652) and `TUBI:` (152) prefixes sit in groups of the same
-    /// names (`RK:` in `US| ROKU`, which the package rule of `IPTVChannelName.packagePrefix` cannot corroborate).
     static let fastPrefixes: Set<String> = ["AT&T", "PRIME", "RK", "TUBI"]
 
     private static let shelfName = LiveTVNameRegex(
@@ -30,9 +19,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
     ]
     private static let oneplayPrefix = LiveTVNameRegex(#"^ONEPLAY\s*[-:]?\s*"#, caseInsensitive: true)
 
-    /// `stations` and `country` are for a guide-aware caller: a row filed under a package label (`PRIME:` in `CA| PRIME`,
-    /// `IPTVChannelName.packagePrefix`) is judged by the name after the label, and a name the guide has a station for is a linear
-    /// channel, not FAST (`PRIME: GLOBAL MARITIMES` is the station `CA EN: GLOBAL MARITIMES HD` is). `country` is read only for such rows.
     public static func classify(
         name: String, groups: [String], stations: LiveTVGuideStationIndex? = nil, country: @autoclosure () -> String? = nil
     ) -> LiveTVChannelKind {
@@ -59,23 +45,17 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         return .linear
     }
 
-    /// A section header (`IPTVChannelName.isSectionMarker`, rule C) against the row's own groups, or alone when it has none.
     public static func isSectionMarker(name: String, groups: [String]) -> Bool {
         guard IPTVChannelName.opensLikeSectionMarker(name) else { return false }
         if groups.isEmpty { return IPTVChannelName.isSectionMarker(name: name, groupTitle: nil) }
         return groups.contains { IPTVChannelName.isSectionMarker(name: name, groupTitle: $0) }
     }
 
-    // MARK: Radio
-
-    /// A radio frequency (`96.7 FM`, `FM 96.7`, `1010 AM`) or a lone `FM` word.
     private static let frequency = LiveTVNameRegex(#"\b\d{2,4}(?:[.,]\d)?\s*(?:FM|AM)\b|\b(?:FM|AM)\s*\d{2,4}[.,]\d\b|\bFM\b"#, caseInsensitive: true)
 
-    /// The word `RADIO` in a TV brand's own name does not make a radio station: the word after it, folded.
     static let radioBrandFollowers: Set<String> = ["CANADA", "TELE", "TELEVISION", "TV"]
     private static let tvSignalWords: Set<String> = ["tv", "television", "fernsehen"]
 
-    /// Radio by signal: a frequency, or the word `RADIO`/`RADYO` that is not a TV brand (`ICI RADIO-CANADA TÉLÉ`, `RADIO BREMEN TV`).
     public static func isRadio(name: String) -> Bool {
         isRadio(name: name, groups: [])
     }
@@ -102,25 +82,17 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         }
     }
 
-    // MARK: Replay and VOD slots
-
     private static let replayName = LiveTVNameRegex(#"\b(SERIES INFO|RED BUTTON|REPLAYS?|HIGHLIGHTS|OFF AIR|OVERFLOW\s*\d*)\b"#, caseInsensitive: true)
     private static let replayGroup = LiveTVNameRegex(#"\b(REPLAYS?|IPLAYER|ON\s*DEMAND|VOD)\b"#, caseInsensitive: true)
 
-    /// A slot that replays, informs or overflows rather than being a channel, by name; or, for a row with no guide id of its own,
-    /// a VOD/replay pack by its group.
     public static func isReplaySlot(name: String, groups: [String], hasGuideID: Bool) -> Bool {
         replayName.matches(name) || (!hasGuideID && groups.contains { replayGroup.matches(IPTVChannelName.foldingSuperscripts($0)) })
     }
 
-    // MARK: Events
-
-    /// An event slot, by the single rule `LiveTVEventSlotClassifier.isEventSlot` (shared with the Events filter).
     public static func isEvent(name: String, groups: [String]) -> Bool {
         LiveTVEventSlotClassifier.isEventSlot(name: name, groups: groups)
     }
 
-    /// Whether logo matching treats the row as an event (no network, no logo): an event slot that no network brand names.
     public static func isEventForLogos(name: String, groups: [String]) -> Bool {
         isEvent(name: name, groups: groups) && !LiveTVEventSlotClassifier.isNumberedLiveEventSlot(name: name)
     }
@@ -131,11 +103,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
             .map(String.init)
     }
 
-    // MARK: 24/7 loops
-
-    /// Group labels whose rows are named for a single show, though they do not say 24/7. Evidence: "US: COBRA KAI 4K",
-    /// "US: BLACK MIRROR 4K" and "US: NCIS: 4K" in `US| CINEMA TV SHOWS` (312 rows), `US| NETFLIX ON AIR` (134 rows),
-    /// `TR| DIZILER 4K` (90 rows), and `AR| NETFLIX SERIES 4K` (18 rows).
     static let showGroupLabels = ["CINEMA TV SHOWS", "NETFLIX ON AIR", "DIZILER", "NETFLIX SERIES"]
 
     private static func isFastGroup(_ groups: [String]) -> Bool {
@@ -146,7 +113,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         }
     }
 
-    /// Inside `FR| LUXPLAY`, rows whose name lacks `LUXPLAY` are single-show cartoon loops (`FR: ANGELO`, `FR: TOM & JERRY`).
     private static func isLuxplayShowLoop(name: String, groups: [String]) -> Bool {
         let inLuxplay = groups.contains { group in
             let label = group.split(separator: "|", maxSplits: 1).last.map(String.init) ?? group
@@ -156,18 +122,11 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         return !IPTVChannelName.foldingSuperscripts(name).uppercased().contains("LUXPLAY")
     }
 
-    /// The show title of a 24/7 single-show channel, or `nil` when the row is not one. A loop has a `24/7:` name
-    /// prefix or sits in a group whose label starts with `24/7` (after the country prefix).
-    /// `includingActors`: the "24/7 MOVIES/ACTORS" rows too. Their titles are no use for a logo search, but they are loops: the guide
-    /// shows each as one cell named for its actor or film run.
     public static func showLoopTitle(name: String, groups: [String], includingActors: Bool = false) -> String? {
-        // "## 24/7 COMEDY ##" sits in the group "24/7 COMEDY" but labels the run; it is a header, not a show.
         guard !isSectionMarker(name: name, groups: groups) else { return nil }
         return loopTitle(name: name, groups: groups, includingActors: includingActors, inGroup: isLoopGroup(groups))
     }
 
-    /// A catalog repeats its group labels across thousands of rows. Cache the group rule
-    /// within the build and keep the ungrouped name split for potential loops only.
     static func catalogLoopTitle(name: String, groups: [String], loopGroups: inout [String: Bool]) -> String? {
         let inGroup = groups.contains { group in
             if let known = loopGroups[group] { return known }
@@ -175,7 +134,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
             loopGroups[group] = value
             return value
         }
-        // Neither ASCII name cleanup nor prefix removal can introduce the slash in 24/7 or the 24H loop marker.
         guard inGroup
                 || name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 >= 128 })
                 || contains24H(name),
@@ -237,12 +195,8 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         let primary = LiveTVTMDbLogoMatcher.primaryKey(splitName)
         let trailing24H = trailing24HTitle(from: primary)
         guard hasPrefix || inGroup || trailing24H != nil else { return nil }
-        // "24/7 MOVIES/ACTORS" (171 rows) names actors and film genres, not shows: a TV search finds 1% of them.
         if !includingActors, groups.contains(where: { $0.uppercased().contains("MOVIES/ACTORS") }) { return nil }
-        // Group labels such as "24/7 PPV" or "24/7 DISNEY+" name a theme, not a show; the row's own title is used.
-        // "ONEPLAY Paw Patrol" (120 rows in `24/7 ONEPLAY`): the leading word is the playlist's own brand, not part of the title.
         var title = oneplayPrefix.replacing(primary)
-        // "UK: 24/7 24/7 LAW AND ORDER": the provider repeats the loop marker inside the name; the show is what follows it.
         while title.uppercased().hasPrefix("24/7"), let rest = Optional(String(title.dropFirst(4)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ":-")))),
               !rest.isEmpty {
             title = rest
@@ -264,8 +218,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         }
     }
 
-    /// True when the stripped name starts with `24/7` followed by a separator and a title (`US: 24/7 SCRUBS HD`),
-    /// distinct from linear channels with a trailing `24/7` (`DATELINE 24/7`).
     private static func startsWithLoopMarker(_ text: String) -> Bool {
         guard text.hasPrefix("24/7"), text.count > 4 else { return false }
         let after = text.index(text.startIndex, offsetBy: 4)
@@ -274,7 +226,6 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         return !text[text.index(after: after)...].trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    /// The text before the first `:` or `|` when it is short ("AT&T", "24/7", "CA EN"), upper-cased.
     static func namePrefix(_ name: String) -> String? {
         guard let end = name.firstIndex(where: { $0 == ":" || $0 == "|" }) else { return nil }
         let prefix = name[name.startIndex..<end].trimmingCharacters(in: .whitespaces).uppercased()

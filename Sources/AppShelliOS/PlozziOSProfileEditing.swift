@@ -9,7 +9,6 @@ extension EnvironmentValues {
     @Entry var hasVisibleSettingsNavigationEntry = false
 
     var plozziOSUsesVerticalToolbar: Bool {
-        // SDK 27.1 introduced the native rail APIs; older SDKs keep their layout.
         #if canImport(SwiftUI, _version: 8.0.85)
         if #available(iOS 27.1, *) {
             return toolbarVerticalEdge != nil
@@ -79,12 +78,6 @@ struct PlozziOSSettingsToolbarItem<LeadingActions: View>: ToolbarContent {
     }
 }
 
-/// The settings entry point shown across the iOS app — Home, Search, Downloads
-/// and the empty-library shell. It renders the **active profile's real avatar**
-/// (borrowed photo, emoji, or symbol on its chosen colour, via the shared
-/// `ProfileAvatarView`) instead of a generic gear, so the control both opens
-/// Settings and shows "who's watching." Reads the active profile from the
-/// environment app model so any toolbar can drop it in with just an action.
 struct PlozziOSSettingsAvatarButton: View {
     @Environment(PlozziOSAppModel.self) private var appModel
     @Environment(\.themePalette) private var palette
@@ -93,37 +86,29 @@ struct PlozziOSSettingsAvatarButton: View {
     var onEditLibrary: (() -> Void)?
     let action: () -> Void
 
-    private var menu: ProfileMenu? {
-        if let onEditHome { return ProfileMenu(page: .home, edit: onEditHome, settings: action) }
-        if let onEditLibrary { return ProfileMenu(page: .library, edit: onEditLibrary, settings: action) }
+    private func menu(for avatar: ProfileAvatarView) -> ProfileMenu? {
+        if let onEditHome { return ProfileMenu(avatar: avatar, page: .home, edit: onEditHome, settings: action) }
+        if let onEditLibrary { return ProfileMenu(avatar: avatar, page: .library, edit: onEditLibrary, settings: action) }
         return nil
     }
 
     var body: some View {
         let profile = appModel.profiles.activeProfile
-        let avatar = Label {
-            Text("Settings for \(profile.name)")
-        } icon: {
-            // Native toolbars can extract the Image without its modifiers.
-            // Bake the crop, size and original colors into the image.
-            ProfileAvatarView(
-                profile: profile, size: diameter - 2 * PlozziOSPageHeaderLayout.profileInset,
-                rendersAsImage: true
-            )
-        }
+        let avatar = ProfileAvatarView(
+            profile: profile, size: diameter - 2 * PlozziOSPageHeaderLayout.profileInset,
+            rendersAsImage: true
+        )
         Group {
-            if let menu {
-                avatar.plozziOSPageAction(diameter: diameter)
-                    .accessibilityHidden(true)
-                    .overlay {
-                        menu
-                            .accessibilityIdentifier("\(menu.page.rawValue)-profile-menu")
-                            .accessibilityLabel(Text("Settings for \(profile.name)"))
-                    }
+            if let menu = menu(for: avatar) {
+                menu
+                    .frame(width: diameter, height: diameter)
+                    .accessibilityIdentifier("\(menu.page.rawValue)-profile-menu")
                     .tint(palette.primaryText)
             } else {
-                Button(action: action) { avatar }
-                    .plozziOSPageAction(diameter: diameter)
+                Button(action: action) {
+                    Label { Text("Settings for \(profile.name)") } icon: { avatar }
+                }
+                .plozziOSPageAction(diameter: diameter)
             }
         }
         .accessibilityLabel(Text("Settings for \(profile.name)"))
@@ -142,17 +127,46 @@ private struct ProfileMenu: UIViewRepresentable {
         }
     }
 
+    let avatar: ProfileAvatarView
     let page: Page
     let edit: () -> Void
     let settings: () -> Void
 
     func makeUIView(context: Context) -> Control {
-        let control = Control(type: .custom)
+        let control = Control(type: .system)
         control.showsMenuAsPrimaryAction = true
         return control
     }
 
     func updateUIView(_ control: Control, context: Context) {
+        let reduced = context.environment.plozzReduceTransparency
+        if control.reducedTransparency != reduced {
+            control.reducedTransparency = reduced
+            var configuration: UIButton.Configuration
+            if #available(iOS 26.0, *), !reduced {
+                configuration = .glass()
+            } else {
+                configuration = .gray()
+            }
+            configuration.cornerStyle = .capsule
+            configuration.contentInsets = .zero
+            configuration.image = control.configuration?.image
+            control.configuration = configuration
+        }
+        let scale = context.environment.displayScale
+        if control.actions?.avatar.profile != avatar.profile || control.actions?.avatar.size != avatar.size
+            || control.imageScale != scale {
+            control.imageTask?.cancel()
+            control.imageScale = scale
+            control.configuration?.image = avatar.cachedMenuImage(scale: scale)
+            if control.configuration?.image == nil {
+                control.imageTask = Task { @MainActor [weak control, avatar] in
+                    let image = await avatar.loadMenuPhoto(scale: scale)
+                    guard !Task.isCancelled else { return }
+                    control?.configuration?.image = image
+                }
+            }
+        }
         let previousPage = control.actions?.page
         control.actions = self
         let locale = context.environment.locale
@@ -163,67 +177,81 @@ private struct ProfileMenu: UIViewRepresentable {
             resource.locale = locale
             return String(localized: resource) // l10n:content - UIKit menu titles rebuild when the environment locale changes.
         }
-        let edit = UIAction(title: localized(page.editTitle),
-                            image: UIImage(systemName: "pencil")) { [weak control] _ in
-            control?.readyActions?.edit()
+        let edit = UIAction(
+            title: localized(page.editTitle), image: UIImage(systemName: "pencil"), attributes: .keepsMenuPresented
+        ) { [weak control] _ in
+            guard let control, !control.consumeAvatarRetry() else { return }
+            control.contextMenuInteraction?.dismissMenu()
+            control.actions?.edit()
         }
         edit.accessibilityIdentifier = "\(page.rawValue)-profile-edit"
         let settings = UIAction(title: localized("Settings"),
                                 image: UIImage(systemName: "gearshape")) { [weak control] _ in
-            control?.readyActions?.settings()
+            control?.actions?.settings()
         }
         settings.accessibilityIdentifier = "\(page.rawValue)-profile-settings"
         control.menu = UIMenu(children: [edit, settings])
     }
 
     static func dismantleUIView(_ control: Control, coordinator: ()) {
+        control.imageTask?.cancel()
         control.actions = nil
+        control.stopObserving()
         control.contextMenuInteraction?.dismissMenu()
     }
 
-    final class Control: UIButton {
+    final class Control: UIButton, UIGestureRecognizerDelegate {
+        var imageTask: Task<Void, Never>?
+        var imageScale: CGFloat?
+        var reducedTransparency: Bool?
         var locale: Locale?
         var actions: ProfileMenu?
+        private var isAvatarRetry = false
 
-        private var opening: UIContextMenuConfiguration?
-        private var ready = false
-        var readyActions: ProfileMenu? { ready ? actions : nil }
+        private lazy var retryObserver: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer()
+            tap.delegate = self
+            return tap
+        }()
 
-        // UIKit can put the first action under the avatar before it is visible.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            isAvatarRetry = touch.tapCount > 1 && bounds.contains(touch.location(in: self))
+            return false
+        }
+
+        func consumeAvatarRetry() -> Bool {
+            defer { isAvatarRetry = false }
+            return isAvatarRetry
+        }
+
+        func stopObserving() {
+            retryObserver.view?.removeGestureRecognizer(retryObserver)
+            isAvatarRetry = false
+        }
+
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
             animator: (any UIContextMenuInteractionAnimating)?
         ) {
             super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
-            opening = configuration
-            ready = animator == nil
-            animator?.addCompletion { [weak self] in
-                guard let self, opening === configuration else { return }
-                ready = true
-            }
+            window?.addGestureRecognizer(retryObserver)
         }
 
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
             animator: (any UIContextMenuInteractionAnimating)?
         ) {
-            opening = nil
+            stopObserving()
             super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
         }
     }
 }
 
-/// Thin host wrapping the shared `ProfileEditorView` for iOS create / edit /
-/// delete. All persistence flows through the single draft-based
-/// `PlozziOSAppModel.saveProfile(_:)` / `removeProfile(_:)` path — the same
-/// model and fields tvOS uses — so there's one source of truth for profile
-/// policy. Only the active viewer's editor can borrow its connected account photos.
 struct PlozziOSProfileEditorHost: View {
     let appModel: PlozziOSAppModel
     let editingProfile: Profile?
     let canDelete: Bool
     let onFinished: () -> Void
-    /// Whether a newly created profile should be a Kids Profile.
     var createsKidsProfile: Bool = false
     let onCreate: ((ProfileDraft) -> Void)?
 
@@ -277,13 +305,6 @@ struct PlozziOSProfileEditorHost: View {
     }
 }
 
-/// The profile's own name, avatar and colour as a PUSHED page that can dismiss
-/// itself.
-///
-/// `PlozziOSProfileEditorHost` reports completion through `onFinished`, which a
-/// navigation destination has no way to satisfy: the compact layout passed an
-/// empty closure, so Save persisted but never popped and Cancel did nothing at
-/// all. Owning `dismiss` here is what makes it work as a pushed page.
 struct PlozziOSProfileAppearancePage: View {
     let appModel: PlozziOSAppModel
     let profileID: String
@@ -299,7 +320,6 @@ struct PlozziOSProfileAppearancePage: View {
             PlozziOSProfileEditorHost(
                 appModel: appModel,
                 editingProfile: profile,
-                // Deleting is a parental control; this page is not.
                 canDelete: false,
                 onFinished: { dismiss() }
             )

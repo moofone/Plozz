@@ -14,15 +14,15 @@ final class LiveTVExtraGuideMatchTests: XCTestCase {
         "FoxNewsChannel.us@SD": ["Fox News HD"], "CFTODT.ca@SD": ["CTV Toronto"]
     ]
 
-    private func row(_ name: String, guideID: String?, group: String = "CA| NEWS EN", id: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ name: String, guideID: String?, group: String = "CA| NEWS TV EN", id: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, groups: [group])
     }
 
     func testAnAddedGuideMatchesTheProvidersCanadianRows() {
         let rows = [
-            row("CA EN: CP24 HD (R)", guideID: "Cp24.ca", id: "cp24"),
+            row("CA EN: CP24 FHD (R)", guideID: "Cp24.ca", id: "cp24"),
             row("CA EN: CNN HD", guideID: "cnn.us", id: "cnn"),
             row("CA EN: CTV NEWS CHANNEL HD", guideID: "CTVNewsChannel.ca", id: "ctvnc"),
             row("CA EN: CBC NEWS NETWORK HD", guideID: "CBCNews.ca", id: "cbcnn"),

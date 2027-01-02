@@ -4,24 +4,23 @@ import CoreModels
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Programme matches are a separate result section, never disguised as channel-name matches.
 public struct LiveTVProgramSearchView: View {
-    private let imports: LiveTVPrototypeImportModel
-    private let model: LiveTVPrototypeModel
+    private let imports: LiveTVImportModel
+    private let model: LiveTVModel
     private let query: String
-    private let watch: @MainActor (LiveTVPrototypeChannel) -> Void
-    private let showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)?
+    private let watch: @MainActor (LiveTVChannel) -> Void
+    private let showDetails: (@MainActor (LiveTVProgram) -> Void)?
     private let excludedChannelIDs: Set<String>
-    @State private var programs: [LiveTVPrototypeProgram] = []
+    @State private var programs: [LiveTVProgram] = []
     @State private var completedRequest: LiveTVProgramSearchRequest?
-    @State private var fallbackDetails: LiveTVPrototypeProgram?
+    @State private var fallbackDetails: LiveTVProgram?
     @State private var loading = false
     @State private var failed = false
 
     public init(
-        imports: LiveTVPrototypeImportModel, model: LiveTVPrototypeModel,
-        query: String, watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
-        showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)? = nil,
+        imports: LiveTVImportModel, model: LiveTVModel,
+        query: String, watch: @escaping @MainActor (LiveTVChannel) -> Void,
+        showDetails: (@MainActor (LiveTVProgram) -> Void)? = nil,
         excludedChannelIDs: Set<String> = []
     ) {
         self.imports = imports
@@ -72,9 +71,8 @@ public struct LiveTVProgramSearchView: View {
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                try await LiveTVTimer.sleep(for: .milliseconds(250))
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
-                // Do not use the channel-name query to narrow schedule-title results.
                 let matches = try await imports.searchPrograms(
                     query: request.query, range: DateInterval(start: model.now, duration: 28 * 86_400),
                     allowedChannelIDs: request.channelIDs, catalog: model
@@ -132,7 +130,7 @@ public struct LiveTVProgramSearchView: View {
         )
     }
 
-    private func visiblePrograms(for request: LiveTVProgramSearchRequest) -> [LiveTVPrototypeProgram] {
+    private func visiblePrograms(for request: LiveTVProgramSearchRequest) -> [LiveTVProgram] {
         request.filtering(programs, completedRequest: completedRequest, model: model, imports: imports)
     }
 }
@@ -150,9 +148,9 @@ struct LiveTVProgramSearchRequest: Hashable {
 
     @MainActor
     func filtering(
-        _ programs: [LiveTVPrototypeProgram], completedRequest: Self?,
-        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel
-    ) -> [LiveTVPrototypeProgram] {
+        _ programs: [LiveTVProgram], completedRequest: Self?,
+        model: LiveTVModel, imports: LiveTVImportModel
+    ) -> [LiveTVProgram] {
         guard completedRequest == self, modelIdentity == ObjectIdentifier(model),
               importerIdentity == ObjectIdentifier(imports), catalogRevision == model.catalogRevision,
               importRevision == imports.catalogRevision, enabledGuideIDs == imports.enabledSourceIDs else { return [] }
@@ -165,7 +163,7 @@ struct LiveTVProgramSearchRequest: Hashable {
 }
 
 private struct LiveTVProgramSearchRow: View {
-    let program: LiveTVPrototypeProgram
+    let program: LiveTVProgram
     let channelName: String
     let now: Date
 
@@ -187,7 +185,7 @@ private struct LiveTVProgramSearchRow: View {
 }
 
 public struct LiveTVProgramDetailsView: View {
-    private let program: LiveTVPrototypeProgram
+    private let program: LiveTVProgram
     private let channelName: String
     private let now: Date
     private let watch: () -> Void
@@ -199,7 +197,7 @@ public struct LiveTVProgramDetailsView: View {
     private let replay: (() -> Void)?
 
     public init(
-        program: LiveTVPrototypeProgram, channelName: String, now: Date,
+        program: LiveTVProgram, channelName: String, now: Date,
         guideSourceName: String? = nil, isFavorite: Bool = false,
         toggleFavorite: (() -> Void)? = nil,
         watchTitle: LocalizedStringResource = "Watch channel",

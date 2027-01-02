@@ -93,16 +93,16 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
     }
 
     private func channel(
-        id: String = "ch-1", name: String = "CA EN: CTV CALGARY", source: LiveTVPrototypeSource = .iptv,
+        id: String = "ch-1", name: String = "CA EN: CTV CALGARY", source: LiveTVSource = .iptv,
         logoURL: URL? = URL(string: "https://provider.example/ctv.png")
-    ) -> LiveTVPrototypeChannel {
+    ) -> LiveTVChannel {
         .init(
             id: id, number: 1, name: name, category: "News", symbol: "tv", accent: 0, source: source,
             tagline: "", logoURL: logoURL, playlistSourceID: "playlist-1", groups: ["CA|Local"]
         )
     }
 
-    private func resolve(_ service: LiveTVChannelLogoService, _ channels: [LiveTVPrototypeChannel]) async -> [LiveTVChannelLogoKey: URL] {
+    private func resolve(_ service: LiveTVChannelLogoService, _ channels: [LiveTVChannel]) async -> [LiveTVChannelLogoKey: URL] {
         let published = Published()
         await service.resolve(channels.map(LiveTVLogoRequest.init(channel:))) { published.add($0) }
         return published.urls
@@ -120,7 +120,7 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         let service = makeService(access: AccessBox(.directToken("token")), counter: counter)
         let visible = (0..<20).map { channel(id: "visible-\($0)", name: "CA EN: CTV CALGARY") }
         let rest = (0..<20_000).map { channel(id: "rest-\($0)", name: "ZZ\($0) UNKNOWN") }
-        let ordered = LiveTVPrototypeModel.logoPriorityOrder(
+        let ordered = LiveTVModel.logoPriorityOrder(
             channels: rest + visible, visible: visible, favoriteIDs: ["rest-5"]
         )
         XCTAssertEqual(ordered.prefix(20).map(\.id), visible.map(\.id))
@@ -146,7 +146,7 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         let counter = Counter()
         let service = makeService(access: AccessBox(.userToken("t")), counter: counter)
         let rows = (0..<3).map { index in
-            LiveTVPrototypeChannel(id: "shared-number", number: 1,
+            LiveTVChannel(id: "shared-number", number: 1,
                                    name: index == 0 ? "CA EN: CTV CALGARY" : "CA EN: CTV CALGARY HD",
                                    category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                                    playlistSourceID: "fixture-\(index)")
@@ -188,7 +188,7 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         let counter = Counter(), access = AccessBox(.userToken("t"))
         let service = makeService(access: access, counter: counter)
         let rows = (0..<(2 * LiveTVChannelLogoService.batchSize + 1)).map { index in
-            LiveTVPrototypeChannel(id: "same-id", number: 1, name: "CA EN: CTV CALGARY",
+            LiveTVChannel(id: "same-id", number: 1, name: "CA EN: CTV CALGARY",
                                    category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                                    playlistSourceID: "fixture-\(index)")
         }
@@ -339,6 +339,17 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         XCTAssertNil(service.displayedLogoURL(for: item))
     }
 
+    func testAFailedWikidataQuestionIsAskedOnceInAPassOverManyChannels() async throws {
+        let counter = Counter()
+        let service = makeService(access: AccessBox(.disabled), counter: counter)
+        _ = await resolve(service, [channel(name: "CA EN: CITYTV TORONTO")])
+        let once = counter.requests.count
+        XCTAssertGreaterThan(once, 0)
+        let rows = (0...(2 * LiveTVChannelLogoService.batchSize)).map { channel(id: "row-\($0)", name: "CA EN: CITYTV TORONTO") }
+        _ = await resolve(service, rows)
+        XCTAssertEqual(counter.requests.count, 2 * once, "the next pass asks again, but once and not per batch")
+    }
+
     static let leagueAnswer = Data(#"""
     {"results":{"bindings":[
       {"item":{"value":"http://www.wikidata.org/entity/Q1215892"},"itemLabel":{"value":"National Hockey League"},
@@ -382,7 +393,7 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         """#.utf8)
         // A US-tagged channel must not use the Canadian list, and a country with no list is never matched.
         let service = makeService(access: AccessBox(.disabled), counter: Counter(), wikidataStatus: 200, wikidataBody: body)
-        let other = LiveTVPrototypeChannel(
+        let other = LiveTVChannel(
             id: "by", number: 2, name: "BY: CTV", category: "News", symbol: "tv", accent: 0, source: .iptv,
             tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: ["BY|News"]
         )
@@ -403,17 +414,17 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         let service = makeService(access: AccessBox(.userToken("t")), counter: Counter())
         for (index, item) in cases.enumerated() {
             let id = "div-\(index)"
-            let raw = LiveTVPrototypeChannel(
+            let raw = LiveTVChannel(
                 id: id, number: index + 1, name: item.name, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
             )
             let splitName = IPTVChannelName.split(item.name, groups: item.groups).name
-            let split = LiveTVPrototypeChannel(
+            let split = LiveTVChannel(
                 id: id, number: index + 1, name: splitName, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
             )
             let splitTwiceName = IPTVChannelName.split(splitName, groups: item.groups).name
-            let splitTwice = LiveTVPrototypeChannel(
+            let splitTwice = LiveTVChannel(
                 id: id, number: index + 1, name: splitTwiceName, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
             )
@@ -436,7 +447,7 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
                 service.pendingRequests([LiveTVLogoRequest(channel: raw), LiveTVLogoRequest(channel: split)]).isEmpty,
                 "neither raw nor split row should be re-requested for \(item.name)"
             )
-            let renamed = LiveTVPrototypeChannel(
+            let renamed = LiveTVChannel(
                 id: id, number: index + 1, name: "CA EN: WESTBANK TV", category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
             )
@@ -449,17 +460,17 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
             ("AR: OAKTOWN: SOLTV 14 KZZZ-CD ᴿᴬᵂ", ["US| OAKTOWN"]),
             ("AR: CL: NORTHWIND HD", ["US| LOCAL"])
         ] {
-            let raw = LiveTVPrototypeChannel(
+            let raw = LiveTVChannel(
                 id: "idem", number: 1, name: name, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
             )
             let once = IPTVChannelName.split(name, groups: groups).name
             let twice = IPTVChannelName.split(once, groups: groups).name
-            let split1 = LiveTVPrototypeChannel(
+            let split1 = LiveTVChannel(
                 id: "idem", number: 1, name: once, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
             )
-            let split2 = LiveTVPrototypeChannel(
+            let split2 = LiveTVChannel(
                 id: "idem", number: 1, name: twice, category: "Live TV", symbol: "tv", accent: 0,
                 source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
             )
@@ -503,11 +514,11 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
             ),
             accessProvider: { .directToken("offline") }, http: http
         )
-        let beacon = LiveTVPrototypeChannel(
+        let beacon = LiveTVChannel(
             id: "beacon", number: 1, name: "US: BEACON NEWS", category: "US| NEWS", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| NEWS"]
         )
-        let boreal = LiveTVPrototypeChannel(
+        let boreal = LiveTVChannel(
             id: "boreal", number: 2, name: "US: BOREAL 24", category: "US| WORLD", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| WORLD"]
         )
@@ -563,32 +574,32 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
             measureGuideIcon: { _ in .raster(width: 512, height: 512) }
         )
         _ = await service.guideIconSizes(for: [teamIcon, tvIcon])
-        let teamNoIcon = LiveTVPrototypeChannel(
-            id: "rvk-hd", number: 1, name: "NBA: RIVERTON KINGS (RVK) HD", category: "US| NBA TEAM PPV",
+        let teamNoIcon = LiveTVChannel(
+            id: "rvk-hd", number: 1, name: "NBA: RIVERTON KINGS (RVK) HD", category: "US| NBA CLUB PPV",
             symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
-            groups: ["US| NBA TEAM PPV"]
+            groups: ["US| NBA CLUB PPV"]
         )
-        let teamWithIcon = LiveTVPrototypeChannel(
-            id: "rvk-sd", number: 2, name: "NBA: RIVERTON KINGS (RVK) SD", category: "US| NBA TEAM PPV",
+        let teamWithIcon = LiveTVChannel(
+            id: "rvk-sd", number: 2, name: "NBA: RIVERTON KINGS (RVK) SD", category: "US| NBA CLUB PPV",
             symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
-            groups: ["US| NBA TEAM PPV"], guideLogoURL: teamIcon
+            groups: ["US| NBA CLUB PPV"], guideLogoURL: teamIcon
         )
-        let leagueTV = LiveTVPrototypeChannel(
-            id: "nba-tv", number: 3, name: "NBA: NBA TV HD", category: "US| NBA PPV",
+        let leagueTV = LiveTVChannel(
+            id: "nba-tv", number: 3, name: "NBA: NBA TV UHD", category: "US| NBA GAMES PPV",
             symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
-            groups: ["US| NBA PPV"], guideLogoURL: tvIcon
+            groups: ["US| NBA GAMES PPV"], guideLogoURL: tvIcon
         )
-        let nflTeam = LiveTVPrototypeChannel(
+        let nflTeam = LiveTVChannel(
             id: "nfl-team", number: 4, name: "NFL: HARBOR BEARS HD", category: "US| NFL TEAM PPV",
             symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
             groups: ["US| NFL TEAM PPV"]
         )
-        let bareLeague = LiveTVPrototypeChannel(
-            id: "prime-mlb", number: 5, name: "US: PRIME MLB HD", category: "US| MLB TEAM PPV",
+        let bareLeague = LiveTVChannel(
+            id: "prime-mlb", number: 5, name: "US: PRIME MLB HD", category: "US| MLB CLUB PPV",
             symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
-            groups: ["US| MLB TEAM PPV"]
+            groups: ["US| MLB CLUB PPV"]
         )
-        let realEvent = LiveTVPrototypeChannel(
+        let realEvent = LiveTVChannel(
             id: "nba-event", number: 6, name: "(ESPN+) (NBA) 12 | Riverton vs. Harbor (2026-11-19 19:00:00)",
             category: "US| NBA EVENTS PPV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             playlistSourceID: "playlist-1", groups: ["US| NBA EVENTS PPV"]

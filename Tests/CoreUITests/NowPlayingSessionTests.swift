@@ -6,6 +6,56 @@ import XCTest
 
 @MainActor
 final class NowPlayingSessionTests: XCTestCase {
+    func testPerPlayerSessionFollowsRuntimeAvailabilityAndUnbinds() {
+        let player = AVPlayer()
+        player.isMuted = true
+        let backend = MediaPlayerNowPlayingBackend()
+        backend.bind(player: player)
+        if NSClassFromString("MPNowPlayingSession") != nil {
+            XCTAssertTrue(backend.session?.players.first === player)
+            XCTAssertEqual(backend.session?.automaticallyPublishesNowPlayingInfo, false)
+        } else {
+            XCTAssertNil(backend.session)
+        }
+        backend.bind(player: nil)
+        XCTAssertNil(backend.session)
+    }
+
+    func testMissingPerPlayerSessionKeepsCommandsOnSharedCenter() {
+        let player = AVPlayer()
+        player.isMuted = true
+        let backend = MediaPlayerNowPlayingBackend { _ in nil }
+        let session = NowPlayingSession(ownership: NowPlayingOwnership(), backend: backend)
+        session.activate(onCommand: { _ in }, onResigned: {})
+        defer { session.invalidate() }
+        session.bind(player: player)
+        let commands = MPRemoteCommandCenter.shared()
+        session.publish([:], state: .playing, transport: .init(canPlay: false, canPause: true))
+        XCTAssertFalse(commands.playCommand.isEnabled)
+        XCTAssertTrue(commands.pauseCommand.isEnabled)
+        session.publish([:], state: .paused, transport: .init(canPlay: true, canPause: false))
+        XCTAssertTrue(commands.playCommand.isEnabled)
+        XCTAssertFalse(commands.pauseCommand.isEnabled)
+    }
+
+    #if os(tvOS)
+    func testPausedVideoOffersResumeWithoutAdvertisingAnotherPause() {
+        let session = NowPlayingSession()
+        session.activate(onCommand: { _ in }, onResigned: {})
+        defer { session.invalidate() }
+        let commands = MPRemoteCommandCenter.shared()
+        let video = [MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue]
+        session.publish(video, state: .playing, transport: .init())
+        XCTAssertTrue(commands.pauseCommand.isEnabled)
+        session.publish(video, state: .paused, transport: .init(canPause: false))
+        XCTAssertFalse(commands.pauseCommand.isEnabled)
+        XCTAssertTrue(commands.playCommand.isEnabled)
+        XCTAssertTrue(commands.togglePlayPauseCommand.isEnabled)
+        session.publish(video, state: .playing, transport: .init())
+        XCTAssertTrue(commands.pauseCommand.isEnabled)
+    }
+    #endif
+
     func testSpokenTransportUsesOnlyTheCurrentOwnersAdvertisedCommands() throws {
         let player = AVPlayer()
         player.isMuted = true
@@ -26,6 +76,8 @@ final class NowPlayingSessionTests: XCTestCase {
         XCTAssertThrowsError(try NowPlayingSession.perform(.nextTrack))
         XCTAssertThrowsError(try NowPlayingSession.perform(.seek(.nan)))
         try NowPlayingSession.skip(forward: false)
+        video.publish([:], state: .paused, transport: .init(canPause: false))
+        try NowPlayingSession.perform(.pause)
         video.invalidate()
         XCTAssertThrowsError(try NowPlayingSession.perform(.play))
         XCTAssertEqual(received, [.nextTrack, .skip(-15)])

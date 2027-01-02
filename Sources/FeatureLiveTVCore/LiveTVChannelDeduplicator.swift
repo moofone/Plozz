@@ -1,24 +1,16 @@
 import CoreModels
 import Foundation
 
-/// Options controlling multi-provider and within-provider Live TV channel deduplication.
 public struct LiveTVDeduplicationOptions: Equatable, Sendable {
-    /// On by default: collapses matching channels across providers and within-provider
-    /// quality/backup variants into one logical guide row.
     public var isEnabled: Bool
-    /// Ordered configured source IDs; earlier IDs break ties when quality is equal.
     public var providerPriority: [String]
-    /// Whether within-provider quality/backup variants also collapse (true by default).
-    public var collapseWithinProvider: Bool
 
     public init(
         isEnabled: Bool = true,
-        providerPriority: [String] = [],
-        collapseWithinProvider: Bool = true
+        providerPriority: [String] = []
     ) {
         self.isEnabled = isEnabled
         self.providerPriority = LiveTVViewSettings.sanitizedProviderPriority(providerPriority)
-        self.collapseWithinProvider = collapseWithinProvider
     }
 }
 
@@ -29,45 +21,34 @@ public enum LiveTVDeduplicationMatchReason: String, Codable, Equatable, Sendable
     case showLoopTitle
 }
 
-/// One logical guide row backed by one or more provider channels in ranked failover order.
 public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
     public let id: String
-    public let primary: LiveTVPrototypeChannel
-    /// All backing channels in ranked playback order (`backingChannels.first == primary`).
-    public let backingChannels: [LiveTVPrototypeChannel]
+    public let primary: LiveTVChannel
+    public let backingChannels: [LiveTVChannel]
     public let matchReason: LiveTVDeduplicationMatchReason
-    /// Single chosen EPG donor channel ID (may differ from `primary.id` when a peer has listings).
     public let guideDonorChannelID: String?
-    /// Programmes from the single chosen guide donor (never interleaved across feeds).
-    public let programs: [LiveTVPrototypeProgram]
-    /// Union of categories across all backing channels so Smart Guides see every tag.
+    public let programs: [LiveTVProgram]
     public let mergedCategories: [String]
-    /// Best available logo URL across backing channels.
     public let mergedLogoURL: URL?
-    /// Backing source IDs in ranked order (deduplicated).
     public let sourceIDs: [String]
 
-    public var alternates: [LiveTVPrototypeChannel] { Array(backingChannels.dropFirst()) }
+    public var alternates: [LiveTVChannel] { Array(backingChannels.dropFirst()) }
     public var isMultiProvider: Bool {
         Set(backingChannels.map { $0.configuredSourceID ?? $0.source.rawValue }).count > 1
     }
     public var isCollapsed: Bool { backingChannels.count > 1 }
     public var allChannelIDs: Set<String> { Set(backingChannels.map(\.id)) }
 
-    /// The channel presented in the guide row: keeps `primary.id` and playback attributes while
-    /// carrying the unioned categories and best available artwork from its backing sources.
-    /// It takes the lowest number among them, so combining never moves a channel further down the guide.
-    public var presentedChannel: LiveTVPrototypeChannel {
+    public var presentedChannel: LiveTVChannel {
         guard isCollapsed else { return primary }
         let bestGuideLogo = primary.guideLogoURL ?? backingChannels.compactMap(\.guideLogoURL).first
-        // The number and its provider label come from the same source; the primary's own wins a tie.
         let numbered = backingChannels.min { $0.number < $1.number } ?? primary
         let bestLogo = primary.logoURL ?? backingChannels.compactMap(\.logoURL).first
         let bestCountry = primary.country ?? backingChannels.compactMap(\.country).first
         let bestLanguage = primary.language ?? backingChannels.compactMap(\.language).first
         let bestGuideID = primary.guideID ?? backingChannels.compactMap(\.guideID).first
         let bestGuideName = primary.guideName ?? backingChannels.compactMap(\.guideName).first
-        return LiveTVPrototypeChannel(
+        return LiveTVChannel(
             id: primary.id,
             number: numbered.number,
             name: primary.name,
@@ -92,7 +73,8 @@ public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
             guideLogoURL: bestGuideLogo,
             loopTitle: primary.loopTitle,
             replayAvailability: primary.replayAvailability,
-            providerNumber: numbered.providerNumber
+            providerNumber: numbered.providerNumber,
+            isAdult: primary.isAdult || backingChannels.contains(where: \.isAdult)
         )
     }
 }
@@ -125,15 +107,11 @@ public struct LiveTVChannelDeduplicationResult: Sendable {
     public let epgUpliftedCount: Int
 }
 
-/// Aggregates and deduplicates Live TV channels across multiple providers (M3U, Xtream,
-/// Jellyfin, Plex, Emby) and within-provider quality/backup variants into provider-agnostic
-/// logical channels while strictly preserving country, language, regional affiliate, call-sign,
-/// time-shift, event-slot, radio, and library-channel boundaries.
 public enum LiveTVChannelDeduplicator {
     public static func deduplicate(
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         options: LiveTVDeduplicationOptions = LiveTVDeduplicationOptions(),
-        programsByChannelID: [String: [LiveTVPrototypeProgram]] = [:],
+        programsByChannelID: [String: [LiveTVProgram]] = [:],
         resolvedStationByChannelID: [String: String] = [:],
         measuredQuality: LiveChannelMeasuredQualityStore? = nil,
         unhealthyChannelIDs: Set<String> = [],
@@ -175,155 +153,21 @@ public enum LiveTVChannelDeduplicator {
             )
         }
         stripPoisonedProviderStationIDs(&descriptors)
-        resolveKeys(&descriptors)
-        shareCallSigns(&descriptors)
-        markShowGroups(&descriptors)
-
-        // Union-find over candidate merge keys, followed by strict split-guard refinement.
-        var parent = Array(descriptors.indices)
-        func find(_ x: Int) -> Int {
-            var root = x
-            while parent[root] != root { root = parent[root] }
-            var cur = x
-            while parent[cur] != root {
-                let next = parent[cur]
-                parent[cur] = root
-                cur = next
-            }
-            return root
-        }
-        func union(_ a: Int, _ b: Int) {
-            let ra = find(a), rb = find(b)
-            guard ra != rb else { return }
-            if ra < rb { parent[rb] = ra } else { parent[ra] = rb }
-        }
-
-        var anchorsByStationKey: [String: [Int]] = [:]
-        var anchorByCanonicalKey: [String: Int] = [:]
-        var anchorByLoopKey: [String: Int] = [:]
-        var anchorByCallSignKey: [String: Int] = [:]
-        var anchorByUnplacedKey: [String: Int] = [:]
-        // The countries each name is filed under, so a row that states none can join the only one it could mean.
-        var countriesByName: [String: Set<String>] = [:]
-        for item in descriptors where item.isMergeable {
-            if let name = item.placelessName, let country = item.country { countriesByName[name, default: []].insert(country) }
-        }
-
-        for index in descriptors.indices {
-            let item = descriptors[index]
-            guard item.isMergeable else { continue }
-            if let stationKey = item.stationMergeKey {
-                var anchors = anchorsByStationKey[stationKey] ?? []
-                if let compatible = anchors.first(where: { namesCompatible(descriptors[$0], item) }) {
-                    union(compatible, index)
-                } else {
-                    anchors.append(index)
-                    anchorsByStationKey[stationKey] = anchors
-                }
-            }
-            if let canonicalKey = item.canonicalMergeKey {
-                if let anchor = anchorByCanonicalKey[canonicalKey] { union(anchor, index) }
-                else { anchorByCanonicalKey[canonicalKey] = index }
-            }
-            if let name = item.placelessName {
-                let countries = countriesByName[name] ?? []
-                // One-word names ("Dave", "Vox") are reused across countries, so they join only other rows without a country.
-                let identifiesCountry = countries.count == 1 && item.semanticTokens.count >= 2
-                if item.country == nil || identifiesCountry {
-                    let key = identifiesCountry ? name : "?|" + name
-                    if let anchor = anchorByUnplacedKey[key] { union(anchor, index) }
-                    else { anchorByUnplacedKey[key] = index }
-                }
-                if item.countryIsFromStationID, !identifiesCountry, item.semanticTokens.count >= 2 {
-                    if let anchor = anchorByUnplacedKey["?|" + name] { union(anchor, index) }
-                    else { anchorByUnplacedKey["?|" + name] = index }
-                }
-            }
-            for callKey in [item.callSignMergeKey, item.marketMergeKey, item.wordSetMergeKey].compactMap({ $0 }) {
-                if let anchor = anchorByCallSignKey[callKey] { union(anchor, index) }
-                else { anchorByCallSignKey[callKey] = index }
-            }
-            if let loopKey = item.loopMergeKey {
-                if let anchor = anchorByLoopKey[loopKey] { union(anchor, index) }
-                else { anchorByLoopKey[loopKey] = index }
-            }
-        }
-
-        var rawGroups: [Int: [Int]] = [:]
-        for index in descriptors.indices {
-            rawGroups[find(index), default: []].append(index)
-        }
-
-        var refinedGroups: [[Int]] = []
-        for root in rawGroups.keys.sorted() {
-            let members = rawGroups[root] ?? []
-            guard members.count > 1 else {
-                refinedGroups.append(members)
-                continue
-            }
-            var subgroups: [[Int]] = []
-            // Rows with the very same name gather first, so a looser match cannot claim one and shut the others out.
-            // The most common spelling goes first.
-            var names: [String: (first: Int, count: Int)] = [:]
-            for index in members {
-                if let name = descriptors[index].canonicalMergeKey { names[name, default: (index, 0)].count += 1 }
-            }
-            func order(_ index: Int) -> (Int, Int, Int, Int) {
-                let item = descriptors[index]
-                let name = item.canonicalMergeKey.flatMap { names[$0] } ?? (index, 1)
-                return (item.kind != .showLoop ? 1 : item.isLoopByGroupOnly ? 2 : 0, -name.count, name.first, index)
-            }
-            for index in members.sorted(by: { order($0) < order($1) }) {
-                let candidate = descriptors[index]
-                let compatibleSlots = subgroups.indices.filter { slot in
-                    subgroups[slot].allSatisfy { existing in
-                        !contradicts(
-                            descriptors[existing],
-                            candidate,
-                            collapseWithinProvider: options.collapseWithinProvider
-                        )
-                    }
-                }
-                let exactLanguageAndStation = compatibleSlots.first { slot in
-                    guard let key = candidate.stationMergeKey, let lang = candidate.language else { return false }
-                    return subgroups[slot].contains {
-                        descriptors[$0].stationMergeKey == key && descriptors[$0].language == lang
-                    }
-                }
-                let exactLanguage = compatibleSlots.first { slot in
-                    guard let lang = candidate.language else { return false }
-                    return subgroups[slot].contains { descriptors[$0].language == lang }
-                }
-                let stationPreferred = compatibleSlots.first { slot in
-                    guard let key = candidate.stationMergeKey else { return false }
-                    return subgroups[slot].contains { descriptors[$0].stationMergeKey == key }
-                }
-                // A row filed under 24/7 without saying so itself is the channel of that name when there is one (`US| EPIX`).
-                let namedChannel = !candidate.isLoopByGroupOnly ? nil : compatibleSlots.first { slot in
-                    subgroups[slot].contains {
-                        descriptors[$0].kind != .showLoop && descriptors[$0].canonicalMergeKey == candidate.canonicalMergeKey
-                    }
-                }
-                if let slot = namedChannel ?? exactLanguageAndStation ?? exactLanguage ?? stationPreferred ?? compatibleSlots.first {
-                    subgroups[slot].append(index)
-                } else {
-                    subgroups.append([index])
-                }
-            }
-            refinedGroups.append(contentsOf: subgroups.map { $0.sorted() })
-        }
-        refinedGroups.sort { ($0.first ?? 0) < ($1.first ?? 0) }
+        markForeignGuideIDs(&descriptors)
+        markForeignCities(&descriptors)
+        markNamesOfSeveralPlaces(&descriptors)
+        let groups = provenGroups(descriptors)
 
         let priorityRank = Dictionary(
             uniqueKeysWithValues: options.providerPriority.enumerated().map { ($0.element, $0.offset) }
         )
 
         var logicalChannels: [LiveTVLogicalChannel] = []
-        logicalChannels.reserveCapacity(refinedGroups.count)
+        logicalChannels.reserveCapacity(groups.count)
         var epgUpliftedCount = 0
         var usedIDs = Set<String>()
 
-        for group in refinedGroups {
+        for group in groups {
             let items = group.map { descriptors[$0] }
             let ranked = items.sorted { lhs, rhs in
                 channelPrecedes(
@@ -351,7 +195,7 @@ public enum LiveTVChannelDeduplicator {
             let reason: LiveTVDeduplicationMatchReason
             if backing.count == 1 {
                 reason = .unique
-            } else if Set(items.compactMap(\.loopMergeKey)).count == 1, items.allSatisfy({ $0.loopMergeKey != nil }) {
+            } else if items.allSatisfy({ $0.kind == .showLoop }) {
                 reason = .showLoopTitle
             } else if Set(items.compactMap(\.stationMergeKey)).count == 1, items.allSatisfy({ $0.stationMergeKey != nil }) {
                 reason = .sharedStationID
@@ -375,7 +219,6 @@ public enum LiveTVChannelDeduplicator {
             }
 
             let mergedLogoURL = backing.compactMap { $0.guideLogoURL ?? $0.logoURL }.first
-            // Rows kept apart despite sharing a key (`EDEN` the channel, `24/7 EDEN` the show) still need their own identity.
             var logicalID = canonicalLogicalID(for: items, primary: primary)
             if !usedIDs.insert(logicalID).inserted {
                 logicalID += "|" + (backing.map(\.id).min() ?? primary.id)
@@ -395,7 +238,7 @@ public enum LiveTVChannelDeduplicator {
             ))
         }
 
-        let nearMisses = collectNearMisses ? computeNearMisses(descriptors: descriptors, groups: refinedGroups) : []
+        let nearMisses = collectNearMisses ? computeNearMisses(descriptors: descriptors, groups: groups) : []
         return LiveTVChannelDeduplicationResult(
             logicalChannels: logicalChannels,
             nearMisses: nearMisses,
@@ -404,17 +247,72 @@ public enum LiveTVChannelDeduplicator {
         )
     }
 
-    // MARK: - Channel Descriptor & Matching Keys
+    private static func markNamesOfSeveralPlaces(_ descriptors: inout [ChannelDescriptor]) {
+        func key(_ item: ChannelDescriptor, _ tokens: some Sequence<String>) -> String { "\(item.country ?? "?")|\(tokens.joined())" }
+        var placesByName: [String: Set<String>] = [:]
+        for item in descriptors where item.isMergeable && item.kind != .showLoop && !item.places.isEmpty {
+            let placeWords = Set(item.places.flatMap { folded($0).split { !$0.isLetter && !$0.isNumber }.map(String.init) })
+            let name = item.semanticTokens.prefix { !placeWords.contains($0) }
+            guard !name.isEmpty, item.semanticTokens.dropFirst(name.count).allSatisfy(placeWords.contains) else { continue }
+            guard !placeWords.isSubset(of: LiveTVGazetteer.feedWords) else { continue }
+            placesByName[key(item, name), default: []].insert(item.places.joined(separator: "|"))
+        }
+        for index in descriptors.indices {
+            let item = descriptors[index]
+            guard let identity = item.canonicalMergeKey, item.identity == identity, item.places.isEmpty,
+                  placesByName[key(item, item.semanticTokens)].map({ $0.count > 1 }) == true else { continue }
+            descriptors[index].identity = item.stationStem.map { "\(identity)|\($0)" }
+        }
+    }
+
+    private static func provenGroups(_ descriptors: [ChannelDescriptor]) -> [[Int]] {
+        var byIdentity: [String: [Int]] = [:]
+        var groups: [[Int]] = []
+        for index in descriptors.indices {
+            if let identity = descriptors[index].identity, descriptors[index].namesOther == nil { byIdentity[identity, default: []].append(index) }
+            else { groups.append([index]) }
+        }
+        for members in byIdentity.values {
+            func statedID(_ item: ChannelDescriptor) -> String? {
+                guard item.callSignMergeKey == nil, let stem = item.stationStem else { return nil }
+                return spellsName(stem, of: item) ? "" : stem
+            }
+            let ids = members.map { statedID(descriptors[$0]) }
+            let isDisputed = Set(ids.compactMap { $0 }).count > 1 && Set(members.compactMap { descriptors[$0].stationStem }).count > 1
+            var candidates: [String: [Int]] = [:]
+            for (index, id) in zip(members, ids) {
+                if !isDisputed { candidates["", default: []].append(index) }
+                else if let id { candidates[id, default: []].append(index) }
+                else { groups.append([index]) }
+            }
+            for rows in candidates.values {
+                var places: [String: Int] = [:]
+                var slots: [[Int]] = []
+                let ordered = rows.sorted {
+                    let (lhs, rhs) = (descriptors[$0], descriptors[$1])
+                    return (lhs.isBackup ? 1 : 0, lhs.channel.number, lhs.channel.id) < (rhs.isBackup ? 1 : 0, rhs.channel.number, rhs.channel.id)
+                }
+                for index in ordered {
+                    let place = places[descriptors[index].sourceKey, default: 0]
+                    places[descriptors[index].sourceKey] = place + 1
+                    if place < slots.count { slots[place].append(index) } else { slots.append([index]) }
+                }
+                groups += slots.map { $0.sorted() }
+            }
+        }
+        return groups.sorted { ($0.first ?? 0) < ($1.first ?? 0) }
+    }
 
     private struct ChannelDescriptor {
-        let channel: LiveTVPrototypeChannel
+        let channel: LiveTVChannel
         let sourceKey: String
         let kind: LiveTVChannelKind
         let isAdult: Bool
         var country: String?
-        /// Only the guide ID states the country; the list itself does not.
         let countryIsFromStationID: Bool
+        let filing: Filing?
         var language: String?
+        let unexplainedNotes: Set<String>
         let cleanedName: String
         let normalizedBaseName: String
         let semanticTokens: [String]
@@ -426,40 +324,20 @@ public enum LiveTVChannelDeduplicator {
         var feedQualifiers: Set<String>
         let plusShift: String?
         var stationStem: String?
+        var namesOther: String?
         var stationMergeKey: String?
         var canonicalMergeKey: String?
-        /// A licensed station's call sign and network: the same affiliate however its city and state are written.
         var callSignMergeKey: String?
-        /// The name with its feed, place and shift but no country; `nil` when the name is too generic to identify a channel.
-        var placelessName: String?
-        /// The words of a long name in any order: `NEWS 12 NEW JERSEY`, `NEW JERSEY 12 NEWS`.
-        var wordSetMergeKey: String? {
-            guard kind != .showLoop, let country, semanticTokens.count >= 4 else { return nil }
-            return "words|\(country)|\(feedToken)|\(semanticTokens.sorted().joined(separator: " "))"
-        }
         var loopMergeKey: String?
-        /// The compact name, its optional filler words (`TV`, `Channel`, `Network`) and the feed facts, until `resolveKeys` joins them.
+        var identity: String?
         var compactName = ""
-        var fillerWords = ""
-        var feedToken = ""
-        /// Network, dial number and city of a US affiliate written without a shared call sign (`ABC 2 [BATON ROUGE]`).
         var market: (network: String, number: String?, city: String)?
-        var marketMergeKey: String?
-        var loopTitle: (key: String, year: String?, version: String?)?
-        /// A loop only because of its group; its own name does not say `24/7` (`US| EPIX` in `24/7 MOVIES`).
-        var isLoopByGroupOnly = false
-        /// A regular channel with its own guide ID has this name too (`24/7 LIFETIME`), so the title may mean that brand.
-        var sharesChannelName = false
-        /// A one-show FAST channel carries this title.
-        var isFastTitle = false
-        /// Its group holds one-show channels, so the name is the show's.
-        var isInShowGroup = false
         let parsedTags: [IPTVChannelTag]
         let isBackup: Bool
         let isMergeable: Bool
 
         init(
-            channel: LiveTVPrototypeChannel,
+            channel: LiveTVChannel,
             reading: LiveTVChannelLabelParser.Reading,
             resolvedStationID: String?,
             classifier: inout LiveTVLineupClassifier
@@ -500,8 +378,10 @@ public enum LiveTVChannelDeduplicator {
             let effectiveStationID = resolvedStationID ?? channel.guideID
             let stationCountry = effectiveStationID.flatMap(LiveTVChannelDeduplicator.stationCountryCode(in:))
 
+            let labelledCountry = channel.country == nil
+                ? LiveTVLineupPlace.statedCountry(of: channel, tags: split.tags, classifier: &classifier) : nil
             let listedCountry: String? = {
-                // A provider's own country or group outranks anything read from the name.
+                if let labelledCountry { return labelledCountry == "UK" ? "GB" : labelledCountry }
                 if case .country(let code) = placement, !placementRule.hasPrefix("name-prefix") { return code }
                 if let country = reading.country { return country }
                 if case .country(let code) = placement { return code }
@@ -510,12 +390,12 @@ public enum LiveTVChannelDeduplicator {
             }()
             let resolvedCountry = listedCountry ?? stationCountry
             self.countryIsFromStationID = listedCountry == nil && stationCountry != nil
+            self.filing = LiveTVChannelDeduplicator.filing(of: groups, isPlaced: listedCountry != nil)
             self.country = resolvedCountry
 
             let resolvedLanguage: String? = {
                 if let lang = reading.language ?? facts.language { return lang.uppercased() }
                 if let lang = tags.compactMap(\.language).first { return lang.uppercased() }
-                // `English`, `eng` and `EN` are one language; a field naming several says nothing about this feed.
                 if let lang = LiveTVRegionMetadata.singleLanguageCode(channel.languages) { return lang.uppercased() }
                 for group in groups {
                     if let groupLang = IPTVChannelName.split(group).tags.compactMap(\.language).first {
@@ -529,20 +409,23 @@ public enum LiveTVChannelDeduplicator {
                 return nil
             }()
             self.language = resolvedLanguage
+            self.unexplainedNotes = LiveTVChannelDeduplicator.unexplainedNotes(
+                in: channel.name, country: resolvedCountry,
+                language: tags.lazy.compactMap(\.language).first?.uppercased()
+                    ?? resolvedCountry.flatMap(LiveTVChannelDeduplicator.defaultLanguage(forCountry:)))
 
             let marketAffiliate = LiveTVMarketAffiliate(channel.name)
-            // Only the US and Canada license K/W/C call signs; elsewhere `WELT` is just a word.
             let licensesCallSigns = resolvedCountry == nil || resolvedCountry == "US" || resolvedCountry == "CA"
-            // One written in brackets is meant as a call sign, which `WACO` in `CBS 10 WACO TX (KWTX)` is not.
             let bracketed = channel.name.range(of: #"(?<=[(\[])[KW][A-Z]{3}(?=[)\]])"#, options: .regularExpression).map { String(channel.name[$0]) }
             self.callSign = !licensesCallSigns ? nil : marketAffiliate?.sign.uppercased()
                 ?? bracketed
                 ?? facts.callSign?.full.uppercased()
                 ?? LiveTVChannelDeduplicator.explicitCallSign(in: channel.name)
-            self.places = LiveTVChannelRegion.places(name: IPTVChannelName.split(reading.name).name
-                .replacingOccurrences(of: "westcountry", with: "West Country", options: .caseInsensitive), groups: groups, country: resolvedCountry)
+            self.places = LiveTVChannelRegion.places(name: IPTVChannelName.split(reading.name).name, groups: groups, country: resolvedCountry)
             self.feedQualifiers = LiveTVChannelDeduplicator.feedQualifiers(
                 in: reading.name, stationID: effectiveStationID, isAffiliate: self.callSign != nil)
+                .union(LiveTVChannelDeduplicator.exportFeeds(in: reading.name, country: resolvedCountry))
+                .union(LiveTVChannelDeduplicator.groupShifts(in: groups))
             self.plusShift = LiveTVChannelDeduplicator.plusShift(in: channel.name, stationID: effectiveStationID)
 
             let normalized = LiveTVChannelDeduplicator.normalizeBaseName(
@@ -577,66 +460,80 @@ public enum LiveTVChannelDeduplicator {
 
             self.canonicalMergeKey = nil
             self.loopMergeKey = nil
-            let identity: (name: String, filler: String)
+            let name: String
+            let feedToken: String
             if self.kind == .showLoop {
                 self.stationMergeKey = nil
                 self.stationStem = nil
-                // From the name without its labels, so `EN| JUMANJI` and `UK: 24/7 JUMANJI` read the same.
                 guard let title = LiveTVChannelKind.showLoopTitle(name: reading.name, groups: groups, includingActors: true)
-                    ?? channel.loopTitle else { return }
+                    ?? channel.loopTitle ?? reading.name.nonEmpty else { return }
                 let parts = LiveTVChannelDeduplicator.loopTitleParts(title)
                 guard !parts.key.isEmpty else { return }
-                self.loopTitle = parts
-                self.isLoopByGroupOnly = !channel.name.contains("24/7")
-                identity = (parts.key, "")
-                self.feedToken = "|||"
+                name = parts.key
+                feedToken = parts.year ?? ""
             } else {
-                identity = LiveTVChannelDeduplicator.compactIdentity(of: normalized)
+                name = LiveTVChannelDeduplicator.compactIdentity(of: normalized)
                 let feed = self.feedQualifiers.sorted().joined(separator: ",")
                 let shift = self.plusShift ?? ""
-                self.feedToken = "\(self.places.map { $0.lowercased() }.joined(separator: "-"))|\(self.places.isEmpty ? self.callSign ?? "" : "")|\(shift)|\(feed)"
+                feedToken = "\(self.places.map { $0.lowercased() }.joined(separator: "-"))|\(self.places.isEmpty ? self.callSign ?? "" : "")|\(shift)|\(feed)"
                 if let stem, !stem.isEmpty {
                     self.stationMergeKey = "station|\(resolvedCountry ?? stationCountry ?? "")|\(stem)|\(shift)|\(feed)"
                 } else {
                     self.stationMergeKey = nil
                 }
             }
-            self.compactName = identity.name
-            self.fillerWords = identity.filler
-            guard self.kind != .showLoop else { return }
+            self.compactName = name
+            let language = resolvedLanguage ?? resolvedCountry.flatMap(LiveTVChannelDeduplicator.defaultLanguage(forCountry:)) ?? "?"
+            let region = self.filing.map { filing in
+                let label = LiveTVChannelLabelParser.leadingSegment(of: channel.name)?.label ?? tags.compactMap(\.package).first ?? ""
+                return "\(filing)|\(IPTVChannelName.foldingSuperscripts(label).uppercased())"
+            }
+            let place = [resolvedCountry ?? region ?? "", language, self.isAdult ? "adult" : "",
+                         self.unexplainedNotes.sorted().joined(separator: ","),
+                         listedCountry == nil ? self.filing.map { "\($0)" } ?? "" : ""].joined(separator: "|")
+            let isPlaced = resolvedCountry != nil || region != nil
+            let guideID = stem?.nonEmpty ?? effectiveStationID?.trimmingCharacters(in: .whitespaces).lowercased().nonEmpty
+            guard self.kind != .showLoop else {
+                let key = "loop|\(place)|\(name)|\(feedToken)"
+                self.loopMergeKey = isPlaced ? key : nil
+                self.identity = isPlaced ? key : guideID.map { "\(key)|\($0)" }
+                return
+            }
+            if !name.isEmpty {
+                let key = "name|\(place)|\(name)|\(feedToken)"
+                if isPlaced, !self.isGenericName, !self.isAnyLocalStation {
+                    self.canonicalMergeKey = key
+                    self.identity = key
+                } else {
+                    self.identity = guideID.map { "\(key)|\($0)" }
+                }
+            }
 
             if resolvedCountry == "US", self.plusShift == nil {
                 self.market = LiveTVChannelDeduplicator.market(normalized: normalized, callSign: self.callSign)
             }
 
-            if let country = resolvedCountry, let callSign = self.callSign, let network = tokenInfo.tokens.first(where: { LiveTVCallSignData.networks[$0] != nil }) ?? tokenInfo.tokens.first,
+            if resolvedCountry != nil, let callSign = self.callSign, let network = tokenInfo.tokens.first(where: { LiveTVCallSignData.networks[$0] != nil }) ?? tokenInfo.tokens.first,
                LiveTVChannelDeduplicator.isCorroborated(callSign: callSign, network: network, in: channel.name) {
-                self.callSignMergeKey = "call|\(country)|\(callSign.prefix(4))|\(network)"
+                let key = ["call", place, callSign, network, self.dialNumber ?? "", self.plusShift ?? "",
+                           self.feedQualifiers.sorted().joined(separator: ","),
+                           LiveTVChannelDeduplicator.wordsBeside(callSign, network: network, in: normalized)].joined(separator: "|")
+                self.callSignMergeKey = key
+                self.identity = key
             }
         }
 
-        /// Reads the row as the unlabelled national feed.
-        mutating func dropEastLabel(name: String) {
-            compactName = name
-            feedQualifiers.remove("east")
-            places.removeAll { $0.lowercased() == "east" }
-            var parts = feedToken.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            parts[0] = places.map { $0.lowercased() }.joined(separator: "-")
-            parts[parts.count - 1] = feedQualifiers.sorted().joined(separator: ",")
-            feedToken = parts.joined(separator: "|")
-            if let stationStem {
-                stationMergeKey = "station|\(country ?? "")|\(stationStem)|\(plusShift ?? "")|\(parts[parts.count - 1])"
-            }
-        }
-
-        /// The number beside the network (`ABC 7`), not every digit in the row (`WLS ABC 7 A3`).
         var dialNumber: String? {
             guard let network = semanticTokens.firstIndex(where: { LiveTVCallSignData.networks[$0] != nil }) else { return numericTokens.first }
             let next = network + 1
             return next < semanticTokens.count && semanticTokens[next].allSatisfy(\.isNumber) ? semanticTokens[next] : nil
         }
 
-        /// The name is only category words and numbers (`Sports 1`), so it identifies nothing without a country.
+        var isAnyLocalStation: Bool {
+            guard callSign == nil, places.isEmpty, country == "US", let network = semanticTokens.first else { return false }
+            return LiveTVCallSignData.networks[network] != nil && semanticTokens.dropFirst().allSatisfy { $0.allSatisfy(\.isNumber) }
+        }
+
         var isGenericName: Bool {
             semanticTokens.allSatisfy { token in
                 token.allSatisfy(\.isNumber) || LiveTVChannelDeduplicator.genericOnlyNames.contains(token)
@@ -645,330 +542,73 @@ public enum LiveTVChannelDeduplicator {
         }
     }
 
-    /// A list that never states a country is usually one country's list. When a good share of its names belong to channels other
-    /// lists file under a single country, its rows are read as that country's.
-    private static func inferSourceCountries(_ descriptors: inout [ChannelDescriptor]) {
-        var countriesByName: [String: Set<String>] = [:]
-        var rows: [String: (total: Int, placed: Int)] = [:]
-        for item in descriptors where item.isMergeable && !item.compactName.isEmpty {
-            rows[item.sourceKey, default: (0, 0)].total += 1
-            guard let country = item.country else { continue }
-            rows[item.sourceKey, default: (0, 0)].placed += 1
-            countriesByName[item.compactName, default: []].insert(country)
-        }
-        let unplaced = Set(rows.filter { $0.value.placed * 20 < $0.value.total }.keys)
-        guard !unplaced.isEmpty, !countriesByName.isEmpty else { return }
-        var votes: [String: [String: Int]] = [:]
-        for item in descriptors where unplaced.contains(item.sourceKey) && item.country == nil && !item.isGenericName {
-            guard let countries = countriesByName[item.compactName], countries.count == 1, let country = countries.first else { continue }
-            votes[item.sourceKey, default: [:]][country, default: 0] += 1
-        }
-        let inferred = votes.compactMapValues { counts -> String? in
-            let total = counts.values.reduce(0, +)
-            guard let best = counts.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), total >= 20, best.value * 10 >= total * 9 else { return nil }
-            return best.key
-        }
-        for index in descriptors.indices where descriptors[index].country == nil {
-            let item = descriptors[index]
-            guard let country = inferred[item.sourceKey], let total = rows[item.sourceKey]?.total,
-                  (votes[item.sourceKey]?[country] ?? 0) * 5 >= total else { continue }
-            descriptors[index].country = country
-        }
+    private enum Filing: Equatable {
+        case region(String)
+        case unknown(String)
     }
 
-    /// Builds the name keys, using the whole lineup to settle what one row cannot: whether `TV` or `Channel` is optional in a
-    /// name, which language an unlabelled row is in, and which station a network and city mean without a number.
-    private static func resolveKeys(_ descriptors: inout [ChannelDescriptor]) {
-        inferSourceCountries(&descriptors)
-        settleSpellings(&descriptors)
-        settleEastFeeds(&descriptors)
-        struct Evidence {
-            var fillers = Set<String>()
-            var languages = Set<String>()
-            var sourcesStatingLanguage = Set<String>()
-            var sourcesOmittingLanguage = Set<String>()
-        }
-        var evidence: [String: Evidence] = [:]
-        var numbersByMarket: [String: Set<String>] = [:]
-        var yearsByLoop: [String: Set<String>] = [:]
-        func scope(_ item: ChannelDescriptor) -> String { "\(item.country ?? "?")|\(item.compactName)|\(item.feedToken)" }
-
-        for item in descriptors where item.isMergeable && !item.compactName.isEmpty {
-            let key = scope(item)
-            if !item.fillerWords.isEmpty { evidence[key, default: .init()].fillers.insert(item.fillerWords) }
-            if let language = item.language {
-                evidence[key, default: .init()].languages.insert(language)
-                evidence[key, default: .init()].sourcesStatingLanguage.insert(item.sourceKey)
-            } else {
-                evidence[key, default: .init()].sourcesOmittingLanguage.insert(item.sourceKey)
-            }
-            if let market = item.market, let number = market.number {
-                numbersByMarket["\(market.network)|\(market.city)", default: []].insert(number)
-            }
-            if let loop = item.loopTitle, let year = loop.year { yearsByLoop[loop.key, default: []].insert(year) }
-        }
-
-        var languagesBySource: [String: Set<String>] = [:]
-        for item in descriptors where item.isMergeable {
-            if let country = item.country, let language = item.language { languagesBySource["\(item.sourceKey)|\(country)", default: []].insert(language) }
-        }
-
-        let fastTitles = Set(descriptors.lazy.filter { $0.kind == .fast }.map(\.compactName))
-        let channelNames = Set(descriptors.lazy.filter { $0.kind == .linear && $0.stationStem != nil }.map(\.compactName))
-
-        for index in descriptors.indices where descriptors[index].isMergeable && !descriptors[index].compactName.isEmpty {
-            let item = descriptors[index]
-            descriptors[index].isFastTitle = fastTitles.contains(item.compactName)
-            descriptors[index].sharesChannelName = item.kind == .showLoop && channelNames.contains(item.compactName)
-            let known = evidence[scope(item)] ?? Evidence()
-            // One list writes `CA FR: RDS`, another `CA: RDS`. A list that writes both means two channels, unless it labels every
-            // language of that country (`CA EN:`, `CA FR:`, `CA:`) and a second list knows the name in that one language only.
-            let writesBoth = known.sourcesStatingLanguage.intersection(known.sourcesOmittingLanguage)
-            if item.language == nil, let country = item.country, known.languages.count == 1,
-               writesBoth.isEmpty || (known.sourcesStatingLanguage.count > 1
-                   && writesBoth.allSatisfy { (languagesBySource["\($0)|\(country)"]?.count ?? 0) > 1 }) {
-                descriptors[index].language = known.languages.first
-            }
-            // `NFL Network` and `NFL Channel` are different, so the word is optional only when the variants do not compete:
-            // `GREAT TV` and `GREAT TV CHANNEL` do not.
-            let filler = !isNested(known.fillers) || item.isGenericName ? item.fillerWords : ""
-            let name = "\(item.compactName)|\(filler)|\(item.feedToken)"
-            if !item.isGenericName { descriptors[index].placelessName = item.kind == .showLoop ? nil : name }
-            if let country = item.country, !genericOnlyNames.contains(item.normalizedBaseName) {
-                descriptors[index].canonicalMergeKey = "name|\(country)|\(name)"
-            }
-            if let market = item.market {
-                let place = "\(market.network)|\(market.city)"
-                let numbers = numbersByMarket[place] ?? []
-                if let number = market.number ?? (numbers.count == 1 ? numbers.first : nil) {
-                    descriptors[index].marketMergeKey = "market|\(place)|\(number)"
-                }
-            }
-            if let loop = item.loopTitle {
-                // A loop is defined by its show and language; which country's section lists it does not change it,
-                // except for formats that each country produces for itself.
-                let language = descriptors[index].language ?? item.country.flatMap(defaultLanguage(forCountry:)) ?? "?"
-                let version = nationalFormats.contains(loop.key) ? loop.version ?? item.country ?? "?" : ""
-                let year = (yearsByLoop[loop.key]?.count ?? 0) > 1 ? loop.year ?? "" : ""
-                descriptors[index].loopMergeKey = "loop|\(language)|\(version)|\(loop.key)|\(year)"
+    private static func filing(of groups: [String], isPlaced: Bool) -> Filing? {
+        for group in groups {
+            guard let segment = LiveTVChannelLabelParser.leadingSegment(of: IPTVChannelName.foldingSuperscripts(group)) else { continue }
+            let label = segment.label.trimmingCharacters(in: .whitespaces).uppercased()
+            if let region = LiveTVLineupPlace.region(forPrefix: label)
+                ?? LiveTVLineupPlace.regions.first(where: { $0.title.uppercased() == label }) { return .region(region.id) }
+            let word = label.lowercased()
+            if !isPlaced, (2...7).contains(label.count), label.allSatisfy(\.isLetter),
+               !qualityWords.contains(word), !genericOnlyNames.contains(word), !genericOnlyNames.contains(word + "s"),
+               LiveTVChannelTagging.genreTokens[label] == nil, LiveTVChannelLabelParser.place(in: label) == nil {
+                return .unknown(label)
             }
         }
+        return nil
     }
 
-    /// Reads a long name that differs from another by one letter as the same name (`REAL AMERICAN VOICE`, `REAL AMERICA'S VOICE`),
-    /// unless one list carries both, which makes them two channels. The more common spelling wins.
-    private static func settleSpellings(_ descriptors: inout [ChannelDescriptor]) {
-        let minimumLength = 12
-        struct Spelling { var rows = 0; var sources = Set<String>() }
-        struct Name: Hashable { let scope: String; let text: String }
-        func name(_ item: ChannelDescriptor) -> Name? {
-            guard item.isMergeable, item.market == nil, item.callSign == nil,
-                  item.compactName.count >= minimumLength,
-                  item.compactName.range(of: #"^[\p{Latin}\p{N}]+$"#, options: .regularExpression) != nil else { return nil }
-            let scope = item.kind == .showLoop ? "loop" : "\(item.country ?? "?")|\(item.feedToken)"
-            return Name(scope: scope, text: item.compactName)
+    private static func markForeignGuideIDs(_ descriptors: inout [ChannelDescriptor]) {
+        func key(_ item: ChannelDescriptor, _ name: String) -> String { "\(item.sourceKey)|\(item.country ?? "?")|\(name.filter { $0 != "s" })" }
+        var names: [String: [String]] = [:]
+        for item in descriptors where item.isMergeable && item.kind == .linear && !item.semanticTokens.isEmpty {
+            let name = key(item, item.semanticTokens.joined())
+            if names[name].map({ item.semanticTokens.lexicographicallyPrecedes($0) }) ?? true { names[name] = item.semanticTokens }
         }
-        var spellings: [Name: Spelling] = [:]
-        for item in descriptors {
-            guard let name = name(item) else { continue }
-            spellings[name, default: Spelling()].rows += 1
-            spellings[name, default: Spelling()].sources.insert(item.sourceKey)
-        }
-        // Two texts one edit apart share a form with one letter removed. Digits stay, as they number channels.
-        var namesByForm: [Name: [Name]] = [:]
-        for name in spellings.keys {
-            let letters = Array(name.text)
-            var forms: Set<String> = [name.text]
-            for index in letters.indices where letters[index].isLetter {
-                forms.insert(String(letters[..<index] + letters[(index + 1)...]))
-            }
-            for form in forms { namesByForm[Name(scope: name.scope, text: form), default: []].append(name) }
-        }
-        func precedes(_ lhs: Name, _ rhs: Name) -> Bool {
-            let left = spellings[lhs]?.rows ?? 0, right = spellings[rhs]?.rows ?? 0
-            return left == right ? lhs.text < rhs.text : left > right
-        }
-        var settled: [Name: Name] = [:]
-        for names in namesByForm.values where names.count > 1 {
-            for name in names {
-                for other in names where other != name && precedes(other, name) {
-                    guard let own = spellings[name], let theirs = spellings[other], own.sources.isDisjoint(with: theirs.sources),
-                          // A final letter names a feed (`XTRA N`), so only a slip inside the name counts.
-                          name.text.last == other.text.last,
-                          levenshteinDistance(name.text, other.text, limit: 1) == 1 else { continue }
-                    if let current = settled[name], precedes(current, other) { continue }
-                    settled[name] = other
-                }
-            }
-        }
-        guard !settled.isEmpty else { return }
+        var writtenByStem: [String: String] = [:]
         for index in descriptors.indices {
-            // One step only: a chain of slips can lead to another channel.
-            guard let own = name(descriptors[index]), let common = settled[own], settled[common] == nil else { continue }
-            descriptors[index].compactName = common.text
-            if descriptors[index].loopTitle != nil { descriptors[index].loopTitle?.key = common.text }
+            let item = descriptors[index]
+            guard item.isMergeable, item.kind == .linear, let stem = item.stationStem else { continue }
+            let written = writtenByStem[stem] ?? extractSemanticTokens(from: stem).tokens.joined()
+            writtenByStem[stem] = written
+            guard written.count >= 3, let owner = names[key(item, written)], !Set(owner).isSubset(of: item.semanticTokens),
+                  !Set(item.semanticTokens).isSubset(of: owner), !spellsName(stem, of: item),
+                  owner.count != item.semanticTokens.count || !zip(owner, item.semanticTokens).allSatisfy(tokensRoughlyMatch)
+            else { continue }
+            descriptors[index].namesOther = written
         }
     }
 
-    /// Whether each filler variant contains the shorter ones (`TV`, `TV Channel`).
-    private static func isNested(_ fillers: Set<String>) -> Bool {
-        guard fillers.count > 1 else { return true }
-        let variants = fillers.map { Set($0.split(separator: "+")) }.sorted { $0.count < $1.count }
-        return zip(variants, variants.dropFirst()).allSatisfy { $0.isSubset(of: $1) }
-    }
+    private static let stationPair = try? NSRegularExpression(pattern: #"\b([KW][A-Z]{2,3})\s*/\s*([KW][A-Z]{2,3})\b"#)
 
-    /// A list that carries `DISNEY JR` and `DISNEY JR WEST` means the East feed by the first, so another list's
-    /// `DISNEY JR EAST` is that channel. Not when any list carries both an unlabelled and an East row.
-    private static func settleEastFeeds(_ descriptors: inout [ChannelDescriptor]) {
-        struct Feeds { var plain = false; var east = false; var west = false }
-        func scope(_ item: ChannelDescriptor) -> String? {
-            guard item.isMergeable, item.kind != .showLoop, !item.compactName.isEmpty, let country = item.country,
-                  country == "US" || country == "CA", item.callSign == nil,
-                  LiveTVCallSignData.networks[item.compactName] == nil else { return nil }
-            // One coast at most; other feed words stay part of the name's identity.
-            let others = item.feedQualifiers.subtracting(["east", "west"]).sorted().joined(separator: ",")
-            let places = item.places.filter { !["east", "west"].contains($0.lowercased()) }.joined(separator: "-")
-            return "\(country)|\(coastlessName(item))|\(places)|\(item.plusShift ?? "")|\(others)"
-        }
-        var feedsByScope: [String: [String: Feeds]] = [:]
-        for item in descriptors {
-            guard let key = scope(item) else { continue }
-            var feeds = feedsByScope[key]?[item.sourceKey] ?? Feeds()
-            if item.feedQualifiers.contains("east") { feeds.east = true }
-            else if item.feedQualifiers.contains("west") { feeds.west = true }
-            else { feeds.plain = true }
-            feedsByScope[key, default: [:]][item.sourceKey] = feeds
-        }
-        let settled = Set(feedsByScope.filter { _, sources in
-            sources.values.contains { $0.east } && sources.values.contains { $0.plain && $0.west }
-                && !sources.values.contains { $0.plain && $0.east }
-        }.keys)
-        guard !settled.isEmpty else { return }
-        for index in descriptors.indices where descriptors[index].feedQualifiers.contains("east") {
-            guard let key = scope(descriptors[index]), settled.contains(key) else { continue }
-            descriptors[index].dropEastLabel(name: coastlessName(descriptors[index]))
-        }
-    }
-
-    /// The compact name without its coast (`disneyjreast`, `disneyjrwest`).
-    private static func coastlessName(_ item: ChannelDescriptor) -> String {
-        for coast in ["east", "west"] where item.feedQualifiers.contains(coast) && item.compactName.hasSuffix(coast) {
-            let name = String(item.compactName.dropLast(coast.count))
-            if !name.isEmpty { return name }
-        }
-        return item.compactName
-    }
-
-    /// Network, city and dial number name one station. When every row that adds a call sign adds the same one, the rows
-    /// without it (`FOX 10 PHOENIX`) are that station too, and so match a row that gives only the call sign (`FOX (KSAZ)`).
-    private static func shareCallSigns(_ descriptors: inout [ChannelDescriptor]) {
-        var keysByMarket: [String: Set<String>] = [:]
+    private static func markForeignCities(_ descriptors: inout [ChannelDescriptor]) {
+        func base(_ sign: String) -> String { String(sign.uppercased().prefix(4)) }
+        var signsByCity: [String: [String: Int]] = [:]
         for item in descriptors where item.isMergeable {
-            if let market = item.marketMergeKey, let key = item.callSignMergeKey { keysByMarket[market, default: []].insert(key) }
+            guard let market = item.market, let sign = item.callSign else { continue }
+            signsByCity["\(item.sourceKey)|\(market.network)|\(market.city)", default: [:]][base(sign), default: 0] += 1
         }
-        for index in descriptors.indices where descriptors[index].callSignMergeKey == nil && descriptors[index].callSign == nil {
-            guard let market = descriptors[index].marketMergeKey, let keys = keysByMarket[market], keys.count == 1 else { continue }
-            descriptors[index].callSignMergeKey = keys.first
-        }
-    }
-
-    /// Finds groups that hold one-show channels without saying so (`CINEMA TV SHOWS`): most of their names are titles that
-    /// other rows label 24/7.
-    private static func markShowGroups(_ descriptors: inout [ChannelDescriptor]) {
-        let titles = Set(descriptors.lazy.filter { $0.kind == .showLoop }.map(\.compactName))
-        guard !titles.isEmpty else { return }
-        var counts: [String: (rows: Int, shows: Int)] = [:]
-        func key(_ item: ChannelDescriptor) -> String { item.sourceKey + "|" + item.channel.categories.joined(separator: "|") }
-        for item in descriptors where item.kind == .linear {
-            counts[key(item), default: (0, 0)].rows += 1
-            if titles.contains(item.compactName) { counts[key(item), default: (0, 0)].shows += 1 }
-        }
-        for index in descriptors.indices where descriptors[index].kind == .linear {
-            guard let count = counts[key(descriptors[index])], count.rows >= 10, count.shows * 2 >= count.rows else { continue }
-            descriptors[index].isInShowGroup = true
+        for index in descriptors.indices where descriptors[index].isMergeable && descriptors[index].namesOther == nil {
+            let item = descriptors[index]
+            guard item.callSign != nil else { continue }
+            let name = item.channel.name
+            if name.contains("/"), let match = stationPair?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+               let left = Range(match.range(at: 1), in: name), let right = Range(match.range(at: 2), in: name), name[left] != name[right] {
+                descriptors[index].namesOther = [String(name[left]), String(name[right])].sorted().joined(separator: "/")
+                continue
+            }
+            guard let market = item.market, let sign = item.callSign,
+                  let signs = signsByCity["\(item.sourceKey)|\(market.network)|\(market.city)"], signs[base(sign)] == 1,
+                  let owner = signs.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }), owner.value >= 2, owner.key != base(sign) else { continue }
+            descriptors[index].namesOther = "\(market.network)|\(market.city)"
         }
     }
 
-    private static func contradicts(
-        _ lhs: ChannelDescriptor,
-        _ rhs: ChannelDescriptor,
-        collapseWithinProvider: Bool
-    ) -> Bool {
-        if !collapseWithinProvider && lhs.sourceKey == rhs.sourceKey { return true }
-        if lhs.isAdult != rhs.isAdult { return true }
-        if let left = lhs.language, let right = rhs.language, left != right { return true }
-        if lhs.kind == .showLoop, rhs.kind == .showLoop { return lhs.loopMergeKey == nil || lhs.loopMergeKey != rhs.loopMergeKey }
-        if lhs.kind == .showLoop || rhs.kind == .showLoop {
-            // A one-show FAST channel is a loop too. A linear channel is one only if just the group called it a loop:
-            // `24/7: DAVE` is a show, `DAVE` a channel.
-            let (loop, other) = lhs.kind == .showLoop ? (lhs, rhs) : (rhs, lhs)
-            // Three words or more, or a title that also runs as a FAST channel, can only be the show.
-            guard loop.isLoopByGroupOnly ? LiveTVCallSignData.networks[loop.compactName] == nil
-                : other.isInShowGroup || other.semanticTokens.count >= 3 || (loop.isFastTitle && !loop.sharesChannelName),
-                  loop.compactName == other.compactName, other.plusShift == nil,
-                  loop.country == other.country || !(nationalFormats.contains(loop.compactName) || (loop.sharesChannelName && !other.isInShowGroup)) else { return true }
-            let left = lhs.language ?? lhs.country.flatMap(defaultLanguage(forCountry:))
-            return left != rhs.language ?? rhs.country.flatMap(defaultLanguage(forCountry:))
-        }
-        if lhs.kind == .radio || rhs.kind == .radio { return true }
-        if lhs.kind == .event || rhs.kind == .event { return true }
-        // A country read only from a guide ID does not split one full name between lists that state no country.
-        let statesNoCountry = [lhs, rhs].allSatisfy { $0.country == nil || $0.countryIsFromStationID }
-            && lhs.placelessName != nil && lhs.placelessName == rhs.placelessName
-        if statesNoCountry, lhs.semanticTokens.count >= 2 { return lhs.isAdult != rhs.isAdult }
-        if let lc = lhs.country, let rc = rhs.country, lc != rc { return true }
-        let sharedCountry = lhs.country ?? rhs.country
-        let effectiveLeftLang = lhs.language ?? sharedCountry.flatMap(defaultLanguage(forCountry:))
-        let effectiveRightLang = rhs.language ?? sharedCountry.flatMap(defaultLanguage(forCountry:))
-        if let ll = effectiveLeftLang, let rl = effectiveRightLang, ll != rl { return true }
-        if lhs.plusShift != rhs.plusShift { return true }
-        if lhs.feedQualifiers != rhs.feedQualifiers { return true }
-        // `KUAN` and `KUAN-LD` are one station; `KUAN-TV` and `KUAN-LD` are two.
-        if let lcs = lhs.callSign, let rcs = rhs.callSign, lcs != rcs,
-           lcs.prefix(4) != rcs.prefix(4) || min(lcs.count, rcs.count) > 4 { return true }
-        if !sameAffiliate(lhs, rhs), !lhs.places.isEmpty, !rhs.places.isEmpty, lhs.places != rhs.places { return true }
-        if let ls = lhs.stationStem, let rs = rhs.stationStem, ls != rs, !isSameStationMisspelled(ls, rs), !(spellsName(ls, of: lhs) && spellsName(rs, of: rhs)),
-           !sameAffiliate(lhs, rhs),
-           lhs.canonicalMergeKey == nil || lhs.canonicalMergeKey != rhs.canonicalMergeKey || identifyDifferentStations(lhs, rhs) {
-            return true
-        }
-        if !namesCompatible(lhs, rhs) { return true }
-        return false
-    }
-
-    /// Lists often tag a row with a neighbour's guide ID (`AMC PLUS` as `AMC.us`), so under one full name two IDs matter only
-    /// when the name itself is shared by several stations: a bare network, or IDs that name different cities.
-    private static func identifyDifferentStations(_ lhs: ChannelDescriptor, _ rhs: ChannelDescriptor) -> Bool {
-        guard let left = lhs.stationStem, let right = rhs.stationStem else { return false }
-        if lhs.places.isEmpty, lhs.country == "US" || lhs.country == "CA" {
-            if isBroadcastCallSign(left), isBroadcastCallSign(right) { return true }
-        }
-        guard let leftCity = city(in: left), let rightCity = city(in: right) else { return false }
-        return leftCity != rightCity
-    }
-
-    private static func isBroadcastCallSign(_ stem: String) -> Bool {
-        guard let first = stem.first, "kwc".contains(first), stem.prefix(4).count == 4, stem.prefix(4).allSatisfy(\.isLetter) else { return false }
-        return ["", "tv", "dt", "cd", "ld", "lp"].contains(String(stem.dropFirst(4).filter(\.isLetter)))
-    }
-
-    private static let compactCities: [String] = LiveTVGazetteer.usMarkets.union(LiveTVGazetteer.canadaCities)
-        .map { $0.filter(\.isLetter) }.filter { $0.count >= 5 }.sorted { ($0.count, $0) > ($1.count, $1) }
-
-    private static func city(in stem: String) -> String? {
-        compactCities.first { stem.hasSuffix($0) }
-    }
-
-    /// Two rows of one licensed station. A dial number written on both must agree, so subchannels stay apart.
-    private static func sameAffiliate(_ lhs: ChannelDescriptor, _ rhs: ChannelDescriptor) -> Bool {
-        if let market = lhs.marketMergeKey, market == rhs.marketMergeKey { return true }
-        guard let key = lhs.callSignMergeKey, key == rhs.callSignMergeKey else { return false }
-        guard let left = lhs.dialNumber, let right = rhs.dialNumber else { return true }
-        return left == right
-    }
-
-    /// Many four-letter words look like a call sign (`WNBA`, `WELT`). It identifies a station only when written as one:
-    /// in brackets, with a broadcast suffix, or beside the network it carries.
     private static func isCorroborated(callSign: String, network: String, in name: String) -> Bool {
         let sign = callSign.lowercased()
         guard network != sign else { return false }
@@ -978,8 +618,6 @@ public enum LiveTVChannelDeduplicator {
             of: "[(\\[]\\s*\(escaped)|\(escaped)-?(?:tv|dt|cd|ld|lp)\\d?(?![a-z0-9])", options: .regularExpression) != nil
     }
 
-    /// Whether a station ID merely spells the row's own name (`TNTSport4`, `TNTSports4TV`). Two such IDs that differ are two
-    /// spellings of one channel; an ID naming anything else (`CBLT` on `CBC`) is evidence of a particular station.
     private static func spellsName(_ stem: String, of item: ChannelDescriptor) -> Bool {
         func tokens(_ text: String) -> [String] { extractSemanticTokens(from: text).tokens }
         func fold(_ text: String) -> String {
@@ -998,9 +636,6 @@ public enum LiveTVChannelDeduplicator {
         let stationStem: String
     }
 
-    /// Drops `stationStem` / `stationMergeKey` for any `(sourceKey, stationStem)` pair that a
-    /// provider reuses across 3+ mutually incompatible channel names (e.g., catch-all or
-    /// placeholder EPG IDs like `TS`, `01TV.fr`, `FOXSports.us`, or `3ABN.us`).
     private static func stripPoisonedProviderStationIDs(_ descriptors: inout [ChannelDescriptor]) {
         var buckets: [StationBucketKey: [Int]] = [:]
         for index in descriptors.indices {
@@ -1008,7 +643,8 @@ public enum LiveTVChannelDeduplicator {
             guard item.isMergeable, item.kind != .showLoop, let stem = item.stationStem else { continue }
             buckets[StationBucketKey(sourceKey: item.sourceKey, stationStem: stem), default: []].append(index)
         }
-        for (_, indices) in buckets where indices.count >= 3 {
+        for (_, rows) in buckets where rows.count >= 3 {
+            let indices = rows.sorted { descriptors[$0].semanticTokens.lexicographicallyPrecedes(descriptors[$1].semanticTokens) }
             var representatives: [Int] = []
             var seenTokens = Set<[String]>()
             var poisoned = false
@@ -1031,14 +667,10 @@ public enum LiveTVChannelDeduplicator {
         }
     }
 
-    /// Strict name-compatibility guard preventing mis-tagged provider EPG IDs from bridging
-    /// distinct channels (e.g., `CBBC` tagged `BBC1.uk`, `Sky Sports Darts` tagged `SkySportsF1.uk`,
-    /// `Sky Sports Main Events` tagged `SkySportsNews.uk`, `Tennis Channel Plus 9` tagged
-    /// `TennisChannel.us`, `Utsav Plus` vs `Utsav Gold`, or regional vs national feeds).
     private static func namesCompatible(_ lhs: ChannelDescriptor, _ rhs: ChannelDescriptor) -> Bool {
         if lhs.normalizedBaseName == rhs.normalizedBaseName { return true }
         if !lhs.compactName.isEmpty, lhs.compactName == rhs.compactName { return true }
-        if sameAffiliate(lhs, rhs) { return true }
+        if let sign = lhs.callSignMergeKey, sign == rhs.callSignMergeKey { return true }
         if lhs.semanticTokens == rhs.semanticTokens { return true }
         guard lhs.numericTokens == rhs.numericTokens else { return false }
 
@@ -1083,7 +715,6 @@ public enum LiveTVChannelDeduplicator {
 
         if unmatchedLeft.joined() == unmatchedRight.joined() { return true }
 
-        // Acronym match: e.g. `PL` <-> `Premier League`, `NG` <-> `National Geographic`.
         if unmatchedLeft.count == 1 && unmatchedRight.count >= 2,
            unmatchedLeft[0].count >= 2,
            unmatchedLeft[0] == String(unmatchedRight.compactMap(\.first)) {
@@ -1095,32 +726,29 @@ public enum LiveTVChannelDeduplicator {
             return true
         }
 
-        // 1-to-1 abbreviation / prefix / minor typo match: e.g. `Nat Geo` <-> `National Geographic`,
-        // `NewsNet` <-> `News`, `Premiere` <-> `Premier`.
         if unmatchedLeft.count == unmatchedRight.count {
-            return zip(unmatchedLeft, unmatchedRight).allSatisfy { tokensRoughlyMatch($0, $1) }
+            return zip(unmatchedLeft, unmatchedRight).allSatisfy(tokensRoughlyMatch)
         }
         return false
     }
+
+    private static let abbreviations: [String: String] = [
+        "nat": "national", "geo": "geographic", "intl": "international", "int": "international", "doc": "documentary",
+        "docu": "documentary", "ent": "entertainment", "disc": "discovery", "inv": "investigation", "chan": "channel",
+        "comm": "community", "univ": "university", "prem": "premier", "champ": "championship", "scot": "scotland"
+    ]
 
     private static func tokensRoughlyMatch(_ lhs: String, _ rhs: String) -> Bool {
         if lhs == rhs { return true }
         guard !lhs.hasSuffix("+") && !rhs.hasSuffix("+") else { return false }
         let minLen = min(lhs.count, rhs.count)
         let maxLen = max(lhs.count, rhs.count)
-        if minLen >= 3 && (lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs)) { return true }
-        // One slip only: two edits already turn one channel into another (`Historia` is not `History`).
-        if maxLen >= 6, minLen >= 5, lhs.first == rhs.first {
+        if abbreviations[lhs] == rhs || abbreviations[rhs] == lhs { return true }
+        if lhs == rhs + "tv" || rhs == lhs + "tv" { return true }
+        if maxLen >= 6, minLen >= 5, lhs.first == rhs.first, lhs.filter(\.isNumber) == rhs.filter(\.isNumber) {
             return levenshteinDistance(lhs, rhs, limit: 1) <= 1
         }
         return false
-    }
-
-    /// `skysportspremierleague` and `skysportspremiereleague`: one letter added to a long station id is a slip, not another
-    /// station. The names still have to agree. Digits, short ids and a changed letter stay different stations.
-    private static func isSameStationMisspelled(_ lhs: String, _ rhs: String) -> Bool {
-        min(lhs.count, rhs.count) >= 12 && abs(lhs.count - rhs.count) == 1
-            && lhs.filter(\.isNumber) == rhs.filter(\.isNumber) && levenshteinDistance(lhs, rhs, limit: 1) == 1
     }
 
     private static func levenshteinDistance(_ lhs: String, _ rhs: String, limit: Int) -> Int {
@@ -1142,13 +770,11 @@ public enum LiveTVChannelDeduplicator {
         return prev[b.count]
     }
 
-    // MARK: - Winner Ranking & EPG Sharing
-
     private static func channelPrecedes(
         _ lhs: ChannelDescriptor,
         _ rhs: ChannelDescriptor,
         priorityRank: [String: Int],
-        programsByChannelID: [String: [LiveTVPrototypeProgram]],
+        programsByChannelID: [String: [LiveTVProgram]],
         measuredQuality: LiveChannelMeasuredQualityStore?,
         unhealthyChannelIDs: Set<String>,
         now: Date
@@ -1216,11 +842,11 @@ public enum LiveTVChannelDeduplicator {
 
     private static func pickGuideDonor(
         from ranked: [ChannelDescriptor],
-        programsByChannelID: [String: [LiveTVPrototypeProgram]],
+        programsByChannelID: [String: [LiveTVProgram]],
         priorityRank: [String: Int],
         now: Date
-    ) -> (donorID: String?, programs: [LiveTVPrototypeProgram]) {
-        let candidates = ranked.compactMap { descriptor -> (descriptor: ChannelDescriptor, programs: [LiveTVPrototypeProgram])? in
+    ) -> (donorID: String?, programs: [LiveTVProgram]) {
+        let candidates = ranked.compactMap { descriptor -> (descriptor: ChannelDescriptor, programs: [LiveTVProgram])? in
             let programs = programsByChannelID[descriptor.channel.id] ?? []
             guard !programs.isEmpty else { return nil }
             return (descriptor, programs)
@@ -1243,14 +869,14 @@ public enum LiveTVChannelDeduplicator {
         return (winner.descriptor.channel.id, sortedPrograms)
     }
 
-    private static func hasCurrentOrUpcomingPrograms(_ programs: [LiveTVPrototypeProgram]?, now: Date) -> Bool {
+    private static func hasCurrentOrUpcomingPrograms(_ programs: [LiveTVProgram]?, now: Date) -> Bool {
         guard let programs else { return false }
         return programs.contains { $0.end > now }
     }
 
     private static func canonicalLogicalID(
         for items: [ChannelDescriptor],
-        primary: LiveTVPrototypeChannel
+        primary: LiveTVChannel
     ) -> String {
         let country = items.compactMap(\.country).first
         let defaultLang = country.flatMap(defaultLanguage(forCountry:))
@@ -1270,8 +896,6 @@ public enum LiveTVChannelDeduplicator {
         }
         return primary.id
     }
-
-    // MARK: - Near-Miss Reporting (Optional Audit Aid)
 
     private static func computeNearMisses(
         descriptors: [ChannelDescriptor],
@@ -1316,6 +940,15 @@ public enum LiveTVChannelDeduplicator {
         if lhs.country != rhs.country {
             return "country(\(lhs.country ?? "nil") vs \(rhs.country ?? "nil"))"
         }
+        if lhs.namesOther != rhs.namesOther {
+            return "guideID(\(lhs.namesOther ?? "own") vs \(rhs.namesOther ?? "own"))"
+        }
+        if lhs.filing != rhs.filing {
+            return "filing(\(lhs.filing.map { "\($0)" } ?? "nil") vs \(rhs.filing.map { "\($0)" } ?? "nil"))"
+        }
+        if lhs.unexplainedNotes != rhs.unexplainedNotes {
+            return "note(\(lhs.unexplainedNotes.sorted()) vs \(rhs.unexplainedNotes.sorted()))"
+        }
         let left = lhs.language ?? lhs.country.flatMap(defaultLanguage(forCountry:))
         if left != rhs.language ?? rhs.country.flatMap(defaultLanguage(forCountry:)) {
             return "language(\(lhs.language ?? "nil") vs \(rhs.language ?? "nil"))"
@@ -1338,8 +971,6 @@ public enum LiveTVChannelDeduplicator {
         if lhs.kind != rhs.kind { return "kind(\(lhs.kind) vs \(rhs.kind))" }
         return "unplacedOrGeneric(\(lhs.canonicalMergeKey ?? "nil") vs \(rhs.canonicalMergeKey ?? "nil"))"
     }
-
-    // MARK: - Normalization Helpers
 
     private static func defaultLanguage(forCountry code: String) -> String? {
         switch code {
@@ -1373,7 +1004,6 @@ public enum LiveTVChannelDeduplicator {
     static func normalizeBaseName(_ cleaned: String, country: String?) -> String {
         var tokens: [String] = []
         var current = ""
-        // Tokens inside the open bracket, so a bracketed call sign or one-letter feed mark can be dropped whole.
         var bracketStart: Int?
         func flush() {
             if !current.isEmpty { tokens.append(current); current = "" }
@@ -1410,7 +1040,6 @@ public enum LiveTVChannelDeduplicator {
         if let country, kept.count > 1, let last = kept.last {
             let countryWords: [String: Set<String>] = ["CA": ["canada", "ca"], "US": ["usa", "us"], "GB": ["uk", "gb"]]
             if countryWords[country]?.contains(last) == true { kept.removeLast() }
-            // `GLOBAL VANCOUVER/BC`
             let provinces: Set<String> = ["bc", "ab", "sk", "mb", "on", "qc", "nb", "ns", "nl", "pe"]
             if country == "CA", kept.count > 2, provinces.contains(last), LiveTVGazetteer.canadaCities.contains(kept[kept.count - 2]) {
                 kept.removeLast()
@@ -1430,36 +1059,10 @@ public enum LiveTVChannelDeduplicator {
         return suffix.isEmpty || ["tv", "dt", "cd", "ld", "lp"].contains { suffix.hasPrefix($0) && suffix.dropFirst(2).allSatisfy(\.isNumber) }
     }
 
-    /// The name with spacing, plurals and number words settled (`SKY MIX DOCS 1`, `SKYMIX DOCS ONE`), apart from its filler words.
-    private static func compactIdentity(of normalized: String) -> (name: String, filler: String) {
-        var words = extractSemanticTokens(from: normalized, keepingFiller: true).tokens
-        let hasArticle = words.count > 1 && words[0] == "the"
-        if hasArticle { words.removeFirst() }
-        // `CHANNEL 4SEVEN`, `4SEVEN`; but `CHANNEL 4` needs its first word.
-        if words.count > 2, words[0] == "channel" { words.removeFirst() }
-        // `HOLLYWOOD SUITE 00'`, `HOLLYWOOD SUITE 2000S`
-        if words.count > 2, let last = words.last, last == "00" { words[words.count - 1] = "2000" }
-        // `MIKE & MOLLY`, `MIKE MOLLY`; `70'`, `70S`
-        if words.count > 2 { words = words.enumerated().filter { $0.offset == 0 || $0.element != "and" }.map(\.element) }
-        words = words.enumerated().filter { index, word in
-            guard word == "s", index > 1 else { return true }
-            let decade = words[index - 1]
-            return !((decade.count == 2 || decade.count == 4) && decade.hasSuffix("0") && decade.allSatisfy(\.isNumber))
-        }.map(\.element)
-        // ITV's regions are written both `ITV GRANADA` and `ITV 1 GRANADA`.
-        if words.count > 2, words[0] == "itv", words[1] == "1" || words[1] == "one" { words.remove(at: 1) }
-        let optional: Set<String> = ["tv", "channel", "network"]
-        // A leading `TV` belongs to the name: `TV Nova` and `Nova TV` are different channels.
-        guard let first = words.first, !optional.contains(first) else { return (joined(words), "") }
-        let name = words.filter { !optional.contains($0) }
-        // Without its second word a short name is too common to match on (`Super TV`, `ABC TV`).
-        // An article makes it a name again: `THE FIRST TV`, `THE FIRST`.
-        let isNamed = hasArticle && words.last == "tv" && !genericOnlyNames.contains(first) && !genericOnlyNames.contains(first + "s")
-        guard name.count > 1 || first.count >= 6 || isNamed else { return (joined(words), "") }
-        return (joined(name), words.filter(optional.contains).joined(separator: "+"))
+    private static func compactIdentity(of normalized: String) -> String {
+        joined(extractSemanticTokens(from: normalized, keepingFiller: true).tokens)
     }
 
-    /// Joined without spaces, except between two numbers (`1 1` is not `11`).
     private static func joined(_ words: [String]) -> String {
         var text = ""
         for word in words {
@@ -1469,36 +1072,15 @@ public enum LiveTVChannelDeduplicator {
         return text
     }
 
-    private static func loopTitleParts(_ title: String) -> (key: String, year: String?, version: String?) {
-        // `MARTIN 1992-1997` is the whole run of the show.
-        let undated = title.replacingOccurrences(
-            of: #"\s*\(?\b(?:19|20)\d\d\s*[-–]\s*(?:19|20)\d\d\)?\s*$"#, with: "", options: .regularExpression)
-        var words = normalizeBaseName(undated.nonEmpty ?? title, country: nil).split(separator: " ").map(String.init)
+    private static func loopTitleParts(_ title: String) -> (key: String, year: String?) {
+        var words = normalizeBaseName(title, country: nil).split(separator: " ").map(String.init)
         var year: String?
-        var version: String?
-        // Only a year in brackets dates the show; `COMEDY MOVIES 2021` is a different selection.
         if let last = words.last, words.count > 1, last.count == 4, last.allSatisfy(\.isNumber), title.contains("(\(last))") {
             year = last
             words.removeLast()
         }
-        if words.count > 1, ["the", "a", "an"].contains(words[0]) { words.removeFirst() }
-        if words.count > 2 { words = words.enumerated().filter { $0.offset == 0 || $0.element != "and" }.map(\.element) }
-        // `MASTERCHEF USA` names the version itself.
-        let versions = ["us": "US", "usa": "US", "uk": "GB", "au": "AU", "australia": "AU", "canada": "CA"]
-        if words.count > 1, let last = words.last, let country = versions[last], nationalFormats.contains(joined(Array(words.dropLast()))) {
-            version = country
-            words.removeLast()
-        }
-        return (joined(words), year, version)
+        return (joined(words), year)
     }
-
-    /// Shows with separate national versions under one title.
-    private static let nationalFormats: Set<String> = [
-        "office", "shameless", "ghosts", "houseofcards", "beinghuman", "skins", "queerasfolk", "topgear", "bigbrother",
-        "celebritybigbrother", "loveisland", "masterchef", "kitchennightmares", "hellskitchen", "apprentice", "xfactor",
-        "voice", "survivor", "familyfeud", "firstdates", "undercoverboss", "wifeswap", "antiquesroadshow", "gogglebox",
-        "rupaulsdragrace", "drunkhistory", "marriedatfirstsight", "dealornodeal", "lawandorder", "traitors", "inbetweeners"
-    ]
 
     private static let usStates: Set<String> = [
         "al", "ak", "az", "ar", "ca", "co", "ct", "de", "dc", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky", "la", "me", "md",
@@ -1506,10 +1088,8 @@ public enum LiveTVChannelDeduplicator {
         "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy"
     ]
 
-    /// Reads `ABC 2 BATON ROUGE LA` as network, number and city.
     private static func market(normalized: String, callSign: String?) -> (network: String, number: String?, city: String)? {
         var words = normalized.split(separator: " ").map(String.init)
-        // `ABC30 FRESNO`
         if let first = words.first, let digit = first.firstIndex(where: \.isNumber), digit != first.startIndex,
            first[digit...].allSatisfy(\.isNumber) {
             words.replaceSubrange(0...0, with: [String(first[..<digit]), String(first[digit...])])
@@ -1520,13 +1100,11 @@ public enum LiveTVChannelDeduplicator {
             number = String(Int(first) ?? 0)
             words.removeFirst()
         }
-        // `FOX NET [PANAMA CITY FL]`
         if words.count > 1, words[0] == "net" { words.removeFirst() }
         if let callSign { words.removeAll { $0 == callSign.lowercased() } }
         if words.count > 2, words.suffix(2) == ["d", "c"] { words.removeLast(2) }
         if words.count > 1, let last = words.last, usStates.contains(last) || last == "dc" { words.removeLast() }
         let city = words.joined(separator: " ")
-        // With a dial number the rest of the name only has to agree; without one it must be a known market.
         let isKnown = number != nil ? !city.isEmpty && !city.contains(where: \.isNumber) : LiveTVGazetteer.usMarkets.contains(city)
         return isKnown ? (network, number, city) : nil
     }
@@ -1535,8 +1113,6 @@ public enum LiveTVChannelDeduplicator {
         pattern: #"\d\s*[:|\-]\s*$|^\s*:\s*[A-Z]+\s+\d+\s*$|\bvs?\b.*\d{1,2}(?:[:.]\d{2}|\s?[ap]m)|\d\s*[:|\-].*\bvs?\b"#,
         options: .caseInsensitive)
 
-    /// A numbered slot that carries whatever fixture is on (`NCAAF 17:`, `UEFA - 08 Lech vs Celtic 5:45 PM`). The same number
-    /// carries different games on different providers.
     private static func isScheduledSlot(_ name: String) -> Bool {
         guard name.utf8.contains(where: { (0x30...0x39).contains($0) }) else { return false }
         return scheduledSlotRegex?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
@@ -1648,10 +1224,6 @@ public enum LiveTVChannelDeduplicator {
               !trimmed.contains(where: \.isWhitespace) else {
             return nil
         }
-        // Require a structured XMLTV station ID ending in a country TLD (e.g. `.ca`, `.us`,
-        // `.uk`, `.us2`, optionally `@HD`) or standard domain suffix (`.com`/`.org`/`.net`).
-        // Free-form vendor labels (`TS`, `0`, `US-CNN`, `ca.starz1-east`) are not cross-provider
-        // station IDs and fall back cleanly to canonical name + place + qualifier matching.
         let structuredPattern = #"\.(?:[A-Za-z]{2}\d*|com|org|net)(?:@[^\s|]+)?$"#
         guard trimmed.range(of: structuredPattern, options: .regularExpression) != nil else {
             return nil
@@ -1662,7 +1234,6 @@ public enum LiveTVChannelDeduplicator {
             with: "",
             options: .regularExpression
         ).replacingOccurrences(
-            // `TNT.Sports.1.HD.uk` is the station `TNTSports1.uk`; only a separated quality word is dropped.
             of: #"[._-](?:HD|FHD|UHD|SD|4K)$"#,
             with: "",
             options: [.regularExpression, .caseInsensitive]
@@ -1683,6 +1254,20 @@ public enum LiveTVChannelDeduplicator {
         return code == "UK" ? "GB" : code
     }
 
+    private static func wordsBeside(_ callSign: String, network: String, in normalized: String) -> String {
+        let sign = callSign.lowercased()
+        var words = normalized.split(separator: " ").map(String.init).filter { word in
+            word.count > 1 && word != network && !word.hasPrefix(sign.prefix(4)) && !word.contains(where: \.isNumber) && !["tv", "dt", "cd", "ld", "lp"].contains(word)
+        }
+        if words.starts(with: ["united", "states"]) { words.removeFirst(2) }
+        func isTown(_ words: [String]) -> Bool {
+            let town = words.joined(separator: " ")
+            return LiveTVGazetteer.usMarkets.contains(town) || LiveTVGazetteer.canadaCities.contains(town)
+        }
+        if isTown(words) || words.last.map({ usStates.contains($0) || $0 == "dc" }) == true && isTown(words.dropLast()) { return "" }
+        return words.joined(separator: " ")
+    }
+
     private static func explicitCallSign(in name: String) -> String? {
         let upper = name.uppercased()
         guard let regex = callSignRegex else { return nil }
@@ -1693,7 +1278,6 @@ public enum LiveTVChannelDeduplicator {
         for match in regex.matches(in: upper, range: NSRange(upper.startIndex..., in: upper)) {
             guard let range = Range(match.range(at: 1), in: upper) else { continue }
             let token = String(upper[range])
-            // `CBS 10 WACO TX (KWTX)`: the first one is the city.
             if !nonCallSigns.contains(token), !LiveTVGazetteer.usMarkets.contains(token.lowercased()) { return token }
         }
         return nil
@@ -1704,30 +1288,59 @@ public enum LiveTVChannelDeduplicator {
         "atlantic": "atlantic", "alaska": "alaska", "hawaii": "hawaii", "international": "international"
     ]
 
-    /// The feed words in a name and its station ID. A brand's own word (`Comedy Central`, `Sky Atlantic`) needs no exception:
-    /// every row of that channel carries it, so the sets still agree.
     private static func feedQualifiers(in name: String, stationID: String?, isAffiliate: Bool) -> Set<String> {
         func scan(_ text: String) -> Set<String> {
             let words = text.lowercased().split { !$0.isLetter }.map(String.init)
-            // `MID WEST` and `NORTH EAST` are regions, not the West or East feed.
             return Set(words.indices.compactMap { index in
                 index > 0 && ["mid", "north", "south"].contains(words[index - 1]) ? nil : feedByWord[words[index]]
             })
         }
         let named = scan(name)
-        // A local station's ID gives its area: `CBS (WMBD) Central Illinois`.
         guard let stationID, !isAffiliate else { return named }
         var stated = scan(stationID)
-        // `HBOWest.us` runs the feed into the name. Elsewhere such an ending is usually a region (`ITVWest.uk`).
-        if stationID.range(of: #"(?<!mid|north|south)west\.(?:us|ca)\d*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            stated.insert("west")
+        for feed in ["west", "east"]
+        where stationID.range(of: #"(?<!mid|north|south)\#(feed)\.(?:us|ca)\d*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            stated.insert(feed)
         }
-        // Guides label the default national feed "Eastern"; only a name that says East means a separate feed.
-        if !named.contains("east") { stated.remove("east") }
         return named.union(stated)
     }
 
-    // `DRAMA +1`, `DRAMA+1`, `DRAMA + 1`, `E4plus1`; not `Sky Sport+ 1`, where the plus belongs to the brand.
+    private static func exportFeeds(in name: String, country: String?) -> Set<String> {
+        let words = Set(name.uppercased().split { !$0.isLetter }.map(String.init))
+        return Set(["USA": "US", "UK": "GB", "CANADA": "CA"].filter { words.contains($0.key) && $0.value != country }.map { "for " + $0.value })
+    }
+
+    private static func groupShifts(in groups: [String]) -> Set<String> {
+        Set(groups.compactMap { group in
+            guard group.contains("+") || group.contains("-"),
+                  let range = group.range(of: #"[+-]\s?\d{1,2}\s?[Hh](?![A-Za-z])"#, options: .regularExpression) else { return nil }
+            return "shift " + group[range].filter { !$0.isWhitespace }.uppercased()
+        })
+    }
+
+    private static let bracketedCode = try? NSRegularExpression(pattern: #"(?<=\s)[(\[]\s*(\p{L}{1,12})\s*[)\]]"#)
+
+    private static func unexplainedNotes(in name: String, country: String?, language: String?) -> Set<String> {
+        guard name.contains(where: { $0 == "(" || $0 == "[" }), let bracketedCode else { return [] }
+        let isNorthAmerican = country == "US" || country == "CA"
+        let own = Set([country, language, country == "GB" ? "UK" : nil].compactMap { $0 })
+        var notes = Set<String>()
+        for match in bracketedCode.matches(in: name, range: NSRange(name.startIndex..., in: name)) {
+            guard let range = Range(match.range(at: 1), in: name) else { continue }
+            let text = name[range].uppercased()
+            if text.count == 1 {
+                if text != "R", !isNorthAmerican { notes.insert(text) }
+                continue
+            }
+            guard text != "NA", !own.contains(text), !qualityWords.contains(text.lowercased()),
+                  !(isNorthAmerican && text.count == 2 && !["EN", "FR", "ES"].contains(text)),
+                  let place = LiveTVChannelLabelParser.place(in: text) else { continue }
+            let code = place.language ?? place.country ?? text
+            if !own.contains(code) { notes.insert(code) }
+        }
+        return notes
+    }
+
     private static let shiftRegex = try? NSRegularExpression(
         pattern: #"(?:\+|(?<=\s)\+\s*|plus\s?)([1-3])(?![0-9])(?:\s?h(?:r|our)?s?\b)?"#, options: .caseInsensitive)
 

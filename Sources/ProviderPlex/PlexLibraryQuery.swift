@@ -33,7 +33,7 @@ extension PlexProvider: MediaLibraryQueryProviding {
             nativeSortFields: nativeSortFields,
             supportsGenres: true, supportsYears: true, nativeFacets: true,
             isPersonalVideoLibrary: client.isPersonalVideoSection(containerID) == true
-        ).projected(using: trackerWatchHistory)
+        ).projected(using: trackerWatchHistory, regularEpisodeCounts: kind == .series || kind == .mixedLibrary)
     }
 
     public func libraryQueryFacets(in containerID: String, kind: MediaItemKind) async throws -> LibraryQueryFacets {
@@ -69,8 +69,10 @@ extension PlexProvider: MediaLibraryQueryProviding {
             includeStreams: page.sort.field != .lastEpisodeDateAdded || page.filters.filter.needsFileMetadata
         )
         guard let total = response.totalSize, total >= 0 else { throw AppError.invalidResponse }
-        return MediaPage(items: (response.Metadata ?? []).map { dto in
-            var item = map(metadata: dto, libraryID: containerID)
+        let records = response.Metadata ?? []
+        let counts = try await specialCounts(for: records)
+        return MediaPage(items: records.map { dto in
+            var item = map(metadata: dto, libraryID: containerID, specials: counts)
             item.librarySortValues?.hasAtmos = dto.Media?.contains { media in
                 media.audioProfile?.localizedCaseInsensitiveContains("atmos") == true
                     || (media.Part ?? []).contains { part in
@@ -93,10 +95,9 @@ extension PlexProvider: MediaLibraryQueryProviding {
     }
 
     public func libraryQueryLetterIndex(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> [LibraryLetterIndexEntry] {
-        if trackerWatchHistory?.enabled == true, page.usesWatchHistory { return [] }
+        if needsWatchProjection(in: containerID, kind: kind, page: page) { return [] }
         guard page.sort.field == .name else { return [] }
         if page.usesServerCollections(for: kind) {
-            // The movie facet is not an authoritative offset into a mixed collection grid.
             return LibraryLetterIndex.deferredEntries(direction: page.sort.direction)
         }
         let genreID = try await libraryGenreID(page.filters.genre, in: containerID, kind: kind)
@@ -114,7 +115,7 @@ extension PlexProvider: MediaLibraryQueryProviding {
         )
     }
 
-    private func libraryGenres(in containerID: String, kind: MediaItemKind) async throws -> [PlexDirectory] {
+    func libraryGenres(in containerID: String, kind: MediaItemKind) async throws -> [PlexDirectory] {
         let key = "\(kind.rawValue):\(containerID)"
         if let saved = await libraryGenreCache.values(for: key) { return saved }
         let values = try await client.libraryFacet(

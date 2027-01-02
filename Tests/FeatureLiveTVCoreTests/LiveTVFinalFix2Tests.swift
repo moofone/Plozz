@@ -44,8 +44,8 @@ final class LiveTVFinalFix2Tests: XCTestCase {
         init(_ value: TMDbAccess) { self.value = value }
     }
 
-    private func channel(_ id: String, _ name: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 1, name: name, category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             playlistSourceID: "server-1")
     }
@@ -142,7 +142,7 @@ final class LiveTVFinalFix2Tests: XCTestCase {
             directory: .init(fileURL: tmp.appendingPathComponent("n-\(UUID().uuidString).json"), fetch: { _ in Data() }),
             wikidata: .init(fileURL: tmp.appendingPathComponent("w-\(UUID().uuidString).json"), fetch: { _ in (Data(), 500) }),
             accessProvider: { .disabled }, measureGuideIcon: { _ in nil })
-        let model = LiveTVPrototypeModel(channels: [channel("a", "Alpha")], logoService: service)
+        let model = LiveTVModel(channels: [channel("a", "Alpha")], logoService: service)
         model.resolveLogos()
         for _ in 0..<200 where lines.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #if DEBUG

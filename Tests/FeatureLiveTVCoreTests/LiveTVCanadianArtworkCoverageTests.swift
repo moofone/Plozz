@@ -67,7 +67,7 @@ final class LiveTVCanadianArtworkCoverageTests: XCTestCase {
         XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: CBC SAINT JOHN'S HD"), "CBC")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("CA EN: CTV BURLINGTON HD"), "CTV")
         XCTAssertEqual(LiveTVTMDbLogoMatcher.primaryKey("CA: GLLOBAL EDMONTON"), "GLOBAL EDMONTON")
-        XCTAssertEqual(match("CA: GlLOBL EDMONTON"), 218)
+        XCTAssertEqual(match("CA: GlLOBL REGINA"), 218)
     }
 
     func testCFLNumberedSlotHeadersParseLeagueAndTeams() {

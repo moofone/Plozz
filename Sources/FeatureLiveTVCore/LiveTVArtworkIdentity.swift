@@ -2,23 +2,19 @@ import CoreModels
 import Foundation
 import MetadataKit
 
-/// A lookup identity, never a channel ID. Derived only from rows supplied to the current
-/// artwork pass. It carries neither a provider identifier nor a URL and is never synced.
 struct LiveTVArtworkIdentity: Hashable, Sendable {
     let country: String
     let language: String?
     let label: String
     let feed: String?
 
-    /// Cheap to capture when building a plan. Do not classify or parse thousands of rows
-    /// that already have a stored result, or retain a channel (which may carry playback URLs).
     struct Evidence: Equatable, Sendable {
         let tags: [IPTVChannelTag]
         let language: String?
         let guideName: String?
         let feed: String?
 
-        init?(_ channel: LiveTVPrototypeChannel) {
+        init?(_ channel: LiveTVChannel) {
             guard channel.source == .iptv, channel.eventSlot == nil, channel.symbol != "radio",
                   !channel.isSectionMarker, channel.tags.count <= 32,
                   (channel.language?.utf8.count ?? 0) <= 64, (channel.country?.utf8.count ?? 0) <= 64,
@@ -36,7 +32,7 @@ struct LiveTVArtworkIdentity: Hashable, Sendable {
         }
     }
 
-    init?(_ channel: LiveTVPrototypeChannel) {
+    init?(_ channel: LiveTVChannel) {
         guard let evidence = Evidence(channel) else { return nil }
         self.init(query: .init(channel: channel), evidence: evidence)
     }
@@ -72,8 +68,6 @@ struct LiveTVArtworkIdentity: Hashable, Sendable {
         guard countries.count == 1, let country = countries.first, languages.count <= 1,
               LiveTVTMDbLogoMatcher.country(for: query) == country else { return nil }
 
-        // The alternate brand key drops cities, dial numbers and parentheses. Keep all three,
-        // plus shifts, punctuation, language and feed qualifiers, even when that costs a hit.
         let label = Self.label(parsed.name)
         guard label.count >= 3, label.contains(where: \.isLetter),
               LiveTVTMDbLogoMatcher.isUsableBrandPrefix(label) else { return nil }
@@ -88,8 +82,6 @@ struct LiveTVArtworkIdentity: Hashable, Sendable {
     }
 }
 
-/// Positive public results only. A matching label is not enough: require the same
-/// candidate evidence and directory snapshot. A pass ends with its input lineup.
 struct LiveTVArtworkLookup<Value> {
     private struct Hit {
         let date: Date

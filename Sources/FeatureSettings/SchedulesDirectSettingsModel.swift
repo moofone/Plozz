@@ -3,8 +3,6 @@ import Foundation
 import Observation
 import SchedulesDirectService
 
-/// Drives the Schedules Direct settings screens. All behaviour (governor, limits,
-/// sync) lives in `SchedulesDirectService`; this only maps results to UI state.
 @MainActor
 @Observable
 final class SchedulesDirectSettingsModel {
@@ -77,6 +75,8 @@ final class SchedulesDirectSettingsModel {
             try await operation()
             await reload()
             return true
+        } catch is CancellationError {
+            return false
         } catch {
             failure = Self.failure(for: error)
             await reload()

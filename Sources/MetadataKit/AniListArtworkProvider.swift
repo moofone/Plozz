@@ -1,22 +1,6 @@
 import Foundation
+import CoreModels
 
-/// Keyless anime artwork from the **AniList** GraphQL API (`graphql.anilist.co`).
-///
-/// AniList needs no API key for public reads and is rate-limited *per IP* (~90
-/// req/min), so it scales to any number of users: every device queries from its
-/// own address with no shared quota to exhaust and no key to ban. This is the
-/// backbone of Plozz's keyless anime experience.
-///
-/// Capabilities:
-///  - `hero`   → `bannerImage` (a wide ~1900×400 banner, perfect for the hero)
-///  - `poster` → `coverImage.extraLarge` (vertical key art)
-///
-/// Resolution prefers a concrete id (`AniList id`, then `idMal`) and only falls
-/// back to a romaji/english title search, which is far less reliable for anime.
-/// An id lookup is authoritative and taken as-is; a **search** is a guess and is
-/// accepted only when the media it returns actually names the title asked for
-/// (``AnimeTitleMatch``). Without that check the search silently answers with the
-/// nearest thing in the catalogue, which is a different work.
 public struct AniListArtworkProvider: ArtworkProvider {
     public let id = "anilist"
     private let endpoint = URL(string: "https://graphql.anilist.co")!
@@ -34,7 +18,6 @@ public struct AniListArtworkProvider: ArtworkProvider {
         guard let media = await fetchMedia(for: query) else { return nil }
         switch kind {
         case .hero:
-            // Prefer the wide banner; AniList's cover is too tall for a hero.
             if let banner = media.bannerImage, let url = URL(string: banner) { return url }
             return nil
         case .poster:
@@ -45,8 +28,16 @@ public struct AniListArtworkProvider: ArtworkProvider {
         }
     }
 
-    /// Fetches the best-matching AniList media for a query (id → idMal → search).
     public func fetchMedia(for query: MetadataQuery) async -> Media? {
+        let calendarFields = query.scheduleStartDate == nil ? "" : """
+            startDate { year }
+            relations {
+              edges {
+                relationType
+                node { id type format status nextAiringEpisode { id airingAt episode } }
+              }
+            }
+        """
         let document = """
         query ($id: Int, $idMal: Int, $search: String) {
           Media(id: $id, idMal: $idMal, search: $search, type: ANIME) {
@@ -57,13 +48,12 @@ public struct AniListArtworkProvider: ArtworkProvider {
             coverImage { extraLarge large }
             title { romaji english native }
             synonyms
-            nextAiringEpisode { airingAt episode }
+            nextAiringEpisode { id airingAt episode }
+            \(calendarFields)
           }
         }
         """
         var variables: [String: Any] = [:]
-        // An id names one work; a title merely resembles one. Only the latter
-        // needs its answer checked.
         var resolvedByTitleSearch = false
         if let anilist = query.animeIDs.anilist {
             variables["id"] = anilist
@@ -99,12 +89,40 @@ public struct AniListArtworkProvider: ArtworkProvider {
         public let bannerImage: String?
         public let coverImage: CoverImage?
         public let title: Title?
-        /// Alternate names AniList lists, which is often where a library's
-        /// English spelling of a romaji-canonical show is found.
         public let synonyms: [String]?
-        /// The next unaired episode (AniList numbers episodes absolutely within the
-        /// media entry). Present only for currently-airing shows.
         public let nextAiringEpisode: AiringSchedule?
+        let startDate: StartDate?
+        let relations: Relations?
+
+        struct StartDate: Decodable, Sendable {
+            let year: Int?
+        }
+
+        struct Relations: Decodable, Sendable {
+            let edges: [Edge?]?
+
+            struct Edge: Decodable, Sendable {
+                let relationType: String?
+                let node: Node?
+            }
+
+            struct Node: Decodable, Sendable {
+                let id: Int
+                let type: String?
+                let format: String?
+                let status: String?
+                let nextAiringEpisode: AiringSchedule?
+            }
+
+            func series(_ relation: String) -> [Node] {
+                (edges ?? []).compactMap { edge in
+                    guard edge?.relationType == relation, let node = edge?.node,
+                          node.id > 0, node.type == "ANIME",
+                          ["TV", "TV_SHORT", "ONA"].contains(node.format) else { return nil }
+                    return node
+                }
+            }
+        }
 
         public init(
             id: Int?,
@@ -122,14 +140,26 @@ public struct AniListArtworkProvider: ArtworkProvider {
             self.bannerImage = bannerImage
             self.coverImage = coverImage
             self.nextAiringEpisode = nextAiringEpisode
+            self.startDate = nil
+            self.relations = nil
             self.title = title
             self.synonyms = synonyms
         }
 
-        /// Every name AniList lists this work under, for identity checking only.
         var allTitles: [String?] {  // l10n:content — provider-supplied media titles compared as lookup keys
             [title?.romaji, title?.english, title?.native]
                 + (synonyms?.map { $0 } ?? [])
+        }
+
+        func contradictsSeries(_ query: MetadataQuery) -> Bool {
+            guard let year = query.year, year > 0, let start = startDate?.year, start > 0,
+                  abs(year - start) > 1, !query.searchTitles.isEmpty,
+                  allTitles.contains(where: { $0?.isEmpty == false }) else { return false }
+            // A season's premiere year isn't evidence against an older parent series.
+            if year < start, relations?.series("PREQUEL").isEmpty == false { return false }
+            let tvIDs: [ProviderIDNamespace] = [.tvdb, .tvmaze, .tmdb, .imdb]
+            return tvIDs.contains { query.providerIDs.providerID($0) != nil }
+                && !AnimeTitleMatch.names(query, among: allTitles)
         }
 
         public struct CoverImage: Decodable, Sendable {
@@ -154,13 +184,15 @@ public struct AniListArtworkProvider: ArtworkProvider {
             }
         }
 
-        /// AniList `AiringSchedule`: `airingAt` is a Unix timestamp (an exact
-        /// instant), `episode` is the absolute episode number about to air.
+        /// AniList reports `airingAt` in Unix seconds and numbers episodes across the media
+        /// entry, not within a season.
         public struct AiringSchedule: Decodable, Sendable {
+            let id: Int?
             public let airingAt: Int?
             public let episode: Int?
 
-            public init(airingAt: Int?, episode: Int?) {
+            public init(id: Int? = nil, airingAt: Int?, episode: Int?) {
+                self.id = id
                 self.airingAt = airingAt
                 self.episode = episode
             }

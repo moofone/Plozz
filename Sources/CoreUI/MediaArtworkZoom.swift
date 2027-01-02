@@ -5,6 +5,11 @@ import SwiftUI
 public struct MediaArtworkZoomSource: Hashable {
     let id: String
     let namespace: Namespace.ID
+
+    public init(id: String, namespace: Namespace.ID) {
+        self.id = id
+        self.namespace = namespace
+    }
 }
 
 public struct MediaArtworkZoomRoute<Value: Hashable>: Hashable {
@@ -37,7 +42,6 @@ public struct MediaArtworkZoomValueLink<Value: Hashable, Label: View>: View {
     }
 }
 
-/// Each rendered card owns its namespace, even when another row shows the same item.
 public struct MediaArtworkZoomLink<Destination: View, Label: View>: View {
     private let id: String
     private let destination: () -> Destination
@@ -58,9 +62,6 @@ public struct MediaArtworkZoomLink<Destination: View, Label: View>: View {
 
     public var body: some View {
         let source = MediaArtworkZoomSource(id: id, namespace: namespace)
-        // A NavigationLink keeps its highlighted/presented state on the source card
-        // after a pop in some stacks, leaving that one card inert until another link
-        // is activated. An explicit presentation binding resets on dismissal.
         Button {
             isPresented = true
         } label: {
@@ -119,7 +120,6 @@ extension EnvironmentValues {
 }
 
 public extension View {
-    /// Gives menu-only artwork an origin, or preserves its enclosing link's origin.
     func mediaArtworkZoomOrigin(id: String) -> some View {
         modifier(MediaArtworkZoomOrigin(id: id))
     }
@@ -131,6 +131,11 @@ public extension View {
 
     func mediaArtworkZoomSource(cornerRadius: CGFloat) -> some View {
         modifier(MediaArtworkZoomAnchor(cornerRadius: cornerRadius))
+    }
+
+    func mediaArtworkZoomSource(_ source: MediaArtworkZoomSource, cornerRadius: CGFloat) -> some View {
+        mediaArtworkZoomSource(cornerRadius: cornerRadius)
+            .environment(\.mediaArtworkZoomSource, source)
     }
 
     func mediaItemArtworkNavigator(
@@ -159,8 +164,6 @@ private struct MediaArtworkZoomAnchor: ViewModifier {
     @Namespace private var unmatchedNamespace
 
     func body(content: Content) -> some View {
-        // An unlinked artwork stays inert without changing its structural identity.
-        // Register the final artwork bounds, never a guessed size or the caption.
         content.matchedTransitionSource(
             id: source?.id ?? "", in: source?.namespace ?? unmatchedNamespace
         ) { configuration in

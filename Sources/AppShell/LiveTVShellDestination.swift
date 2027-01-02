@@ -9,20 +9,21 @@ import FeatureLiveTVCore
 import FeaturePlayback
 import SwiftUI
 
-/// Match native tabs: construct Live TV on its first visit, then retain its state.
-///
-/// With `preloads`, it is constructed shortly after launch instead, hidden and inactive, so its
-/// lineup is already in place when it is first opened.
 struct RetainedLiveTVDestination<Content: View>: View {
-    static var preloadDelay: Duration { .seconds(2) }
+    static var preloadDelay: Duration { .milliseconds(750) }
     let isActive: Bool
     let preloads: Bool
+    private let waitForPreload: @MainActor () async throws -> Void
     private let content: () -> Content
     @State private var hasAppeared = false
 
-    init(isActive: Bool, preloads: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        isActive: Bool, preloads: Bool = false, waitForPreload: @escaping @MainActor () async throws -> Void = {},
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.isActive = isActive
         self.preloads = preloads
+        self.waitForPreload = waitForPreload
         self.content = content
     }
 
@@ -33,19 +34,18 @@ struct RetainedLiveTVDestination<Content: View>: View {
                     .onAppear { hasAppeared = true }
             }
         }
-        .task(id: preloads) {
-            guard LiveTVCatalogActivation.shouldPreload(preloads: preloads, hasAppeared: hasAppeared) else { return }
-            try? await Task.sleep(for: Self.preloadDelay)
+        .task(id: preloads && !isActive && !hasAppeared) {
+            guard !isActive, LiveTVCatalogActivation.shouldPreload(preloads: preloads, hasAppeared: hasAppeared) else { return }
+            do {
+                try await Task.sleep(for: Self.preloadDelay)
+                try await waitForPreload()
+            } catch is CancellationError { return }
+            catch { assertionFailure("Unexpected preload scheduling error: \(error)"); return }
             if !Task.isCancelled { hasAppeared = true }
         }
     }
 }
 
-/// Composition root for Live TV inside Plozz's navigation.
-///
-/// The prototype owns one player construction site and keeps this child at a
-/// stable identity while channels change. The shell only reports whether the
-/// destination is visible and coordinates its expanded chrome.
 struct LiveTVShellDestination: View {
     let isActive: Bool
     let profileID: String
@@ -59,6 +59,7 @@ struct LiveTVShellDestination: View {
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     @Environment(LiveTVAlternateAddressesModel.self) private var liveTVAlternateAddresses: LiveTVAlternateAddressesModel?
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
+    @Environment(LiveTVVODFilterModel.self) private var liveTVVODFilter: LiveTVVODFilterModel?
     @Environment(NavigationStyleSettingsModel.self) private var navigationStyle: NavigationStyleSettingsModel?
     @Environment(GlassPerformanceModel.self) private var glassPerformance: GlassPerformanceModel?
     @Environment(DisplayVeilModel.self) private var displayVeil: DisplayVeilModel?
@@ -123,6 +124,7 @@ struct LiveTVShellDestination: View {
                 .environment(guidePreparation)
                 .environment(liveTVAlternateAddresses)
                 .environment(extraGuides)
+                .environment(liveTVVODFilter)
                 .environment(navigationStyle)
                 .environment(glassPerformance)
                 .environment(displayVeil)
@@ -147,7 +149,7 @@ struct LiveTVShellDestination: View {
     private var liveTVContent: some View {
         LiveTVCatalogStorageView(
             load: { try LiveTVCatalogStorage.cache(profileID: profileID) },
-            loading: AnyView(LiveTVLoadingSkeleton())
+            loading: isActive ? AnyView(LiveTVLoadingSkeleton()) : AnyView(Color.clear)
         ) { cache in
             LiveTVLibraryRuntimeView(profileID: profileID, profiles: profiles, accounts: accountsProviders) { library in
                 liveTVContent(cache: cache, library: library)
@@ -157,7 +159,7 @@ struct LiveTVShellDestination: View {
     }
 
     private func liveTVContent(cache: LiveTVIndexedCache, library: LiveTVLibraryRuntime) -> some View {
-        LiveTVPrototypeView(
+        LiveTVView(
             isActive: isActive,
             preloadsCatalog: preloadsCatalog,
             usesNativeFullscreen: usesNativeNavigation,
@@ -191,6 +193,7 @@ struct LiveTVShellDestination: View {
             prepareLibraryChannels: library.prepareForEditing,
             libraryIsAuthorized: { [weak library] in library?.authorizationID != nil },
             sourceApprovalContext: { [profiles] in LiveTVSourceApprovalContext(profiles: profiles) },
+            adultAccess: { [profiles] in LiveTVAdultAccess(profiles: profiles) },
             homeModel: HomeLiveTVRuntime.model(profileID: profileID),
             homeAuthorizationID: HomeLiveTVRuntime.authorizationID(profileID: profileID, accounts: accountsProviders),
             onOpenTitle: onOpenTitle
@@ -206,12 +209,13 @@ struct LiveTVShellDestination: View {
                         engine: try PlozzigenVideoEngine(
                             authenticatedHTTPResolver: playback.authenticatedHTTPResolver,
                             liveBufferPreference: { LivePlaybackBufferStore().load() },
-                            liveAdaptiveCushion: playback.isMultiview ? { nil } : { [scope = playback.channel.bufferAdaptationScope(namespace: preferencesNamespace)] in
-                                scope.targetSeconds()
+                            liveAdaptiveCushion: { [liveOutputGroup, paneID = playback.paneID] in
+                                liveOutputGroup.adaptiveCushionSeconds(for: paneID)
                             },
                             videoUpscalingPreference: { [preferencesNamespace] in
                                 PlaybackSettingsStore(namespace: preferencesNamespace).load().videoUpscaling
-                            }
+                            },
+                            playbackPreferences: PlaybackPreferencesStore(namespace: preferencesNamespace)
                         ),
                         onCompleted: completeLibraryChannelPlayback
                     )
@@ -232,9 +236,10 @@ struct LiveTVShellDestination: View {
                 onPlaybackFailed: playback.playbackFailed,
                 onVideoAspectRatioChange: playback.videoAspectRatioChanged,
                 onPresentedFrameChange: playback.presentedFrameChanged,
-                onMeasuredResolution: { height in
+                onMeasuredResolution: { sampledChannelID, height in
+                    guard sampledChannelID == playback.channel.id else { return }
                     let key = playback.channel.qualityKey
-                    LiveChannelMeasuredQualityStore.shared.record(height: height, sourceID: key.sourceID, channelID: key.channelID)
+                    LiveChannelMeasuredQualityStore.shared.record(height: height, sourceID: key.sourceID, channelID: sampledChannelID)
                 },
                 onMultiview: playback.canOpenMultiview ? playback.openMultiview : nil,
                 outputGroup: liveOutputGroup,
@@ -332,6 +337,7 @@ struct LiveTVShellSourcesContent: View {
     let didConfigurePlaylist: () -> Void
     var settingsPreferences: AnyView? = nil
     var sourcePresentation: LiveTVSourcesView.Presentation = .settingsPane
+    @Environment(ProfilesModel.self) private var profiles: ProfilesModel?
     @State private var managesChannels = false
     @State private var scansChannels = false
     @State private var scanOfferSourceID: String?
@@ -352,10 +358,17 @@ struct LiveTVShellSourcesContent: View {
                 scanCoordinator: runtime.scanBinding.coordinator,
                 didImportPlaylist: { scanOfferSourceID = $0 },
                 settingsPreferences: settingsPreferences.map { preferences in
-                    // My Channels (the guide's set-up, also in its filter list) heads the settings, before Smart Guides.
                     AnyView(Group {
                         if sourcePresentation == .settingsPane, runtime.isPresentationCurrent {
-                            LiveTVLineupSettingsLink(namespace: preferencesNamespace)
+                            LiveTVLineupSettingsLink(namespace: preferencesNamespace, adultAccess: { [profiles, runtime, preferencesNamespace] in
+                                guard let profiles, runtime.isPresentationCurrent,
+                                      profiles.activeNamespace == preferencesNamespace else { return nil }
+                                return LiveTVAdultAccess(profiles: profiles)
+                            })
+                            LiveTVVODFilterSettingsLink(
+                                sources: accounts.liveTVServerChoices,
+                                canManage: { [runtime] in runtime.isPresentationCurrent }
+                            )
                         }
                         preferences
                     })

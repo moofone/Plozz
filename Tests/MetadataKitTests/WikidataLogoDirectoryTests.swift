@@ -1,3 +1,4 @@
+import CoreModels
 import Foundation
 import XCTest
 @testable import MetadataKit
@@ -183,5 +184,48 @@ final class WikidataLogoDirectoryTests: XCTestCase {
         XCTAssertEqual(first, "Public domain")
         XCTAssertEqual(second, "Public domain")
         XCTAssertEqual(recorder.allRequests.count, 1)
+    }
+
+    func testInvalidQIDsAreRejectedWithoutRequests() async {
+        let recorder = Recorder(statuses: [200])
+        let directory = make(recorder)
+        let badTeams = await directory.teams(league: "Q1} ; ?s ?p ?o {")
+        XCTAssertTrue(badTeams.isEmpty)
+        let badItems = await directory.items(["", "Q", "123", "Q12a", "Q1 } UNION { ?x ?y ?z"])
+        XCTAssertTrue(badItems.isEmpty)
+        XCTAssertTrue(recorder.allRequests.isEmpty)
+
+        let mixed = await directory.items(["Q1", "Q1} injection"])
+        XCTAssertEqual(mixed.map(\.qid), ["Q1"])
+        XCTAssertEqual(recorder.allRequests.count, 1)
+        let query = recorder.allRequests.first?.url?.absoluteString ?? ""
+        XCTAssertFalse(query.contains("injection"))
+    }
+
+    func testCancellationDuringSpacingSleepDoesNotAdvanceNextRequestAt() async {
+        let sleepEntered = expectation(description: "entered spacing sleep")
+        let recorder = Recorder(statuses: [200, 200])
+        let directory = WikidataLogoDirectory(
+            fileURL: directoryURL.appendingPathComponent("cancel.json"),
+            fetch: { request in (Self.answer, recorder.next(request)) },
+            now: { recorder.now },
+            sleep: { delay in
+                recorder.slept(delay)
+                if recorder.allSleeps.count == 1 {
+                    sleepEntered.fulfill()
+                    try? await LiveTVTimer.sleep(for: .seconds(10))
+                }
+            }
+        )
+        _ = await directory.channels(country: "CA")
+        let cancelledTask = Task {
+            _ = await directory.licence(forFile: "Cancelled.svg")
+        }
+        await fulfillment(of: [sleepEntered], timeout: 2)
+        cancelledTask.cancel()
+        _ = await cancelledTask.value
+
+        _ = await directory.licence(forFile: "AfterCancel.svg")
+        XCTAssertEqual(recorder.allSleeps, [WikidataLogoDirectory.requestSpacing, WikidataLogoDirectory.requestSpacing])
     }
 }

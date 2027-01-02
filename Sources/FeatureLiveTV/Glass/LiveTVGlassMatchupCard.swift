@@ -1,29 +1,21 @@
 #if os(tvOS)
 import Foundation
 
-/// What the matchup card at the top of the right channel panel shows for a two-team event.
 struct LiveTVGlassMatchup: Equatable {
     var leftTeam: String
     var rightTeam: String
-    /// Crests, left then right, from the teams' Wikidata logos; `nil` (or empty) draws the league layout for that side.
     var crests: [URL?]
-    /// The league badge when the resolver found it; otherwise the league's sport glyph is drawn.
     var leagueBadgeURL: URL?
     var glyphSymbol: String
-    /// Only for `A @ B`: the left team visits. `A vs. B` names no home side, so the AWAY and HOME labels are not drawn.
     var hasAwayHome: Bool
     var isLive: Bool
-    /// "6:30 PM" when the event has not started.
     var startText: String?
 }
 
-#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Design 3's matchup card: two halves tinted per team with the crest, name and AWAY/HOME label, and a centre pill with the league
-/// badge and LIVE or the start time.
 struct LiveTVGlassMatchupCard: View {
     let matchup: LiveTVGlassMatchup
 
@@ -47,7 +39,6 @@ struct LiveTVGlassMatchupCard: View {
 
     private enum Side { case left, right }
 
-    /// The two halves must differ: crest colours are not available, so each side gets a fixed contrasting tint, with the divider above.
     private func half(name: String, crest: URL?, label: LocalizedStringKey?, tint: Side) -> some View {
         VStack(spacing: 6) {
             if let crest {
@@ -58,13 +49,13 @@ struct LiveTVGlassMatchupCard: View {
                 .frame(width: Self.crestSide, height: Self.crestSide)
             }
             Text(name)
-                .font(.system(size: 30, weight: .bold))
+                .font(PlozzTypography.font(size: 30, weight: .bold))
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
                 .multilineTextAlignment(.center)
             if let label {
                 Text(label)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(PlozzTypography.font(size: 18, weight: .semibold))
                     .tracking(3)
                     .foregroundStyle(.white.opacity(0.6))
             }
@@ -80,18 +71,18 @@ struct LiveTVGlassMatchupCard: View {
                 ChannelLogoArtwork(name: "", logoURL: badge, size: CGSize(width: 56, height: 40), cornerRadius: 0, artworkInset: 0, style: .bare())
                     .frame(width: 56, height: 40)
             } else {
-                Image(systemName: matchup.glyphSymbol).font(.system(size: 32, weight: .semibold))
+                Image(systemName: matchup.glyphSymbol).font(PlozzTypography.font(size: 32, weight: .semibold))
             }
             if matchup.isLive {
                 HStack(spacing: 6) {
                     Circle().fill(.red).frame(width: 12, height: 12)
-                    Text(LocalizedStringResource("liveTV.matchup.liveBadge", defaultValue: "LIVE", comment: "Badge on the sports matchup card while the event is on.")).font(.system(size: 18, weight: .heavy)).tracking(2)
+                    Text(LocalizedStringResource("liveTV.matchup.liveBadge", defaultValue: "LIVE", comment: "Badge on the sports matchup card while the event is on.")).font(PlozzTypography.font(size: 18, weight: .heavy)).tracking(2)
                 }
             } else if let start = matchup.startText {
-                Text(start).font(.system(size: 20, weight: .semibold))
+                Text(start).font(PlozzTypography.font(size: 20, weight: .semibold))
             }
             Text("VS", comment: "Between the two team names on the sports matchup card.")
-                .font(.system(size: 22, weight: .heavy))
+                .font(PlozzTypography.font(size: 22, weight: .heavy))
                 .foregroundStyle(.white.opacity(0.7))
         }
         .padding(.vertical, 16)
@@ -99,5 +90,4 @@ struct LiveTVGlassMatchupCard: View {
         .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 }
-#endif
 #endif

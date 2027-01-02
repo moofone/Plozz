@@ -1,13 +1,9 @@
 import Foundation
 
-/// A sports league named by an explicit bracket tag in a channel name.
 public enum LiveTVSportsLeague: String, CaseIterable, Sendable, Codable {
     case mls, nba, wnba, nfl, nhl, mlb, uefaChampionsLeague, uefaEuropaLeague
-    /// Added in round 2; each item was checked on 2026-11-16 to carry a `logo image` (P154). The Western Hockey League
-    /// (Q849096), ATP (Q744089) and rugby have none and are deliberately absent: those events get a sport glyph.
     case cfl, ncaab, ncaaf, wta
 
-    /// SF Symbol drawn for an event channel that has no better logo.
     public var glyphSymbolName: String {
         switch self {
         case .mls, .uefaChampionsLeague, .uefaEuropaLeague: "soccerball"
@@ -19,7 +15,6 @@ public enum LiveTVSportsLeague: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    /// The league's Wikidata item; its `logo image` (P154) is the league badge.
     public var wikidataItem: String {
         switch self {
         case .mls: "Q18543"
@@ -32,12 +27,11 @@ public enum LiveTVSportsLeague: String, CaseIterable, Sendable, Codable {
         case .uefaEuropaLeague: "Q18760"
         case .cfl: "Q1032175"
         case .ncaab: "Q996954"
-        case .ncaaf: "Q271805" // the NCAA's own logo: Wikidata has no logo for college football itself
+        case .ncaaf: "Q271805"
         case .wta: "Q948442"
         }
     }
 
-    /// The closed table of tags a provider writes in brackets, such as `(MLS)`.
     static func league(forTag tag: String) -> LiveTVSportsLeague? {
         switch tag.trimmingCharacters(in: .whitespaces).uppercased() {
         case "MLS": .mls
@@ -56,8 +50,6 @@ public enum LiveTVSportsLeague: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    /// The league a provider group names: `US| NBA PPV`, `CA| CFL PPV`, `US| NCAAB PPV`. Matched on whole tokens of the group label
-    /// (superscripts such as `ⱽᴵᴾ` folded), so "NHLX" or "PBAS" never match. The first token that names a league wins.
     static func league(inGroups groups: [String]) -> LiveTVSportsLeague? {
         for group in groups {
             for token in LiveTVChannelKind.tokens(of: group) {
@@ -68,13 +60,9 @@ public enum LiveTVSportsLeague: String, CaseIterable, Sendable, Codable {
     }
 }
 
-/// What a sports event channel name states outright: its league and, when it reads
-/// `A vs. B` or `A @ B`, the two team names as written. Nothing else is inferred.
 public struct LiveTVSportsEvent: Equatable, Sendable {
     public let league: LiveTVSportsLeague
-    /// The first name written (the visitor in `A @ B` is still first; no home/away is inferred).
     public let teams: [String]
-    /// `true` only for `A @ B`, which says A visits B. `A vs. B` states no home side, so no AWAY/HOME label may be drawn for it.
     public let teamsAreAwayThenHome: Bool
 
     public init(league: LiveTVSportsLeague, teams: [String], teamsAreAwayThenHome: Bool = false) {
@@ -84,10 +72,7 @@ public struct LiveTVSportsEvent: Equatable, Sendable {
     }
 }
 
-/// Reads provider event channels such as
-/// `(Apple) (MLS) 004 |  Seattle vs. Salt Lake  (2026-11-19 21:25:00)`.
 public enum LiveTVSportsEventParser {
-    /// `nil` unless a bracket tag, numbered league slot header, or group names a league in the closed table.
     public static func parse(_ name: String, groups: [String] = []) -> LiveTVSportsEvent? {
         let brackets = bracketGroups(in: name)
         let header = slotHeader(in: name)
@@ -100,7 +85,6 @@ public enum LiveTVSportsEventParser {
         return LiveTVSportsEvent(league: league, teams: teams.names, teamsAreAwayThenHome: teams.separator == " @ ")
     }
 
-    /// Recognizes a numbered league slot header such as `CA | CFL 00ⓧ: Montreal Alouettes vs Hamilton Tiger-Cats`.
     private static func slotHeader(in name: String) -> (league: LiveTVSportsLeague, titleStart: String.Index)? {
         guard let colon = name.firstIndex(of: ":") else { return nil }
         let header = name[..<colon]
@@ -120,7 +104,6 @@ public enum LiveTVSportsEventParser {
             let afterColon = name[slotTitleStart...]
             title = String(afterColon.split(separator: "|", maxSplits: 1).first ?? afterColon)
         } else {
-            // The title follows the last `|`; without one nothing is read as teams.
             guard let bar = name.lastIndex(of: "|") else { return ([], nil) }
             title = String(name[name.index(after: bar)...])
         }

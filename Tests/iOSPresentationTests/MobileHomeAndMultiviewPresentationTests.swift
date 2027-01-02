@@ -17,8 +17,8 @@ import XCTest
 @MainActor
 final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
     func testInPlayerGuideAlignsItsHeaderWithoutPaintingOverThePlayerSurface() async throws {
-        let model = LiveTVPrototypeModel(now: Date(), channels: Array(LiveTVPrototypeModel().channels.prefix(4)))
-        let imports = LiveTVPrototypeImportModel()
+        let model = LiveTVModel(now: Date(), channels: Array(LiveTVModel().channels.prefix(4)))
+        let imports = LiveTVImportModel()
         try await withWindow { window, host in
             host.safeAreaRegions = []
             for (width, height, typeSize) in [
@@ -42,14 +42,11 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                             window,
                             name: "live-guide-\(Int(width))-\(typeSize)-embedded-\(embedded)-opaque-\(reducedTransparency)"
                         )
-                        let header = try textFrame(
-                            typeSize == .xxxLarge ? "Chan" : "Channels", observations: text(image), size: image.size
-                        )
+                        let header = try textFrame("Channels", observations: text(image), size: image.size)
                         let pixels = try rgbaPixels(image)
                         let imageWidth = try XCTUnwrap(image.cgImage).width
                         let sampleX = Int((header.minX - 4) * image.scale)
                         let columns = Int(header.minX * image.scale)..<Int(header.maxX * image.scale)
-                        // OCR locates the label; pixel ink, not Vision's approximate box, measures its inset.
                         let inkRows = (Int((header.minY - 4) * image.scale)..<Int((header.maxY + 4) * image.scale))
                             .filter { row in
                                 let reference = (row * imageWidth + sampleX) * 4
@@ -64,13 +61,13 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                         XCTAssertLessThan(header.minX, width * 0.15, "The guide must start at the card's leading edge.")
                         if embedded {
                             XCTAssertEqual(
-                                try XCTUnwrap(standaloneHeaderY[reducedTransparency]) - headerTop, PrototypeLayout.guideInset,
+                                try XCTUnwrap(standaloneHeaderY[reducedTransparency]) - headerTop, LiveTVLayout.guideInset,
                                 accuracy: 1 / image.scale, "Only the redundant standalone top inset should be removed."
                             )
                             XCTAssertLessThan(
                                 headerTop - LiveGuideLayoutFixture.inset,
                                 UIFontMetrics(forTextStyle: .caption1).scaledValue(
-                                    for: PrototypeLayout.rulerHeight,
+                                    for: LiveTVLayout.rulerHeight,
                                     compatibleWith: UITraitCollection(
                                         preferredContentSizeCategory: typeSize == .xxxLarge ? .extraExtraExtraLarge : .large
                                     )
@@ -182,14 +179,26 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
         }
     }
 
-    func testCustomizationPagesUseSolidThemeBackgroundsEvenWithGradientsEnabled() async throws {
+    func testCustomizationPagesMatchTheStandardSettingsGradient() async throws {
         let app = PlozziOSAppModel()
         try await withWindow { window, host in
             for palette in [ThemePalette.dark, .light, .pureBlack] {
                 for width in [CGFloat(390), CGFloat(768)] {
+                    window.frame.size = CGSize(width: width, height: 900)
+                    window.overrideUserInterfaceStyle = palette.isLight ? .light : .dark
+                    host.rootView = AnyView(
+                        NavigationStack {
+                            Color.clear.settingsPageSurface()
+                                .navigationTitle("Settings")
+                        }
+                        .environment(\.themePalette, palette)
+                        .environment(\.colorScheme, palette.isLight ? .light : .dark)
+                        .environment(\.gradientBackgroundsEnabled, true)
+                        .environment(\.horizontalSizeClass, width < 600 ? .compact : .regular)
+                    )
+                    try await waitForHostedLayout(window)
+                    let reference = try rgbaPixels(snapshot(window))
                     for artwork in [true, false] {
-                        window.frame.size = CGSize(width: width, height: 900)
-                        window.overrideUserInterfaceStyle = palette.isLight ? .light : .dark
                         host.rootView = AnyView(
                             NavigationStack {
                                 Group {
@@ -206,22 +215,21 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                             .environment(\.gradientBackgroundsEnabled, true)
                             .environment(\.horizontalSizeClass, width < 600 ? .compact : .regular)
                         )
-                        try await settle(window)
+                        try await waitForHostedLayout(window)
                         let image = snapshot(
                             window, name: "customization-surface-\(Int(width))-\(palette.isLight)-\(artwork)"
                         )
                         let cg = try XCTUnwrap(image.cgImage)
                         let bytes = try rgbaPixels(image)
-                        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-                        XCTAssertTrue(UIColor(palette.settingsBackground).getRed(
-                            &red, green: &green, blue: &blue, alpha: &alpha
-                        ))
+                        guard bytes.count == reference.count else {
+                            return XCTFail("The reference and customization windows must have the same size.")
+                        }
                         for y: CGFloat in [100, 320, 600] {
                             let index = (Int(y * image.scale) * cg.width + Int(4 * image.scale)) * 4
-                            for (channel, expected) in [red, green, blue, alpha].enumerated() {
+                            for channel in 0..<4 {
                                 XCTAssertEqual(
-                                    CGFloat(bytes[index + channel]) / 255, expected, accuracy: 0.015,
-                                    "The page and navigation margins must stay opaque and uniform, not show an ambient gradient."
+                                    CGFloat(bytes[index + channel]) / 255, CGFloat(reference[index + channel]) / 255,
+                                    accuracy: 0.015, "Customization must use the same background as Settings."
                                 )
                             }
                         }
@@ -319,7 +327,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
 
     func testRejectedArtworkAndSpoilerPlaceholdersKeepSafeNames() async throws {
         let rejected = try await posterArtwork(size: CGSize(width: 450, height: 100))
-        // Wide container artwork is valid; only media posters reject this aspect ratio.
         let folder = MediaItem(id: "missing-folder", title: "Family", kind: .folder)
         let movie = MediaItem(id: "rejected-movie", title: "Films", kind: .movie, posterURL: rejected)
         let episode = MediaItem(id: "hidden-episode", title: "Secret Ending", kind: .episode, episodeNumber: 5)
@@ -596,7 +603,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                 XCTAssertTrue(labels.contains("Releases tomorrow"), labels)
                 XCTAssertEqual(labels.contains("The Hidden Room"), !enabled, labels)
                 if enabled { XCTAssertTrue(labels.contains("Episode 7"), labels) }
-                // Sample only the backdrop, above the release badge and inside the card edge.
                 let pixels = try rgbaPixels(image)
                 let width = try XCTUnwrap(image.cgImage).width
                 let row = Int(39 * image.scale) * width
@@ -786,7 +792,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
             let background = pixel(missing, leading: 6).r
             XCTAssertGreaterThan(white - dim.r, 10)
             XCTAssertEqual(Double(white - background) / Double(255 - background), 0.25, accuracy: 0.03)
-            // Look for repeated dashes along the poster's straight leading edge.
             let edgeTransitions = (53 * Int(image.scale)...62 * Int(image.scale)).map { offset in
                 let x = Int(missing.minX * image.scale) - offset
                 let centerY = Int(missing.midY * image.scale)
@@ -858,7 +863,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
         let season = MediaItem(
             id: UUID().uuidString, title: "Season", kind: .season, posterURL: artwork
         )
-        // Distinct cached policy winners exercise the production renderers without provider requests.
         for preference in [ArtworkPreference.library, .online] {
             let policy = ArtworkPresentationPolicy(settings: .init(preference: preference))
             let color = preference == .online
@@ -1030,19 +1034,16 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     )
                     try await settle(window)
                     let image = snapshot(window, name: "library-caption-\(Int(width))-\(style)-\(typeSize)")
-                    // Keep small captions at native resolution even in wide tablet screenshots.
                     let crop = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(
                         x: 0, y: 0, width: min(width, 360) * image.scale, height: image.size.height * image.scale
                     )))
                     let captionImage = UIImage(cgImage: crop, scale: image.scale, orientation: .up)
                     let observations = try text(captionImage)
                     let title = try textFrame("Movies", observations: observations, size: captionImage.size)
-                    // Long server names may truncate; their leading edge must still align.
                     let server = try textFrame("Media", observations: observations, size: captionImage.size)
                     XCTAssertEqual(title.minX, server.minX, accuracy: 3,
                                    "The server name must align with the library name, not the provider icon.")
                     XCTAssertGreaterThan(server.minY, title.maxY)
-                    // OCR ink bounds need 2pt of tolerance around large system-font leading.
                     XCTAssertLessThan(server.minY - title.maxY, typeSize.isAccessibilitySize ? 18 : 10)
                     let artworkRows = try XCTUnwrap(posterRuns(image, axis: .vertical, at: 100).first)
                     let artworkBottom = artworkRows.upperBound
@@ -1110,30 +1111,35 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     let observations = try text(image, maximumCandidates: 1)
                     let copy = observations.map(\.candidate.string).joined(separator: " ")
                     if page {
-                        XCTAssertTrue(copy.uppercased().contains("BROWSE"), copy)
+                        XCTAssertTrue(copy.contains("Page") && copy.contains("Home"), copy)
+                        XCTAssertTrue(copy.contains("Default") && copy.contains("Mixed"), copy)
+                        XCTAssertTrue(copy.contains("Continue Watching"), copy)
+                        var overrides = copy
+                        if !overrides.contains("Use default") {
+                            let list = try XCTUnwrap(scrollViews(window).first { $0.contentSize.height > $0.bounds.height })
+                            let bottom = list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom
+                            list.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+                            try await waitForHostedLayout(window)
+                            overrides = try text(snapshot(window), maximumCandidates: 1)
+                                .map(\.candidate.string).joined(separator: " ")
+                        }
+                        XCTAssertTrue(overrides.uppercased().contains("OVERRIDES"), overrides)
+                        XCTAssertTrue(overrides.contains("Use default"), overrides)
                         if typeSize.isAccessibilitySize {
                             let label = try textFrame("Mixed", observations: observations, size: image.size)
                             XCTAssertGreaterThan(label.minX, 0)
                             XCTAssertLessThan(label.maxX, image.size.width)
                         }
-                    } else {
-                        // Native labels may wrap at compact widths; both words
-                        // must remain complete rather than truncated.
-                        XCTAssertTrue(copy.contains("Customize") && copy.contains("by view"), copy)
-                    }
-                    if page {
-                        XCTAssertTrue(copy.contains("Mixed"), copy)
-                        XCTAssertTrue(copy.contains("On"), copy)
                         XCTAssertFalse(copy.contains("Main setting"), copy)
-                        XCTAssertFalse(copy.contains("Custom"), copy)
+                        XCTAssertFalse(copy.split(separator: " ").contains("Custom"), copy)
                         XCTAssertFalse(copy.contains("App default"), copy)
-                        XCTAssertFalse(copy.contains("Use default"), copy)
                         XCTAssertFalse(copy.contains("No labels"), copy)
-                    }
-                    if !page {
+                    } else {
+                        XCTAssertTrue(copy.contains("Customize labels"), copy)
                         XCTAssertTrue(copy.contains("App default"), copy)
-                        XCTAssertTrue(copy.contains("Show labels everywhere"), copy)
-                        XCTAssertTrue(copy.contains("Hide labels everywhere"), copy)
+                        let showsChoices = width >= 600 && !typeSize.isAccessibilitySize
+                        XCTAssertEqual(copy.contains("Show labels everywhere"), showsChoices, copy)
+                        XCTAssertEqual(copy.contains("Hide labels everywhere"), showsChoices, copy)
                         XCTAssertFalse(copy.contains("Showcase"), copy)
                         XCTAssertFalse(copy.contains("Plozz chooses"), copy)
                         XCTAssertFalse(copy.contains("override this choice"), copy)
@@ -1179,7 +1185,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     let pixels = try rgbaPixels(image)
                     var badgeMinX = cg.width
                     var badgeMaxX = -1
-                    // Isolate the white check badge below the heading, inside the first poster.
                     let inset: CGFloat = width < 600 ? 22 : 36
                     let metrics = PlozziOSHomeRailLayout<EmptyView>.posterMetrics(
                         in: width, inset: inset,
@@ -1231,7 +1236,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
         for style in [CardStyle.borderless, .framed] {
             try await withWindow { window, host in
                 host.safeAreaRegions = []
-                // Reuse the same hierarchy while resizing, including iPad split widths.
                 for width in [CGFloat(320), 374, 375, 390, 402, 440, 507, 768, 1024, 1366] {
                     window.frame.size = CGSize(width: width, height: 1024)
                     let sizeClass: UserInterfaceSizeClass = width < 600 ? .compact : .regular
@@ -1249,7 +1253,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     try await settle(window)
                     let rail = try XCTUnwrap(scrollViews(window).first { $0.contentSize.width > $0.bounds.width + 10 })
                     let y = rail.convert(.zero, to: window).y + rail.bounds.height / 2
-                    // Lazy cards publish their cached artwork asynchronously after layout.
                     let deadline = Date().addingTimeInterval(4)
                     while Date() < deadline {
                         let runs = try posterRuns(snapshot(window), at: y)
@@ -1283,8 +1286,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
         let artwork = try await posterArtwork(size: CGSize(width: 6, height: 9))
         let request = URLRequest(url: artwork)
         let response = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache?.cachedResponse(for: request))
-        // Cast uses the system AsyncImage, not ArtworkImageCache. Give it the
-        // same pixels without depending on the system URL cache or a network.
         let headshot = try XCTUnwrap(URL(string: "data:image/png;base64,\(response.data.base64EncodedString())"))
         let items = (0..<12).map {
             MediaItem(id: "detail-size-\($0)", title: "Title \($0)", kind: .movie, posterURL: artwork)
@@ -1325,8 +1326,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     while ContinuousClock.now < deadline {
                         let frame = snapshot(window)
                         let rows = try posterRuns(frame, axis: .vertical, at: inset + 45)
-                        // The three leading images can be ready while the last
-                        // visible AsyncImage is still drawing its gray placeholder.
                         if rows.count == 3, try rows.allSatisfy({ row in
                             try posterRuns(frame, at: CGFloat(row.lowerBound + row.count / 2)).last?.upperBound == Int(width)
                         }) { break }
@@ -1447,7 +1446,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                         .environment(\.themePalette, .dark)
                     )
                     try await settle(window)
-                    // Hidden captions still show a name inside unloaded artwork.
                     for _ in 0..<20 {
                         if try !posterRuns(snapshot(window), axis: .vertical, at: 64).isEmpty { break }
                         try await Task.sleep(for: .milliseconds(100))
@@ -1512,12 +1510,15 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                             VStack {
                                 PlozziOSHomeMediaRail(
                                     title: Text("Loaded"), items: items, style: .landscape,
-                                    appModel: app, showsSeriesArtwork: true
+                                    appModel: app, showsResumeChip: true, showsSeriesArtwork: true
                                 )
+                                .environment(\.plozzArtworkArea, .continueWatching)
                                 PlozziOSHomeSkeletonRail(
                                     title: Text("Loading"), style: .landscape,
-                                    showsCaption: settings.showsLabels(in: .home, hasArtworkTitle: true),
-                                    showsSeriesArtwork: true
+                                    showsCaption: settings.showsLabels(
+                                        in: .home, hasArtworkTitle: true, isContinueWatching: true
+                                    ),
+                                    showsSeriesArtwork: true, isContinueWatching: true
                                 )
                             }
                         }
@@ -1719,7 +1720,7 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
 
     func testMultiviewActionsStayInsideSafeAreasOnPhonesTabletsAndLargeText() async throws {
         let primary = LiveTVPlaybackPreparation()
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "touch-1", number: 1, name: "Channel 1", category: "Sports",
             symbol: "tv", accent: 0, source: .iptv, tagline: "",
             streamURL: URL(string: "https://example.invalid/touch-1.m3u8")!
@@ -1783,7 +1784,7 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                     }
                 }
             }
-            await coordinator.add(LiveTVPrototypeChannel(
+            await coordinator.add(LiveTVChannel(
                 id: "touch-2", number: 2, name: "Channel 2", category: "Sports",
                 symbol: "tv", accent: 1, source: .iptv, tagline: "",
                 streamURL: URL(string: "https://example.invalid/touch-2.m3u8")!
@@ -1803,7 +1804,7 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
             coordinator.beginEditingLayout()
             window.frame.size = CGSize(width: 320, height: 568)
             for number in 3...4 {
-                await coordinator.add(LiveTVPrototypeChannel(
+                await coordinator.add(LiveTVChannel(
                     id: "touch-\(number)", number: number, name: "Channel \(number)", category: "Sports",
                     symbol: "tv", accent: number, source: .iptv, tagline: "",
                     streamURL: URL(string: "https://example.invalid/touch-\(number).m3u8")!
@@ -1876,7 +1877,6 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
     }
 
     private func text(_ image: UIImage, maximumCandidates: Int = 5) throws -> [RecognizedLabel] {
-        // Vision downsamples wide snapshots. Preserve native pixels for card and dock captions.
         let regions = [
             CGRect(origin: .zero, size: image.size),
             CGRect(x: 0, y: 0, width: min(640, image.size.width), height: min(420, image.size.height)),
@@ -2002,8 +2002,8 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
 
 private struct LiveGuideLayoutFixture: View {
     static let inset: CGFloat = 16
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let embedded: Bool
 
     var body: some View {
@@ -2015,7 +2015,7 @@ private struct LiveGuideLayoutFixture: View {
                     embedding: .init(back: {}, didTune: {}, focusesPlayingChannel: false), tune: { _ in }
                 )
             } else {
-                PrototypeBrowser(
+                LiveTVBrowser(
                     model: model, imports: imports,
                     selectedID: .constant(nil), selectedRowID: .constant(nil),
                     railActive: .constant(false), focusedProgram: .constant(nil), hasFocus: .constant(false),
@@ -2040,7 +2040,7 @@ private struct MultiviewTouchFixture: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let bounds = PrototypePreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets).bounds
+            let bounds = LiveTVPreviewLayout(size: geometry.size, safeAreaInsets: geometry.safeAreaInsets).bounds
             LiveTVMultiviewOverlay(
                 coordinator: coordinator, safeAreaInsets: geometry.safeAreaInsets,
                 editingInsets: editingInsets,

@@ -8,15 +8,12 @@ public struct LiveTVSourcesCatalogAuthority: Equatable, Sendable {
 
     public init(configuration: LiveTVSourcesConfiguration, authorization: LiveTVSourceAuthorization) {
         var sources = configuration
-        // Sync receipts are bookkeeping, not source settings or profile authority.
         sources.syncCheckpoint = nil
         self.configuration = sources
         self.authorization = authorization
     }
 }
 
-/// Retain once per Sources presentation/profile. Cache and transport are injected
-/// shared instances; this controller creates neither a connection nor a network actor.
 @MainActor
 @Observable
 public final class LiveTVSourcesCatalog {
@@ -34,17 +31,12 @@ public final class LiveTVSourcesCatalog {
         }
     }
 
-    public let imports: LiveTVPrototypeImportModel
-    public let catalog: LiveTVPrototypeModel
+    public let imports: LiveTVImportModel
+    public let catalog: LiveTVModel
     public private(set) var isLoading = false
-    /// A load the user asked for (Refresh, Retry), not the quiet restore of the saved catalog when the page opens.
-    /// `activeRefresh` is set in the same step as `isLoading`, so observing `isLoading` covers it.
     public var isRefreshing: Bool { isLoading && activeRefresh }
-    /// Page-wide failures. Individual source failures remain on `imports`.
     public private(set) var issue: Issue?
     public var isCurrent: Bool { admission.isCurrent }
-    /// Display-only state. Operations still revalidate `isCurrent` against the
-    /// durable source configuration before publishing, scanning or mutating.
     public var isPresentationCurrent: Bool {
         admission.snapshot != nil && admission.presentationIsAuthorized()
     }
@@ -58,8 +50,8 @@ public final class LiveTVSourcesCatalog {
     @ObservationIgnored private var refreshRequest = 0
     @ObservationIgnored private var activeRefresh = false
 
-    /// `authority` must return nil while locked/inactive and must reflect current
-    /// source configuration and local approvals, not a captured authorization snapshot.
+    /// The authority callback must read current configuration and local approvals and return
+    /// nil while the profile is locked or inactive.
     public init(
         profileID: String,
         cache: LiveTVIndexedCache,
@@ -79,13 +71,13 @@ public final class LiveTVSourcesCatalog {
         self.admission = admission
         self.clock = clock
         self.prepareSources = prepareSources
-        catalog = LiveTVPrototypeModel(
+        catalog = LiveTVModel(
             now: clock(),
             channels: [],
             preferencesStore: preferencesStore,
             favoriteFilterStore: favoriteFilterStore
         )
-        imports = LiveTVPrototypeImportModel(
+        imports = LiveTVImportModel(
             loader: loader, serverProviderResolver: serverProviderResolver, cache: cache,
             catalogIsAuthorized: { admission.isClearing || admission.isCurrent }
         )
@@ -93,7 +85,6 @@ public final class LiveTVSourcesCatalog {
 
     deinit { refreshTask?.cancel() }
 
-    /// Prepares newly authorized sources, then hydrates their cached catalog without a guide refresh.
     public func restore() async { await load(refresh: false) }
 
     public func refresh() async { await load(refresh: true) }
@@ -112,7 +103,6 @@ public final class LiveTVSourcesCatalog {
         }
     }
 
-    /// Call synchronously on profile lock/switch or authority changes, before scheduling a reload.
     public func invalidate() {
         refreshTask?.cancel()
         refreshTask = nil

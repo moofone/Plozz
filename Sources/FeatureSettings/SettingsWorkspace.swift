@@ -110,6 +110,7 @@ struct SettingsSectionButton: View {
     var value: Text?
     var subtitle: Text?
     var subtitleContent: AnyView?
+    var customIcon: AnyView?
     let route: SettingsRoute
     @Environment(SettingsNavigationModel.self) private var navigation
     @Environment(\.layoutDirection) private var layoutDirection
@@ -121,7 +122,7 @@ struct SettingsSectionButton: View {
         } label: {
             SettingsSectionLabel(
                 title: title, icon: icon, assetIcon: assetIcon,
-                value: value, subtitle: subtitle, subtitleContent: subtitleContent
+                value: value, subtitle: subtitle, subtitleContent: subtitleContent, customIcon: customIcon
             )
         }
         .buttonStyle(SettingsFocusButtonStyle(size: .contained))

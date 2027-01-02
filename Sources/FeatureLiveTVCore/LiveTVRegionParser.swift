@@ -1,10 +1,6 @@
 import Foundation
 
-/// The name-reading part of `LiveTVChannelRegion`. Pure and free of the channel model so it can be tested on bare names.
 enum LiveTVRegionParser {
-    /// A place at the end of the name, ignoring what providers append (quality, state code, call sign, "NEWS"), or a leading "CITY, ST".
-    /// When `country` matches a country-scoped regional table (`FR`, `GB`, `DE`, `AT`, `ES`, `NL`, `MX`, `BR`, `AU`, `PL`), reads
-    /// against that country's table only; otherwise uses the North American table so place names never collide across countries.
     static func places(inRawName raw: String, country: String? = nil) -> [String] {
         if let country, let rule = countryRules[country] {
             return countryPlaces(inRawName: raw, rule: rule)
@@ -147,19 +143,13 @@ enum LiveTVRegionParser {
         return names
     }
 
-    // MARK: Normalising
-
-    /// Names that end in a place but are a brand ("TELE QUEBEC"): the place is part of the brand, not the feed's place.
     static let brandsContainingAPlace = ["TELE QUEBEC", "TV5 QUEBEC", "TV 5 QUEBEC", "MADISON SQUARE GARDEN"]
 
-    /// Words that, right before a place, make a title of it ("CAUGHT IN PROVIDENCE", "LADY OF LEBANON", "ALL-OUT ALASKA").
     private static let titleWords: Set<String> = ["IN", "OF", "THE", "ON", "AT", "AND", "&", "OUT", "TO", "FROM"]
 
     private static let separators: Set<String> = ["/", "-", ",", "(", ")", "[", "]", "|", "–", "—"]
     private static let closers: Set<String> = [")", "]"]
 
-    /// Upper case, accent-free, compatibility-folded (superscript quality tags become plain letters) and without the provider's
-    /// "CA EN:" style prefix.
     static func body(of raw: String) -> String {
         var text: String
         if raw.utf8.allSatisfy({ $0 < 128 }) {
@@ -178,7 +168,6 @@ enum LiveTVRegionParser {
         return text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    /// Words with the brackets and separators kept as their own tokens. Apostrophes and full stops vanish ("ST. JOHN'S").
     static func tokenize(_ name: String) -> [String] {
         var tokens: [String] = []
         var word = ""
@@ -196,13 +185,10 @@ enum LiveTVRegionParser {
         return tokens
     }
 
-    // MARK: Trailing words that are not part of the place
-
     private static let noiseWords: Set<String> = [
         "HD", "SD", "FHD", "UHD", "4K", "8K", "RAW", "60FPS", "50FPS", "CITY", "AREA", "LIVE", "DT", "HDTV", "NET", "IP", "HS"
     ]
 
-    /// Words a news brand adds after its city ("BOSTON 25 NEWS", "ATLANTA NEWS FIRST"). A name holding only a place and one of these is a feed.
     private static let brandSuffixWords: Set<String> = ["NEWS", "FIRST", "PLUS", "LOCAL", "CABLE"]
 
     static let stateCodes: Set<String> = [
@@ -213,7 +199,6 @@ enum LiveTVRegionParser {
 
     private static let networkWords: Set<String> = ["ABC", "NBC", "CBS", "FOX", "CW", "PBS", "MNT", "PC", "ION"]
 
-    /// A station call sign: four letters starting K, W or C ("KUSA"), or longer with a digital suffix ("KRQEDT2", "WQMCDT3").
     private static func isCallSign(_ word: String) -> Bool {
         guard let first = word.first, "KWC".contains(first), !isPlace(word), word.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
         let stem = word.trimmingCharacters(in: .decimalDigits)
@@ -225,18 +210,19 @@ enum LiveTVRegionParser {
         if noiseWords.contains(token) || brandSuffixWords.contains(token) { return true }
         if networkWords.contains(token) { return true }
         if token.allSatisfy(\.isNumber) { return true }
-        // "A3", "DT2", "1080P": a short mixed run of letters and digits is a feed descriptor.
         return descriptorShape.firstMatch(in: token, range: NSRange(token.startIndex..., in: token)) != nil
     }
 
-    private static let descriptorShape = try! NSRegularExpression(pattern: #"^(?:[A-Z]{1,2}\d{1,2}|\d{3,4}[PI])$"#)
+    private static let descriptorShape: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: #"^(?:[A-Z]{1,2}\d{1,2}|\d{3,4}[PI])$"#) }
+        catch { preconditionFailure("Invalid regex: \(error)") }
+    }()
 
     private static func isDroppableInBrackets(_ word: String) -> Bool {
         if isPlace(word) { return false }
         return isCallSign(word) || word.count <= 5 && word.allSatisfy(\.isLetter) || isNoiseToken(word)
     }
 
-    /// Removes what a provider appends after the place; true when that included a news-brand word.
     private static func stripTrailingNoise(_ tokens: inout [String]) -> Bool {
         var brandSuffix = false
         defer { dropUnknownLastOfList(&tokens) }
@@ -260,14 +246,12 @@ enum LiveTVRegionParser {
         return brandSuffix
     }
 
-    /// "GREENVILLE / SPARTANBURG / ASHVILLE": a last item of a slash list that is no known place is dropped when the items before are places.
     private static func dropUnknownLastOfList(_ tokens: inout [String]) {
         guard tokens.count >= 3, tokens[tokens.count - 2] == "/", !separators.contains(tokens[tokens.count - 1]),
               !endsInPlace(tokens), endsInPlace(Array(tokens.dropLast(2))) else { return }
         tokens.removeLast(2)
     }
 
-    /// "MONTREALHD": a quality tag written straight after the last word.
     private static func removingGluedQuality(_ word: String) -> String? {
         for suffix in ["FHD", "UHD", "HD", "SD"] where word.hasSuffix(suffix) && word.count - suffix.count >= 4 {
             let stem = String(word.dropLast(suffix.count))
@@ -276,11 +260,8 @@ enum LiveTVRegionParser {
         return nil
     }
 
-    // MARK: Places
-
     private struct Entry { let canonical: String; let words: Int; let type: Character }
 
-    /// Normalised term → canonical name; built once.
     private static let index: [String: Entry] = buildIndex(from: LiveTVPlaceNames.table)
 
     private static func buildIndex(from table: String) -> [String: Entry] {
@@ -301,8 +282,6 @@ enum LiveTVRegionParser {
         Set(index.keys.flatMap { tokenize($0).filter { !separators.contains($0) } })
     }
 
-    /// A match must contain at least one word from its country table. This only rejects impossible names; positional,
-    /// brand and kind rules still decide every possible match. Account for the parser's glued quality suffixes too.
     private static func mayContainPlace(_ tokens: [String], lexemes: Set<String>) -> Bool {
         tokens.contains { token in
             if lexemes.contains(token) { return true }
@@ -321,7 +300,6 @@ enum LiveTVRegionParser {
         return key(of: tokenize(text)[...])
     }
 
-    /// Words joined by a space, a hyphen joining its neighbours without one: "WINSTON-SALEM" and "WILKES BARRE" are different keys.
     private static func key<S: Sequence>(of tokens: S) -> String where S.Element == String {
         var result = ""
         var glue = false
@@ -343,8 +321,6 @@ enum LiveTVRegionParser {
         return placeEnding(at: end, in: tokens) != nil
     }
 
-    /// The longest place whose last word is at `end - 1`: its first token's index, canonical name and type. A hyphen may sit inside
-    /// a place ("WINSTON-SALEM").
     private static func placeEnding(
         at end: Int, in tokens: [String], table: [String: Entry] = index, maxWords: Int = maximumWords
     ) -> (start: Int, entry: Entry)? {
@@ -358,8 +334,6 @@ enum LiveTVRegionParser {
         return nil
     }
 
-    /// The run of places at the end of the tokens ("FORT WORTH", then "DALLAS" before it), joined by a slash, hyphen, comma, a bracket
-    /// group or nothing. A name that is only a place has no brand and so no feed.
     private static func trailingPlaces(in tokens: [String], mayBeOnlyAPlace: Bool) -> [String] {
         var end = tokens.count
         var found: [(entry: Entry, separated: Bool)] = []
@@ -382,9 +356,7 @@ enum LiveTVRegionParser {
         let before = tokens[..<end].filter { !separators.contains($0) }
         if before.last == "THE", before.count >= 2, titleWords.contains(before[before.count - 2]) { return [] }
         if before.last != "THE", let word = before.last, titleWords.contains(word) { return [] }
-        // A metropolitan area stands for the city beside it; a state after a city only qualifies it.
         var entries = found.map(\.entry)
-        // A carrier written before the place ("ROGERS OTTAWA") is not a place.
         if entries.count >= 2, entries[0].canonical.split(separator: " ").count == 1,
            LiveTVTMDbLogoMatcher.carrierWords.contains(entries[0].canonical.lowercased()) { entries.removeFirst(); found.removeFirst() }
         if entries.count == 2, entries.contains(where: { $0.type == "m" }) { entries = entries.filter { $0.type == "m" } }
@@ -396,7 +368,6 @@ enum LiveTVRegionParser {
         return names
     }
 
-    /// "LANSING, MI WILX NBC 10": a city, a comma and a state code open the name.
     private static func leadingCityWithState(in tokens: [String]) -> [String]? {
         guard let comma = tokens.firstIndex(of: ","), comma > 0, comma + 1 < tokens.count, stateCodes.contains(tokens[comma + 1]),
               let place = placeEnding(at: comma, in: tokens), place.start == 0 else { return nil }

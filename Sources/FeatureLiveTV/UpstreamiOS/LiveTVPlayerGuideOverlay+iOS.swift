@@ -4,29 +4,21 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// The EPG grid inside the player's Guide card, under the pill row.
-///
-/// The same `PrototypeBrowser` grid the guide page uses, with state of its own
-/// so opening it never disturbs the page's position or focus restoration.
-/// Down from the Guide pill walks into it and Up from its top row walks back
-/// out; opened by the remote's Guide button it takes focus on the playing
-/// channel instead. Choosing a row tunes and closes the card; Menu returns to
-/// the pills.
 struct LiveTVPlayerGuideOverlay: View {
-    let model: LiveTVPrototypeModel
-    let imports: LiveTVPrototypeImportModel
+    let model: LiveTVModel
+    let imports: LiveTVImportModel
     let playingChannelID: String
-    let libraryCatalog: PrototypeLibraryCatalogRevision?
+    let libraryCatalog: LiveTVLibraryCatalogRevision?
     let loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?
     let embedding: LiveChannelGuideEmbedding
     let tune: (String) -> Void
     let isPlayingArchive: Bool
-    let replay: ((LiveTVPrototypeProgram) -> Void)?
+    let replay: ((LiveTVProgram) -> Void)?
 
     @State private var selectedID: String?
     @State private var rowID: LiveTVGuideRowID?
     @State private var railActive = false
-    @State private var focusedProgram: LiveTVPrototypeProgram?
+    @State private var focusedProgram: LiveTVProgram?
     @State private var hasFocus = false
     @State private var guideOffset: TimeInterval = 0
     @State private var timeAnchor = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 1_800) * 1_800)
@@ -38,11 +30,11 @@ struct LiveTVPlayerGuideOverlay: View {
     #endif
 
     init(
-        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel, playingChannelID: String,
-        libraryCatalog: PrototypeLibraryCatalogRevision?,
+        model: LiveTVModel, imports: LiveTVImportModel, playingChannelID: String,
+        libraryCatalog: LiveTVLibraryCatalogRevision?,
         loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?,
         embedding: LiveChannelGuideEmbedding, tune: @escaping (String) -> Void,
-        isPlayingArchive: Bool = false, replay: ((LiveTVPrototypeProgram) -> Void)? = nil
+        isPlayingArchive: Bool = false, replay: ((LiveTVProgram) -> Void)? = nil
     ) {
         self.model = model
         self.imports = imports
@@ -57,7 +49,7 @@ struct LiveTVPlayerGuideOverlay: View {
     }
 
     var body: some View {
-        PrototypeBrowser(
+        LiveTVBrowser(
             model: model, imports: imports,
             selectedID: $selectedID, selectedRowID: $rowID,
             railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
@@ -81,7 +73,6 @@ struct LiveTVPlayerGuideOverlay: View {
             isEmbeddedInPlayer: true
         )
         #if os(iOS)
-        // Scope media contrast to grid content; the player owns the single glass underlay.
         .environment(\.themePalette, nativeGlass ? .dark : palette)
         #endif
         .onAppear {

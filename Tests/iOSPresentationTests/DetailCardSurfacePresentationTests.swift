@@ -353,6 +353,7 @@ final class DetailCardSurfacePresentationTests: XCTestCase {
                 for gradientEnabled in [false, true] {
                     for reduceTransparency in [false, true] {
                         let background = LinearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom)
+                        var metadataFrame: CGRect?
                         let stage = PlozziOSHeroStage(
                             item: item,
                             presentation: HeroPresentation(item: item, artworkStyle: .compactPortrait, surface: .detail),
@@ -361,6 +362,9 @@ final class DetailCardSurfacePresentationTests: XCTestCase {
                             backgroundSettings: settings, trailerResolver: { _ in nil }
                         ) {
                             Color.white.frame(width: 40, height: 120)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                    metadataFrame = $0
+                                }
                         }
                         host.rootView = AnyView(
                             ScrollView {
@@ -373,25 +377,23 @@ final class DetailCardSurfacePresentationTests: XCTestCase {
                             .environment(\.gradientBackgroundsEnabled, gradientEnabled)
                             .environment(\.plozzReduceTransparency, reduceTransparency)
                         )
-                        window.layoutIfNeeded()
-                        try await Task.sleep(for: .milliseconds(150))
+                        try await waitForHostedLayout(window)
+                        let band = try XCTUnwrap(metadataFrame)
                         let actual = snapshot(window)
                         let attachment = XCTAttachment(image: actual)
                         attachment.name = "detail-band-\(width)-\(palette)-\(gradientEnabled)-\(reduceTransparency)"
                         attachment.lifetime = .keepAlways
                         add(attachment)
-                        let revealsGradient = gradientEnabled
                         host.rootView = AnyView(
-                            Group {
-                                if revealsGradient { background }
-                                else { palette.backgroundBase }
+                            ScrollView {
+                                Color.clear.frame(height: 1000)
                             }
+                            .background(gradientEnabled ? AnyShapeStyle(background) : AnyShapeStyle(palette.backgroundBase))
                             .environment(\.colorScheme, palette.isLight ? .light : .dark)
                         )
-                        window.layoutIfNeeded()
-                        try await Task.sleep(for: .milliseconds(100))
+                        try await waitForHostedLayout(window)
                         let reference = snapshot(window)
-                        for y in [CGFloat(40), 120, 200] {
+                        for y in [band.minY, band.midY, band.maxY - 1] {
                             let point = CGPoint(x: 8, y: y)
                             for (rendered, expected) in zip(try pixel(actual, at: point), try pixel(reference, at: point)) {
                                 XCTAssertLessThanOrEqual(abs(rendered - expected), 2,
@@ -497,7 +499,6 @@ final class DetailCardSurfacePresentationTests: XCTestCase {
                 let channels = bytes[offset..<(offset + 3)]
                 let high = Int(channels.max() ?? 0)
                 let low = Int(channels.min() ?? 0)
-                // Include the colored marks' antialiased edges against this fixture's black backdrop.
                 if colored ? high > 80 && high - low > 45 : low > 140 {
                     bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
                 }

@@ -18,7 +18,8 @@ final class WatchProgressReporterTests: XCTestCase {
     private func makeSUT(
         checkpointInterval: TimeInterval = 0, // loop off by default; tests call emitCheckpoint directly
         item: MediaItem = MediaItem(id: "item-1", title: "Ep", kind: .episode, runtime: 1_000),
-        scrobblesLibraryItem: Bool = true
+        scrobblesLibraryItem: Bool = true,
+        now: @escaping () -> Date = Date.init
     ) -> (WatchProgressReporter, SpyReporterHost, RecordingProvider, RecordingScrobbler, CheckpointRecorder) {
         let host = SpyReporterHost()
         host.request = PlaybackRequest(
@@ -39,12 +40,101 @@ final class WatchProgressReporterTests: XCTestCase {
             checkpointInterval: checkpointInterval,
             scrobblesLibraryItem: scrobblesLibraryItem,
             onCheckpoint: { position, percent in recorder.record(position: position, percent: percent) },
-            onTrackerPlayback: { recorder.record(sample: $0) }
+            onTrackerPlayback: { recorder.record(sample: $0) },
+            now: now
         )
         return (sut, host, provider, scrobbler, recorder)
     }
 
     // MARK: helpers
+
+    func testLeavingAnOldPausedPlayerKeepsProgressFromAnotherDevice() async {
+        let clock = TestClock()
+        let (sut, host, provider, scrobbler, checkpoints) = makeSUT(now: { clock.now })
+        provider.trackerWatchHistory?.setEnabled(false)
+        host.engineCurrentTime = 500
+        host.resumePosition = 500
+        await sut.reportStart(isPaused: false, positionOverride: 0)
+        await sut.report(event: .pause, isPaused: true)
+        await provider.setLastPlayedAt(clock.now.addingTimeInterval(3_600))
+        clock.now += 7_200
+
+        await sut.report(event: .stop, isPaused: true)
+
+        let events = await provider.events
+        let releases = await provider.releases
+        let calls = await scrobbler.calls
+        XCTAssertTrue(sut.wasPlayedElsewhere)
+        XCTAssertEqual(events.map(\.event), [.start, .pause])
+        XCTAssertEqual(releases, ["item-1:session-1"])
+        XCTAssertEqual(calls.map(\.event), [.start, .pause])
+        XCTAssertTrue(checkpoints.samples.isEmpty)
+    }
+
+    func testLeavingAPausedPlayerStillSavesWhenNothingElsePlayed() async {
+        for (idle, lastPlayed) in [(7_200.0, 1.0), (7_200.0, nil), (30.0, 25.0)] {
+            let clock = TestClock()
+            let (sut, host, provider, _, checkpoints) = makeSUT(now: { clock.now })
+            provider.trackerWatchHistory?.setEnabled(false)
+            host.engineCurrentTime = 500
+            await sut.reportStart(isPaused: false, positionOverride: 0)
+            await sut.report(event: .pause, isPaused: true)
+            await provider.setLastPlayedAt(lastPlayed.map { clock.now.addingTimeInterval($0) })
+            clock.now += idle
+
+            await sut.report(event: .stop, isPaused: true)
+
+            let events = await provider.events
+            XCTAssertEqual(events.map(\.event), [.start, .pause, .stop])
+            XCTAssertFalse(sut.wasPlayedElsewhere)
+            XCTAssertEqual(checkpoints.samples.map(\.isFinal), [true])
+        }
+    }
+
+    func testMovingThePositionAfterReturningSavesIt() async {
+        let clock = TestClock()
+        let (sut, host, provider, _, _) = makeSUT(now: { clock.now })
+        provider.trackerWatchHistory?.setEnabled(false)
+        host.engineCurrentTime = 500
+        await sut.reportStart(isPaused: false, positionOverride: 0)
+        await sut.report(event: .pause, isPaused: true)
+        await provider.setLastPlayedAt(clock.now.addingTimeInterval(3_600))
+        clock.now += 7_200
+        host.engineCurrentTime = 800
+
+        await sut.report(event: .stop, isPaused: true)
+
+        let events = await provider.events
+        XCTAssertEqual(events.map(\.position), [0, 500, 800])
+    }
+
+    func testReopenedPausedStreamStaysSilentUntilTheViewerResumes() async {
+        let clock = TestClock()
+        let (sut, host, provider, _, checkpoints) = makeSUT(now: { clock.now })
+        provider.trackerWatchHistory?.setEnabled(false)
+        host.engineCurrentTime = 500
+        host.resumePosition = 500
+        await sut.reportStart(isPaused: false, positionOverride: 0)
+        await sut.report(event: .pause, isPaused: true)
+        await provider.setLastPlayedAt(clock.now.addingTimeInterval(3_600))
+        clock.now += 7_200
+        await sut.finishSession(position: 500, duration: 1_000, scrobble: false)?.value
+
+        sut.beginSession()
+        await sut.reportStart(isPaused: true, positionOverride: 500)
+        sut.checkpointNow()
+        var events = await provider.events
+        XCTAssertEqual(events.map(\.event), [.start, .pause])
+        XCTAssertTrue(checkpoints.positions.isEmpty)
+
+        sut.reportStateChange(paused: false)
+        await sut.report(event: .stop, isPaused: true)
+        events = await provider.events
+        XCTAssertEqual(events.map(\.event), [.start, .pause, .start, .stop])
+        XCTAssertFalse(sut.wasPlayedElsewhere)
+    }
+
+    private final class TestClock { var now = Date(timeIntervalSince1970: 1_000_000) }
 
     func testTrackerOnlyVideoScrobblesAndReleasesWithoutAnySourceTimeline() async {
         let (sut, host, provider, scrobbler, checkpoints) = makeSUT()
@@ -304,7 +394,6 @@ final class WatchProgressReporterTests: XCTestCase {
     }
 
     func testReportHonorsPositionOverrideForScrobblePercent() async {
-        // At stop() the engine reads 0; the override must drive the scrobble percent.
         let (sut, _, _, scrobbler, _) = makeSUT()
         await sut.report(event: .stop, isPaused: true, positionOverride: 900)
         let scrobbles = await scrobbler.calls
@@ -486,13 +575,11 @@ final class WatchProgressReporterTests: XCTestCase {
 
     func testStateChangeBeforeStartIsDeferredThenFlushedWhenDifferent() async {
         let (sut, _, provider, _, _) = makeSUT()
-        // A pause arrives before .start — must NOT report yet.
         sut.reportStateChange(paused: true)
         await Task.yield()
         var events = await provider.events
         XCTAssertTrue(events.isEmpty, "a state change before start must be deferred")
 
-        // Start unpaused → flush the deferred pause (differs from started state).
         await sut.reportStart(isPaused: false, positionOverride: 0)
         events = await provider.events
         XCTAssertEqual(events.map(\.event), [.start, .pause])
@@ -501,7 +588,6 @@ final class WatchProgressReporterTests: XCTestCase {
     func testDeferredStateMatchingStartIsNotReplayed() async {
         let (sut, _, provider, _, _) = makeSUT()
         sut.reportStateChange(paused: true)
-        // Start ALSO paused → nothing to replay.
         await sut.reportStart(isPaused: true, positionOverride: 0)
         let events = await provider.events
         XCTAssertEqual(events.map(\.event), [.start], "a deferred state equal to the start state isn't replayed")
@@ -511,7 +597,6 @@ final class WatchProgressReporterTests: XCTestCase {
         let (sut, _, provider, _, _) = makeSUT()
         await sut.reportStart(isPaused: false, positionOverride: 0)
         sut.reportStateChange(paused: true)
-        // reportStateChange spawns a Task; poll until it lands.
         let events = await waitForEvents(provider, count: 2)
         XCTAssertEqual(events.map(\.event), [.start, .pause])
     }
@@ -625,11 +710,14 @@ private actor RecordingProvider: VideoPlaybackSessionReleasing {
         ))
     }
 
-    // Unused MediaProvider surface.
     func libraries() async throws -> [MediaLibrary] { [] }
     func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
     func latest(limit: Int) async throws -> [MediaItem] { [] }
-    func item(id: String) async throws -> MediaItem { MediaItem(id: id, title: "", kind: .movie) }
+    private var lastPlayedAt: Date?
+    func setLastPlayedAt(_ date: Date?) { lastPlayedAt = date }
+    func item(id: String) async throws -> MediaItem {
+        MediaItem(id: id, title: "", kind: .movie, lastPlayedAt: lastPlayedAt)
+    }
     func children(of itemID: String) async throws -> [MediaItem] { [] }
     func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         MediaPage(items: [], startIndex: page.startIndex, totalCount: 0)

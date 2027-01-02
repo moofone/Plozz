@@ -14,8 +14,7 @@ private struct PlaybackVersionChoicePresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(tvOS)
-        // The player is already a full-screen presentation. A second cover
-        // would disappear/cancel the playback owner while it waits for a choice.
+        // A second full-screen cover can cancel the player that is waiting for this choice.
         content
             .disabled(model.prompt != nil)
             .allowsHitTesting(model.prompt == nil)
@@ -34,7 +33,6 @@ private struct PlaybackVersionChoicePresentation: ViewModifier {
                             .plozzSurface(.overlay, cornerRadius: 32)
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("version-choice-dialog")
-                            // Bound the proposal without stretching the card's surface.
                             .frame(maxHeight: min(860, max(0, geometry.size.height - 64)))
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,22 +76,29 @@ public struct PlaybackVersionChoiceView: View {
             #else
             VStack(spacing: 0) {
                 PlaybackVersionChoiceContent(model: model, prompt: prompt)
-                Button("Cancel") { model.cancelPrompt(prompt.id) }
-                    .plozzActionButton(role: .secondary)
-                    .accessibilityIdentifier("version-choice-cancel")
-                    .padding()
+                #if os(tvOS)
+                if prompt.needsIntroduction { cancelButton(prompt) }
+                #else
+                cancelButton(prompt)
+                #endif
             }
             #if os(tvOS)
             .onExitCommand { model.cancelPrompt(prompt.id) }
+            .accessibilityAction(.escape) { model.cancelPrompt(prompt.id) }
             #endif
             #endif
         }
     }
+
+    private func cancelButton(_ prompt: PlaybackVersionChoiceModel.Prompt) -> some View {
+        Button("Cancel") { model.cancelPrompt(prompt.id) }
+            .plozzActionButton(role: .secondary)
+            .accessibilityIdentifier("version-choice-cancel")
+            .padding()
+    }
 }
 
 #if os(iOS)
-/// The full-screen player can inherit a browsing NavigationStack. Keep its Close
-/// action inside the player rather than installing it on that stack's toolbar.
 public struct PlayerVersionChoiceOverlay: View {
     let model: PlaybackVersionChoiceModel
     @Environment(\.themePalette) private var palette
@@ -102,23 +107,10 @@ public struct PlayerVersionChoiceOverlay: View {
 
     public var body: some View {
         if let prompt = model.prompt {
-            PlaybackVersionChoiceContent(model: model, prompt: prompt)
-                .safeAreaInset(edge: .top) {
-                    HStack {
-                        Button("Close", systemImage: "xmark") { model.cancelPrompt(prompt.id) }
-                            .plozziOSPageAction()
-                            .accessibilityIdentifier("version-choice-cancel")
-                        if !prompt.needsIntroduction {
-                            Text("Choose a version")
-                                .font(.headline)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal)
-                }
-                .background(palette.backgroundBase.ignoresSafeArea())
+            PlaybackVersionChoiceContent(model: model, prompt: prompt, showsPageHeader: true)
+                .settingsPageBackground(paintsDialogBackground: true)
                 .tint(palette.accent)
+                .environment(\.colorScheme, palette.isLight ? .light : .dark)
         }
     }
 }
@@ -127,6 +119,37 @@ public struct PlayerVersionChoiceOverlay: View {
 private struct PlaybackVersionChoiceContent: View {
     let model: PlaybackVersionChoiceModel
     let prompt: PlaybackVersionChoiceModel.Prompt
+    var showsPageHeader = false
+
+    #if os(iOS)
+    private var closeButton: some View {
+        Button("Close", systemImage: "xmark") { model.cancelPrompt(prompt.id) }
+            .plozziOSPageAction()
+            .accessibilityIdentifier("version-choice-cancel")
+    }
+
+    private var versionList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if showsPageHeader {
+                    PlozziOSPageHeader(Text("Choose a version")) { closeButton }
+                }
+                Text(verbatim: prompt.item.title)
+                    .font(.headline)
+                    .plozzForeground(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
+                MediaVersionChoiceRows(versions: prompt.versions, selectedVersionID: prompt.selectedVersionID) {
+                    model.chooseVersion($0, promptID: prompt.id)
+                }
+                .padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
+            }
+            .padding(.vertical, 16)
+            .frame(maxWidth: 700, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+    #endif
 
     var body: some View {
         if prompt.needsIntroduction {
@@ -147,14 +170,26 @@ private struct PlaybackVersionChoiceContent: View {
                 footer: "Change this any time in Settings > Playback > Version selection.",
                 titleAccessory: AnyView(AutomaticVersionInfoButton())
             )
+            #if os(iOS)
+            .safeAreaInset(edge: .top, alignment: .leading) {
+                if showsPageHeader {
+                    closeButton.padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
+                }
+            }
+            #endif
         } else {
+            #if os(iOS)
+            versionList
+            #else
             PlaybackVersionChoiceList(prompt: prompt) {
                 model.chooseVersion($0, promptID: prompt.id)
             }
+            #endif
         }
     }
 }
 
+#if !os(iOS)
 private struct PlaybackVersionChoiceList: View {
     let prompt: PlaybackVersionChoiceModel.Prompt
     let select: (String) -> Void
@@ -162,25 +197,24 @@ private struct PlaybackVersionChoiceList: View {
     @Environment(\.themePalette) private var palette
     @FocusState private var focusedID: String?
     #if os(tvOS)
-    @ScaledMetric(relativeTo: .headline) private var headingSize: CGFloat = 34
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
+    @State private var moreBelow = false
     #endif
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                #if !os(iOS)
+                #if os(tvOS)
+                VersionChoiceHeader(title: prompt.item.title)
+                #else
                 Text("Choose a version")
-                    #if os(tvOS)
-                    .font(.system(size: headingSize, weight: .semibold))
-                    #else
                     .font(.title.bold())
-                    #endif
                     .foregroundStyle(palette.primaryText)
                     .accessibilityAddTraits(.isHeader)
-                #endif
                 Text(verbatim: prompt.item.title)
                     .font(.headline)
                     .foregroundStyle(palette.secondaryText)
+                #endif
                 ForEach(prompt.versions) { version in
                     MediaVersionChoiceButton(
                         presentation: .init(version, locale: locale),
@@ -198,10 +232,45 @@ private struct PlaybackVersionChoiceList: View {
             .frame(maxWidth: .infinity)
         }
         #if os(tvOS)
-        .defaultFocus($focusedID, prompt.selectedVersionID ?? prompt.versions.first?.id, priority: .userInitiated)
-        .onAppear { focusedID = prompt.selectedVersionID ?? prompt.versions.first?.id }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 1
+        } action: { _, overflow in
+            moreBelow = overflow
+        }
+        .verticalEdgeFadeMask(topFade: 0, bottomFade: moreBelow && !reduceTransparency ? 112 : 0)
+        .defaultFocus($focusedID, prompt.versions.first?.id, priority: .userInitiated)
+        .onAppear { focusedID = prompt.versions.first?.id }
         #endif
     }
 }
+#endif
+
+#if os(tvOS)
+private struct VersionChoiceHeader: View {
+    let title: String // l10n:content — provider-supplied media title
+    @Environment(\.themePalette) private var palette
+
+    var body: some View {
+        let heading = Text("Choose a version")
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(palette.primaryText)
+            .accessibilityAddTraits(.isHeader)
+        let item = Text(verbatim: title)
+            .font(.callout)
+            .foregroundStyle(palette.secondaryText)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 24) {
+                heading
+                Spacer(minLength: 0)
+                item
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                heading
+                item
+            }
+        }
+    }
+}
+#endif
 
 #endif

@@ -1,11 +1,10 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// Feathers only the LEADING edge, leaving the trailing edge hard.
-///
-/// For a rail that scrolls out under fixed chrome (the navigation rail): content
-/// has to dissolve on the side it disappears, while the other side keeps the
-/// ordinary edge so nothing looks washed out for no reason.
+package extension EnvironmentValues {
+    @Entry var plozzViewportFadesSidebar = false
+}
+
 public struct LeadingEdgeFadeMask: View {
     private let fadeWidth: CGFloat
     private let verticalOverhang: CGFloat
@@ -27,32 +26,15 @@ public struct LeadingEdgeFadeMask: View {
             verticalOverhang: verticalOverhang,
             trailingStrength: 0
         )
-        // A visible leading fade starts at the row edge by design. When the
-        // pinned sidebar hides and fadeWidth reaches zero, extend the opaque mask
-        // on BOTH sides so focused-card bloom remains unclipped. Trailing always
-        // overhangs because no fade is drawn there.
+        // A zero-width fade still clips its source, so the mask must extend past both edges
+        // to clear the focused card.
         .padding(.leading, fadeWidth > 0 ? 0 : -horizontalOverhang)
         .padding(.trailing, -horizontalOverhang)
     }
 }
 
-/// Applies pinned-sidebar scroll clearance and fading without touching native
-/// navigation styles.
-///
-/// A mask clips its source even when the visible gradient width is zero. Applying
-/// `leadingEdgeFadeMask(fadeWidth: 0)` under native top/sidebar navigation therefore
-/// clipped focused cards at the row's left and right bounds despite drawing no fade.
-/// Branching in this dedicated view means native content receives no mask at all,
-/// while pinned-sidebar content keeps the exact safe-area + feather treatment.
-///
-/// `verticalOverhang` is the room the row reserves for a focused card's lift and
-/// shadow; the mask reaches that far past the row so the lift is never clipped.
-///
-/// `cardPitch` (a card slot plus the gap after it) keeps the row's cards on
-/// their slots. tvOS parks a card it scrolls to against the screen's own safe
-/// area and ignores the gutter, so the leftmost card would otherwise stop short
-/// of where the first card opened, under the sidebar.
 public struct PinnedSidebarLeadingFade<Content: View>: View {
+    @Environment(\.plozzViewportFadesSidebar) private var viewportFadesSidebar
     private let isActive: Bool
     private let inset: CGFloat
     private let verticalOverhang: CGFloat
@@ -78,24 +60,19 @@ public struct PinnedSidebarLeadingFade<Content: View>: View {
 
     @ViewBuilder
     public var body: some View {
-        // `isActive` is navigation-style state and stays stable across a detail
-        // push. Branching on the live inset would replace every wrapped ScrollView
-        // when the sidebar hides (64 → 0), losing row offsets and focus on Back.
-        if isActive {
+        if isActive && viewportFadesSidebar {
+            content
+                .safeAreaPadding(.leading, inset)
+                .modifier(RowSlotParking(pitch: cardPitch))
+        } else if isActive {
             content
                 .safeAreaPadding(.leading, overlaysContent ? 0 : inset)
                 .modifier(RowSlotParking(pitch: cardPitch))
-                // Leave room for the first card's focus lift while fading cards
-                // under the sidebar. Only the feather's trailing edge extends
-                // into that clearance.
                 .mask {
                     Group {
                         if inset > 0 {
                             PinnedSidebarFeather(start: inset)
                         } else {
-                            // Detail pages have no sidebar to cover. Keep the
-                            // scroll view intact, but let its artwork reach the
-                            // screen edge instead of clipping at the safe area.
                             Color.black.ignoresSafeArea(.container, edges: .horizontal)
                         }
                     }
@@ -104,8 +81,6 @@ public struct PinnedSidebarLeadingFade<Content: View>: View {
                 }
         } else {
             #if os(tvOS)
-            // No feather outside the pinned sidebar, but the same card pitches
-            // must preserve the continuation cue after native focus scrolls.
             content.modifier(RowSlotParking(pitch: cardPitch))
             #else
             content
@@ -114,11 +89,6 @@ public struct PinnedSidebarLeadingFade<Content: View>: View {
     }
 }
 
-/// Stops a horizontal row's scrolls on card-slot boundaries, so the leftmost
-/// card always sits exactly where the first card opened.
-///
-/// The focus engine's own scroll aims at the boundary directly. If a scroll
-/// still comes to rest between boundaries, the row finishes the move itself.
 private struct RowSlotParking: ViewModifier {
     let pitch: CGFloat?
     @State private var position = ScrollPosition(edge: .leading)
@@ -131,7 +101,6 @@ private struct RowSlotParking: ViewModifier {
                 .onScrollPhaseChange { _, phase, context in
                     guard phase == .idle else { return }
                     let offset = context.geometry.contentOffset.x
-                    // Content offsets start at minus the inset; slots start at zero.
                     let inset = context.geometry.contentInsets.leading
                     let maximum = context.geometry.contentSize.width - context.geometry.containerSize.width
                         + inset + context.geometry.contentInsets.trailing
@@ -147,7 +116,6 @@ private struct RowSlotParking: ViewModifier {
     }
 }
 
-/// Moves a scroll's target onto the nearest card-slot boundary.
 struct RowSlotTargets: ScrollTargetBehavior {
     let pitch: CGFloat
 
@@ -158,8 +126,8 @@ struct RowSlotTargets: ScrollTargetBehavior {
         )
     }
 
-    /// The trailing boundary is itself a stop, even when less than half a
-    /// card remains. Rounding only to full pitches can undo the focus scroll.
+    /// Treat the trailing boundary as a stop even for a partial slot, or rounding can undo the
+    /// focus scroll.
     static func slot(for position: CGFloat, pitch: CGFloat, maximum: CGFloat) -> CGFloat {
         let end = max(0, maximum)
         let offset = min(max(0, position), end)
@@ -169,38 +137,36 @@ struct RowSlotTargets: ScrollTargetBehavior {
     }
 }
 
-/// Retains a 10% glimpse under the icons, rising to solid near the first card.
-/// The same mask carries the floor through the overscan gutter.
-private struct PinnedSidebarFeather: View {
-    /// Where the first card's slot opens.
+package struct PinnedSidebarFeather: View {
     let start: CGFloat
 
-    /// How far a focused first card's lift reaches back from its slot.
     static let lift: CGFloat = 18
-    /// The feather's base width, ending faint just past the sidebar's icons.
     static let width: CGFloat = 30
     static let trailingExtension: CGFloat = 18
 
-    var body: some View {
-        let clear = max(0, start - Self.lift - Self.width)
-        let solid = max(0, start - Self.lift) + Self.trailingExtension
+    package static func ramp(start: CGFloat) -> ClosedRange<CGFloat> {
+        max(0, start - lift - width)...(max(0, start - lift) + trailingExtension)
+    }
+
+    package static func opacity(at t: Double) -> Double { t * t * (3 - 2 * t) }
+
+    package var body: some View {
+        let ramp = Self.ramp(start: start)
         HStack(spacing: 0) {
-            Color.clear.frame(width: clear)
+            Color.clear.frame(width: ramp.lowerBound)
             LinearGradient(
                 stops: (0 ... 24).map { step in
                     let t = Double(step) / 24
-                    return Gradient.Stop(color: .black.opacity(t * t * (3 - 2 * t)), location: t)
+                    return Gradient.Stop(color: .black.opacity(Self.opacity(at: t)), location: t)
                 },
                 startPoint: .leading,
                 endPoint: .trailing
             )
-            .frame(width: solid - clear)
+            .frame(width: ramp.upperBound - ramp.lowerBound)
             Color.black
         }
         .background {
             Color.black.opacity(0.1)
-                // Native Showcase hosts suppress safe-area propagation. Match
-                // their viewport's overflow without shifting the feather.
                 .padding(.leading, -160)
                 .ignoresSafeArea(.container, edges: .leading)
         }
@@ -208,15 +174,6 @@ private struct PinnedSidebarFeather: View {
     }
 }
 
-/// Smoothly feathers both vertical edges while leaving horizontal overflow alone.
-///
-/// For a list that scrolls between fixed chrome — the navigation rail's library
-/// list, which sits under a section label and above the pinned Settings row.
-/// Clipping alone would cut a row mid-glyph at each end; this dissolves it
-/// instead, so nothing ever appears to overlap the chrome.
-///
-/// `horizontalOverhang` widens the mask left and right so a focused row's own
-/// lift and shadow are not clipped by it.
 public struct VerticalEdgeFadeMask: View {
     private let topFadeHeight: CGFloat
     private let bottomFadeHeight: CGFloat
@@ -224,18 +181,6 @@ public struct VerticalEdgeFadeMask: View {
     private let bottomStrength: CGFloat
     private let horizontalOverhang: CGFloat
 
-    /// Feathers both ends by the same amount.
-    public init(fadeHeight: CGFloat, horizontalOverhang: CGFloat = 0) {
-        topFadeHeight = fadeHeight
-        bottomFadeHeight = fadeHeight
-        topStrength = 1
-        bottomStrength = 1
-        self.horizontalOverhang = horizontalOverhang
-    }
-
-    /// Feathers each end independently. A fade of `0` leaves that end hard, which
-    /// is what a list wants at an end it is not scrolled past — an always-on fade
-    /// dims the first or last row for no reason.
     public init(topFade: CGFloat, bottomFade: CGFloat, horizontalOverhang: CGFloat = 0) {
         topFadeHeight = topFade
         bottomFadeHeight = bottomFade
@@ -244,9 +189,6 @@ public struct VerticalEdgeFadeMask: View {
         self.horizontalOverhang = horizontalOverhang
     }
 
-    /// Feathers both ends over a fixed distance while independently varying how
-    /// strongly each fade is applied. Keeping the geometry fixed avoids replacing
-    /// mask subtrees as a scroll view reaches either edge.
     public init(
         fadeHeight: CGFloat,
         topStrength: CGFloat,
@@ -292,22 +234,7 @@ public struct VerticalEdgeFadeMask: View {
 }
 
 public extension View {
-    /// Feathers the top and bottom edges. `horizontalOverhang` expands the mask
-    /// left and right so a focused row's lift and shadow are not clipped by it.
-    func verticalEdgeFadeMask(
-        fadeHeight: CGFloat,
-        horizontalOverhang: CGFloat = 0
-    ) -> some View {
-        mask {
-            VerticalEdgeFadeMask(
-                fadeHeight: fadeHeight,
-                horizontalOverhang: horizontalOverhang
-            )
-        }
-    }
 
-    /// Feathers each end independently, so a list only dissolves at an end it is
-    /// actually scrolled past.
     func verticalEdgeFadeMask(
         topFade: CGFloat,
         bottomFade: CGFloat,
@@ -322,8 +249,6 @@ public extension View {
         }
     }
 
-    /// Feathers both edges using continuously variable strengths over fixed mask
-    /// geometry. A strength of `0` is fully opaque; `1` applies the full dissolve.
     func verticalEdgeFadeMask(
         fadeHeight: CGFloat,
         topStrength: CGFloat,
@@ -340,8 +265,6 @@ public extension View {
         }
     }
 
-    /// Feathers the leading edge only. `verticalOverhang` expands the mask above
-    /// and below so a focused card's lift and shadow are not clipped by it.
     func leadingEdgeFadeMask(
         fadeWidth: CGFloat,
         verticalOverhang: CGFloat = 0,

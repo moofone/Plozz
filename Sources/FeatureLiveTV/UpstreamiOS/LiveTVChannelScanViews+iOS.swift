@@ -4,8 +4,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Embed in Sources or browsing controls. The host keeps the coordinator alive
-/// when this page closes, so scanning never blocks browsing or playback.
 public struct LiveTVScanSourceSection: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceID: String
@@ -30,8 +28,6 @@ public struct LiveTVScanSourceSection: View {
     }
 }
 
-/// Destination for the Sources/browsing "Check channel availability" action.
-/// Only sources already bound under the current profile's authority are shown.
 public struct LiveTVScanSourcesView: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceNames: [String: String]
@@ -39,6 +35,14 @@ public struct LiveTVScanSourcesView: View {
     public init(coordinator: LiveTVChannelScanCoordinator, sourceNames: [String: String]) {
         self.coordinator = coordinator
         self.sourceNames = sourceNames
+    }
+
+    public static func sourceNames(for configuration: LiveTVSourcesConfiguration) -> [String: String] {
+        Dictionary(
+            configuration.playlists.map { ($0.id, $0.name) }
+                + configuration.servers.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
     public var body: some View {
@@ -102,8 +106,6 @@ private struct LiveTVScanSourceActions: View {
     }
 }
 
-/// Present only after a successful user import; Skip dismisses this offer, not
-/// the channels. Importing a source never starts network probes implicitly.
 public struct LiveTVScanImportOffer: View {
     private let coordinator: LiveTVChannelScanCoordinator
     private let sourceID: String

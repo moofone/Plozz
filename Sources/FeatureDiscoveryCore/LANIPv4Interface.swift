@@ -3,7 +3,6 @@ import Foundation
 import Darwin
 
 struct LANIPv4Interface: Sendable {
-    /// IPv4 addresses in network byte order, matching sockaddr_in.
     let address: UInt32
     let netmask: UInt32
 
@@ -28,13 +27,11 @@ struct LANIPv4Interface: Sendable {
         return result
     }
 
-    /// HTTP discovery stays on private, directly connected LANs and never
-    /// expands a large corporate/VPN range beyond the device's own /24.
-    func siloCandidates() -> [URL] {
-        Self.siloCandidates(host: UInt32(bigEndian: address), mask: UInt32(bigEndian: netmask))
+    func httpCandidates(port: UInt16) -> [URL] {
+        Self.httpCandidates(host: UInt32(bigEndian: address), mask: UInt32(bigEndian: netmask), port: port)
     }
 
-    static func siloCandidates(host: UInt32, mask: UInt32) -> [URL] {
+    static func httpCandidates(host: UInt32, mask: UInt32, port: UInt16) -> [URL] {
         let isPrivate = host & 0xFF00_0000 == 0x0A00_0000
             || host & 0xFFF0_0000 == 0xAC10_0000
             || host & 0xFFFF_0000 == 0xC0A8_0000
@@ -49,7 +46,7 @@ struct LANIPv4Interface: Sendable {
         return ((network + 1)..<broadcast).compactMap { address in
             guard address != host else { return nil }
             let text = "\(address >> 24).\((address >> 16) & 255).\((address >> 8) & 255).\(address & 255)"
-            return URL(string: "http://\(text):8090")
+            return URL(string: "http://\(text):\(port)")
         }
     }
 }

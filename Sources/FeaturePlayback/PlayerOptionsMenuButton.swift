@@ -22,7 +22,6 @@ struct PlayerOverflowSurface: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-/// Builds a native menu only when opened, not on the player's clock updates.
 public struct PlayerOptionsMenuButton: UIViewRepresentable {
     public enum Kind {
         case playbackOptions, settings, audio, subtitles, video
@@ -110,7 +109,6 @@ public struct PlayerOptionsMenuButton: UIViewRepresentable {
         button.setImage(UIImage(systemName: kind.symbol,
                                 withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3)), for: .normal)
         button.tintColor = context.environment.playerControlTint
-        // Scope the native media menu's light labels to its owner, never the player or sheets.
         button.overrideUserInterfaceStyle = .dark
         button.showsMenuAsPrimaryAction = true
         button.isContextMenuInteractionEnabled = true
@@ -123,6 +121,9 @@ public struct PlayerOptionsMenuButton: UIViewRepresentable {
     public func updateUIView(_ uiView: UIButton, context: Context) {
         guard let button = uiView as? PlayerOptionsMenuControl else { return }
         button.tintColor = context.environment.playerControlTint
+        if context.environment.playerTabletopControls {
+            button.configureTile(nativeGlass: context.environment.playerUsesNativeGlass)
+        }
         button.menuProvider = { [weak button] in
             guard let button else { return nil }
             return makeMenu(button)
@@ -154,6 +155,24 @@ public struct PlayerOptionsMenuButton: UIViewRepresentable {
 }
 
 final class PlayerOptionsMenuControl: UIButton {
+    private var usesNativeTile: Bool?
+
+    func configureTile(nativeGlass: Bool) {
+        guard usesNativeTile != nativeGlass else { return }
+        usesNativeTile = nativeGlass
+        var tile: UIButton.Configuration
+        if nativeGlass, #available(iOS 26, *) {
+            tile = .glass()
+        } else {
+            tile = .gray()
+        }
+        tile.image = configuration?.image ?? image(for: .normal)
+        tile.cornerStyle = .fixed
+        tile.background.cornerRadius = 14
+        tile.contentInsets = .zero
+        configuration = tile
+    }
+
     private var overflowAnchor: PlayerOptionsMenuControl?
     var presentationInteraction: UIContextMenuInteraction? { overflowAnchor?.contextMenuInteraction ?? contextMenuInteraction }
 
@@ -203,8 +222,8 @@ final class PlayerOptionsMenuControl: UIButton {
         let owner = overflowAnchor ?? self
         guard owner.snapshot != nil, let menu = menuProvider?() else { return }
         owner.snapshot = menu
-        // UIKit asks separately for the root and every open submenu. Replacing
-        // each by its stable ID keeps the active submenu open through adjustments.
+        // UIKit requests replacements separately for the root and each open submenu. Match
+        // by stable ID to keep the active submenu open.
         func replacement(for visible: UIMenu, in candidate: UIMenu) -> UIMenu? {
             if candidate.identifier == visible.identifier { return candidate }
             for case let child as UIMenu in candidate.children {
@@ -228,7 +247,6 @@ final class PlayerOptionsMenuControl: UIButton {
             onPresentationChange?(true)
         }
         let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
-        // This custom configuration must also preserve top-to-bottom order when opening upward.
         configuration.preferredMenuElementOrder = .fixed
         return configuration
     }

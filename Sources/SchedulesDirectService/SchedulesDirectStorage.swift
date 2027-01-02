@@ -1,7 +1,6 @@
+import CoreModels
 import Foundation
 
-/// On-device files for Schedules Direct, under Application Support and excluded
-/// from backup. Nothing is created until the feature is used.
 public struct SchedulesDirectStorage: Sendable {
     public let root: URL
 
@@ -10,9 +9,7 @@ public struct SchedulesDirectStorage: Sendable {
     }
 
     public static func applicationSupport() -> SchedulesDirectStorage {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return SchedulesDirectStorage(root: base.appendingPathComponent("SchedulesDirect", isDirectory: true))
+        SchedulesDirectStorage(root: PlozzLocalStorage.baseDirectory().appendingPathComponent("SchedulesDirect", isDirectory: true))
     }
 
     func directory(accountKey: String) -> URL {

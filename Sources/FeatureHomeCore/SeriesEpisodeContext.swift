@@ -1,15 +1,13 @@
 import CoreModels
 import MetadataKit
 
-/// Series-level context that should be propagated onto episode items so fallback
-/// artwork/routing stays accurate without per-focus remapping.
 public struct SeriesEpisodeContext: Sendable {
     public let seriesTMDbID: String?
     public let animeIDs: [String: String]
     public let isAnime: Bool
 
     public init(series: MediaItem) {
-        seriesTMDbID = series.providerIDs["Tmdb"]
+        seriesTMDbID = series.providerID(.tmdb)
         animeIDs = series.providerIDs.filter { ContentClassifier.isAnimeProviderIDKey($0.key) }
         isAnime = ContentClassifier.isAnime(series)
     }
@@ -24,18 +22,14 @@ public struct SeriesEpisodeContext: Sendable {
         (seriesTMDbID?.isEmpty != false) && animeIDs.isEmpty && !isAnime
     }
 
-    /// Stamps this context into each episode:
-    ///  * parent TMDb id under `SeriesTmdb` when missing;
-    ///  * anime provider ids (AniList/AniDB/MAL/...) when missing;
-    ///  * an "Anime" genre marker when the parent series is anime.
     public func stamping(_ episodes: [MediaItem]) -> [MediaItem] {
         guard !isEmpty else { return episodes }
         return episodes.map { episode in
             var copy = episode
-            if let seriesTMDbID, !seriesTMDbID.isEmpty, copy.providerIDs["SeriesTmdb"] == nil {
-                copy.providerIDs["SeriesTmdb"] = seriesTMDbID
+            if let seriesTMDbID, !seriesTMDbID.isEmpty, copy.providerID(.seriesTmdb) == nil {
+                copy.providerIDs[ProviderIDNamespace.seriesTmdb.canonicalKey] = seriesTMDbID
             }
-            for (key, value) in animeIDs where copy.providerIDs[key] == nil {
+            for (key, value) in animeIDs where !copy.providerIDs.hasProviderID(matchingKey: key) {
                 copy.providerIDs[key] = value
             }
             if isAnime, !copy.genres.contains(where: { $0.lowercased().contains("anime") }) {

@@ -182,7 +182,8 @@ final class PlozzMetricsTests: XCTestCase {
     func testTVTextSizeReflowsHomeRailsAndScalesHeadingsAtEveryDensity() {
         let sizes: [DynamicTypeSize] = [.large, .xLarge, .xxLarge, .xxxLarge, .accessibility1,
                                         .accessibility2, .accessibility3, .accessibility4, .accessibility5]
-        // tvOS 26 returns fixed UIKit metrics even for explicit accessibility traits.
+        // On tvOS 26, UIKit returns fixed font metrics even when given explicit
+        // accessibility traits.
         let largest = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
         let scales = UIFontMetrics(forTextStyle: .headline).scaledValue(for: 100, compatibleWith: largest) > 100
         if #available(tvOS 27, *) { XCTAssertTrue(scales) }
@@ -208,7 +209,6 @@ final class PlozzMetricsTests: XCTestCase {
                     XCTAssertEqual(available - floor(available / pitch) * pitch, (slot - 2 * margin) / 4, accuracy: 0.001)
                     return slot
                 }
-                // Libraries use ordinary landscape cards, not the Continue Watching target.
                 let libraries = steps.map {
                     $0.fittingLandscapeRow(viewportWidth: viewport, leadingInset: 0, cardStyle: style,
                                            showsSeriesArtwork: false).landscapeWidth
@@ -298,7 +298,6 @@ final class PlozzMetricsTests: XCTestCase {
         let touch = PlozzMetrics.touch(density: .standard)
         let tv = PlozzMetrics.standard
         XCTAssertEqual(touch.watchedBadgeSize, 21)
-        XCTAssertEqual(touch.folderNavigationBadgeSize, 36)
         XCTAssertEqual(tv.watchedBadgeSize, PlozzTheme.Metrics.watchedBadgeSize)
         XCTAssertEqual(tv.posterArtworkCornerRadius, PlozzTheme.Metrics.posterArtCornerRadius)
         for density in UIDensity.allCases {
@@ -432,7 +431,7 @@ final class PlozzMetricsTests: XCTestCase {
         var hosted = EnvironmentValues()
         for details in ContinueWatchingPlaybackDetails.allCases {
             source.plozzContinueWatchingPlaybackDetails = details
-            hosted.copyHostedPresentation(from: source)
+            hosted.copyHostedPresentation(from: source, isEnabled: source.isEnabled)
             XCTAssertEqual(hosted.plozzContinueWatchingPlaybackDetails, details)
             XCTAssertFalse(hosted.plozzContinueWatchingCaptionsHiddenWithArtworkTitle)
         }
@@ -489,14 +488,10 @@ final class PlozzMetricsTests: XCTestCase {
         XCTAssertLessThan(compact.cardSpacing, standard.cardSpacing)
         XCTAssertGreaterThan(extraLarge.cardSpacing, standard.cardSpacing)
 
-        // Fewer columns at higher density (bigger tiles); more at lower density.
         XCTAssertGreaterThan(compact.posterGridColumns, standard.posterGridColumns)
         XCTAssertLessThan(extraLarge.posterGridColumns, standard.posterGridColumns)
     }
 
-    /// The caption only moves to stay clear of a growing card, so it has to move
-    /// further in the style that grows further — and the outlined style must not
-    /// budge from what it has always done.
     func testCaptionPushFollowsTheFocusStyle() {
         for density in UIDensity.allCases {
             let m = PlozzMetrics(density: density)

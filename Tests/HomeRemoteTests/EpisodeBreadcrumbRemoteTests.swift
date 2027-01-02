@@ -184,6 +184,40 @@ final class EpisodeBreadcrumbRemoteTests: XCTestCase {
         waitFor { app.staticTexts["detail-entry-play-count"].label == "1" }
     }
 
+    func testAvailableMovieOffersPlayInsteadOfSubmittingAnotherRequest() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = ["--episode-breadcrumb-fixture", "--series-navigation", "--request-primary",
+                               "--movie-browser", "--movie-available"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["detail-hero-play"].wait(for: \.hasFocus, toEqual: true, timeout: 15), app.debugDescription)
+        XCUIRemote.shared.press(.select)
+        waitFor { app.staticTexts["detail-entry-play-count"].label == "1" }
+        XCTAssertEqual(app.staticTexts["detail-entry-play-item"].label, "local")
+        XCTAssertEqual(app.staticTexts["detail-entry-request-count"].label, "0")
+    }
+
+    func testMovieRequestOffersSiloInTheExistingDestinationPicker() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = ["--episode-breadcrumb-fixture", "--series-navigation", "--request-primary",
+                               "--movie-browser", "--silo-requests"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Request"].wait(for: \.hasFocus, toEqual: true, timeout: 15))
+        XCUIRemote.shared.press(.select)
+        let server = app.alerts.buttons.matching(identifier: "Silo · Viewer").firstMatch
+        XCTAssertTrue(server.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Seerr"].exists)
+        XCTAssertTrue(app.buttons["Ask each time"].exists)
+        attach(app.screenshot(), name: "TV request destination")
+        for _ in 0..<3 where !server.hasFocus { XCUIRemote.shared.press(.down) }
+        XCTAssertTrue(server.hasFocus)
+        XCUIRemote.shared.press(.select)
+        waitFor { app.staticTexts["detail-entry-request-count"].label == "1" }
+    }
+
     func testLoadingRequestQueuesChooserNotSubmission() throws {
         let app = loadingRequestApp()
         defer { app.terminate() }
@@ -199,7 +233,6 @@ final class EpisodeBreadcrumbRemoteTests: XCTestCase {
         XCTAssertTrue(season.waitForExistence(timeout: 25))
         XCTAssertEqual(app.staticTexts["detail-entry-request-count"].label, "0")
         attach(app.screenshot(), name: "detail-request-ready-chooser")
-        // A real explicit season selection is still required.
         for _ in 0..<5 where !season.hasFocus { XCUIRemote.shared.press(.down) }
         XCTAssertTrue(season.hasFocus)
         XCUIRemote.shared.press(.select)

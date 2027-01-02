@@ -1,19 +1,10 @@
 import CryptoKit
 import Foundation
 
-/// How far behind live one source's Automatic cushion currently sits. The ladder starts at the
-/// engine's normal holdback (step 0, `nil`) so a first tune joins as fast as before; every stall
-/// moves up one step and sustained stable playback moves back down one. Only Automatic adapts:
-/// an explicit `LivePlaybackBuffer` choice never consults this type.
 public struct LiveBufferAdaptation: Codable, Equatable, Sendable {
-    /// Cushion per step in seconds; step 0 is the engine's own holdback. 30 s is the cap: it is
-    /// the largest cushion HLS retains without a user-chosen DVR policy and costs ~15-30 MB.
     public static let steps: [TimeInterval?] = [nil, 4, 8, 15, 30]
-    /// One growth step per this many seconds, however many stalls land inside it.
     public static let growthDebounceSeconds: TimeInterval = 60
-    /// Stall-free playback needed to give one step back.
     public static let stableSecondsPerDecay: TimeInterval = 600
-    /// A buffering spell shorter than this is not counted as a stall.
     public static let minimumStallSeconds: TimeInterval = 1.5
 
     public private(set) var stepIndex = 0
@@ -24,7 +15,6 @@ public struct LiveBufferAdaptation: Codable, Equatable, Sendable {
 
     public var targetSeconds: TimeInterval? { Self.steps[stepIndex] }
 
-    /// A stall always restarts the stable-playback clock; it grows the cushion at most once per debounce window.
     public mutating func recordStall(at date: Date) {
         stableSeconds = 0
         if let lastGrowthAt, date.timeIntervalSince(lastGrowthAt) < Self.growthDebounceSeconds,
@@ -45,8 +35,6 @@ public struct LiveBufferAdaptation: Codable, Equatable, Sendable {
     }
 }
 
-/// Device-local adaptation state per profile and source. Keys are salted hashes, so neither a
-/// provider id, a URL nor a channel name is stored. Bounded to the most recently updated sources.
 public struct LiveBufferAdaptationStore {
     public static let storageKey = "com.plozz.liveBufferAdaptation"
     public static let capacity = 64
@@ -61,7 +49,6 @@ public struct LiveBufferAdaptationStore {
         return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The Automatic cushion for the next tune, `nil` meaning the engine's normal holdback.
     public func targetSeconds(namespace: String?, sourceID: String) -> TimeInterval? {
         entries()[Self.key(namespace: namespace, sourceID: sourceID)]?.adaptation.targetSeconds
     }
@@ -93,9 +80,8 @@ public struct LiveBufferAdaptationStore {
         var entry = all[key] ?? Entry(adaptation: LiveBufferAdaptation(), updatedAt: date)
         change(&entry.adaptation)
         entry.updatedAt = date
-        // A source back at the engine's holdback with no pending decay carries no information.
         if entry.adaptation.stepIndex == 0, entry.adaptation.stableSeconds == 0 {
-            all[key] = nil
+            guard all.removeValue(forKey: key) != nil else { return }
         } else {
             all[key] = entry
         }
@@ -108,7 +94,6 @@ public struct LiveBufferAdaptationStore {
     }
 }
 
-/// One playback's view of the store: the profile and source it belongs to.
 public struct LiveBufferAdaptationScope {
     public let namespace: String?
     public let sourceID: String

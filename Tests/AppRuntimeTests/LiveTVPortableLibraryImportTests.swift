@@ -58,7 +58,6 @@ final class LiveTVPortableLibraryImportTests: XCTestCase {
         let snapshots = RetainingImportSnapshots()
         try await snapshots.seed(snapshot, profileID: id)
         let local = PortableImportDefinitions(values: [automatic])
-        // An upgrade can have captured local journal files without ever reaching the server.
         let legacy = f.bridge(definitions: local, snapshots: snapshots)
         let pending = await legacy.capture(fallback: [:])
         XCTAssertFalse(pending.isEmpty)
@@ -132,8 +131,6 @@ final class LiveTVPortableLibraryImportTests: XCTestCase {
         let library = LibraryChannelLibrary(accountID: "account", libraryID: "library")
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let recipe = LibraryChannelRecipe(name: "Movies", libraries: [library])
-        // Five published snapshots overlap in membership. These are schedule entries,
-        // not 212,752 channels or 212,752 distinct movies.
         let title = String(repeating: "Movie title ", count: 43)
         let items = try (0..<42_551).map { index in
             try LibraryChannelItem(
@@ -392,6 +389,28 @@ final class LiveTVPortableLibraryImportTests: XCTestCase {
         _ = await worker.partitionByProfile([:])
         let cleared = await worker.cachedRecordIDCount
         XCTAssertEqual(cleared, 0)
+    }
+
+    func testCachedRecordOwnersRespectCurrentScheduleParticipationWithoutDroppingPreferences() async throws {
+        let f = try fixture()
+        let worker = LiveTVPortableLibraryPreparation()
+        let id = f.profiles.activeProfileID
+        let category = DeviceSyncCategory.channelSchedules
+        let first = LiveTVPortableRecordKey(profileID: id, kind: .library, entityID: "library").recordName
+        let second = LiveTVPortableRecordKey(profileID: "other", kind: .snapshot, entityID: "part").recordName
+        let favorite = LiveTVPortableRecordKey(profileID: "other", kind: .channel, entityID: "favorite").recordName
+        let bytes = Data([1])
+        let records = [first: bytes, second: bytes, favorite: bytes]
+        let initial = category.participation(defaults: f.defaults)
+        let pending = await worker.partitionByProfile(records, selection: initial)
+        XCTAssertEqual(pending, ["other": [favorite: bytes]])
+
+        try category.finishJoin(profileID: id, revision: initial.revision, defaults: f.defaults)
+        let joined = await worker.partitionByProfile(records, selection: category.participation(defaults: f.defaults))
+        XCTAssertEqual(joined, [id: [first: bytes], "other": [favorite: bytes]])
+        category.setEnabled(false, defaults: f.defaults)
+        let disabled = await worker.partitionByProfile(records, selection: category.participation(defaults: f.defaults))
+        XCTAssertEqual(disabled, pending)
     }
 
     func testCaptureReceiptDoesNotRetainAnUnchangedCollectionAbove64MiB() async throws {

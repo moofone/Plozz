@@ -25,7 +25,6 @@ struct PlozziOSHomeReleasePosition: ViewModifier {
     }
 }
 
-/// Content changes inside a row's reserved footprint, never the other way around.
 struct PlozziOSHomeRowSlot<Content: View>: View {
     let presentation: HomePresentationRow
     let captions: CardCaptionSettings
@@ -38,10 +37,7 @@ struct PlozziOSHomeRowSlot<Content: View>: View {
     private var isContinueWatching: Bool { presentation.id == .global(.continueWatching) }
     private var showsSeriesArtwork: Bool { isContinueWatching && continueWatchingUsesSeriesArtwork }
     private var isFeatured: Bool { presentation.appearance.style == .featured }
-    private var usesReleaseCards: Bool {
-        if case .releases = presentation.source { return presentation.appearance.style == nil }
-        return false
-    }
+    private var usesReleaseCards: Bool { presentation.id.isUpcoming && presentation.appearance.style == nil }
     private var style: PosterCardView.Style {
         if isContinueWatching { return continueWatchingLayout.cardStyle }
         if let override = presentation.appearance.style { return override == .landscape ? .landscape : .poster }
@@ -62,16 +58,25 @@ struct PlozziOSHomeRowSlot<Content: View>: View {
         }
     }
 
-    private var showsStatus: Bool {
+    private var scrollsStatus: Bool {
         switch presentation.source {
         case let .home(row): row.failure != nil && row.items.isEmpty && row.libraries.isEmpty
-        case let .library(row): row.issue != nil || row.failure != nil
+        case let .library(row):
+            row.failure != nil || (row.issue != nil && !(presentation.id.isUpcoming && row.issue?.reason == .empty))
         case .liveTV, .releases: false
         }
     }
 
+    private var isPendingPreview: Bool {
+        switch presentation.source {
+        case let .releases(releases): releases.isEmpty
+        case let .liveTV(channels): channels.isEmpty
+        case .home, .library: false
+        }
+    }
+
     var body: some View {
-        PlozziOSHomeRailLayout(isContinueWatching: isContinueWatching && style == .landscape) { metrics in
+        PlozziOSHomeRailLayout(isContinueWatching: isContinueWatching && style == .landscape, alignsHomeRails: true) { metrics in
             PlozziOSHomeRowFootprint(
                 metrics: metrics, title: title, style: style, captions: captions,
                 isLibraryRow: isLibraryRow, isLiveTV: isLiveTV, isFeatured: isFeatured,
@@ -81,13 +86,21 @@ struct PlozziOSHomeRowSlot<Content: View>: View {
             .hidden()
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
-                // Measure every footprint, but mount rail content only near
-                // the viewport. The lazy content never determines row height.
                 GeometryReader { geometry in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Group {
-                            if showsStatus {
-                                // Keep long diagnostics reachable within the reserved row.
+                            if isPendingPreview {
+                                if usesReleaseCards || isFeatured {
+                                    FeaturedMediaRowPresentation(
+                                        title: title, isLoading: true, releaseCards: usesReleaseCards
+                                    ) { _ in EmptyView() }
+                                } else {
+                                    PlozziOSHomeSkeletonRail(
+                                        title: title, style: style,
+                                        showsCaption: !isLiveTV && captions.showsLabels(in: .home)
+                                    )
+                                }
+                            } else if scrollsStatus {
                                 ScrollView { content }
                                     .scrollBounceBehavior(.basedOnSize)
                             } else {
@@ -102,7 +115,6 @@ struct PlozziOSHomeRowSlot<Content: View>: View {
     }
 }
 
-/// Item updates do not invalidate the row's unchanged sizing template.
 private struct PlozziOSHomeRowFootprint: View {
     @Environment(\.plozzCardStyle) private var cardStyle
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -133,7 +145,10 @@ private struct PlozziOSHomeRowFootprint: View {
                     .padding(.horizontal, metrics.usesDesktopSizing ? DesktopMediaRailLayout.pageInset : 20)
                 Color.clear.frame(height: (metrics.usesDesktopSizing
                     ? DesktopMediaRailLayout.featuredSize(in: viewportWidth, metrics: metrics)
-                    : FeaturedCardLayout.size(viewportWidth: viewportWidth > 0 ? viewportWidth : 390, television: false)
+                    : FeaturedCardLayout.rail(
+                        viewportWidth: viewportWidth > 0 ? viewportWidth : 390, television: false,
+                        peekWidth: metrics.homeFeaturedPeekWidth
+                    ).size
                 ).height + (metrics.usesDesktopSizing ? 8 : 4))
             }
         } else {

@@ -31,7 +31,6 @@ final class OMDbRatingsProviderTests: XCTestCase {
         let ratings = await provider.ratings(for: movie())
 
         // OMDb is not licensed to redistribute Rotten Tomatoes / Metacritic, so
-        // the provider maps IMDb only even when OMDb returns all three.
         XCTAssertEqual(Set(ratings.map(\.source)), [.imdb])
         XCTAssertEqual(ratings.first { $0.source == .imdb }?.value, 8.8)
         XCTAssertEqual(ratings.first { $0.source == .imdb }?.scale, .outOfTen)
@@ -46,6 +45,19 @@ final class OMDbRatingsProviderTests: XCTestCase {
         let ratings = await provider.ratings(for: movie(imdbID: nil))
         XCTAssertTrue(ratings.isEmpty)
         XCTAssertTrue(stub.sentPaths.isEmpty, "Should not hit the network without an IMDb id")
+    }
+
+    func testAcceptsUppercaseIMDbIDAndRejectsMalformedValues() async {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/", json: omdbJSON())
+        let provider = OMDbRatingsProvider(apiKey: "KEY", baseURL: omdbBaseURL, http: stub)
+
+        let malformed = await provider.ratings(for: movie(imdbID: "0"))
+        XCTAssertTrue(malformed.isEmpty)
+        XCTAssertTrue(stub.sentPaths.isEmpty)
+
+        let ratings = await provider.ratings(for: movie(imdbID: "TT0111161"))
+        XCTAssertEqual(ratings.first { $0.source == .imdb }?.value, 8.8)
     }
 
     func testReturnsEmptyOnOMDbErrorResponse() async {
@@ -98,7 +110,6 @@ final class RatingsServiceConfigTests: XCTestCase {
     }
 }
 
-/// Counts how many times the underlying provider is actually hit.
 private final class CountingProvider: ExternalRatingsProviding, @unchecked Sendable {
     private(set) var callCount = 0
     let result: [ExternalRating]
@@ -163,8 +174,6 @@ final class RatingsCacheTests: XCTestCase {
     }
 
     func testDropsStaleAniListRatingForNonAnimeItem() async {
-        // Reproduces the poisoned on-device entry: an AniList score pinned under
-        // a live-action movie's IMDb id from an earlier misclassification.
         let cache = RatingsCache(ttl: 1000)
         await cache.store([ExternalRating(source: .anilist, value: 75, scale: .percent)],
                           forKey: "tt2140479")
@@ -184,7 +193,6 @@ final class RatingsCacheTests: XCTestCase {
         let base = CountingProvider(result: [])
         let provider = CachingRatingsProvider(base: base, cache: cache)
 
-        // An item flagged anime (carries an AniList provider id) keeps its score.
         let animeItem = MediaItem(
             id: "a1", title: "Anime", kind: .movie,
             providerIDs: ["Imdb": "tt9999999", "AniList": "12345"]
@@ -256,10 +264,7 @@ final class RatingsCacheTests: XCTestCase {
     }
 
     func testAniListSkipsEpisodesAndSeasons() {
-        // AniList scores a *show*, so answering for an episode means lending it
-        // the series' number — which would sit beside a server's genuinely
-        // per-episode rating in an identical tile, one describing 22 minutes and
-        // the other 60 hours, with nothing to tell them apart.
+        // AniList scores the whole show, not individual episodes.
         for kind in [MediaItemKind.episode, .season] {
             let item = MediaItem(
                 id: "e1",
@@ -310,9 +315,23 @@ final class RatingsCacheTests: XCTestCase {
         XCTAssertEqual(key, "id")
         XCTAssertEqual(value as? Int, 154587)
     }
+
+    func testAniListRejectsZeroAndBlankIDs() {
+        let zero = MediaItem(
+            id: "s-zero", title: "Frieren", kind: .series,
+            genres: ["Anime"], providerIDs: ["AniList": "0", "MyAnimeList": "-1"],
+            allowsTitleBasedMetadataMatching: false
+        )
+        XCTAssertNil(AniListRatingsProvider.lookup(for: zero))
+
+        let blankKeyOnly = MediaItem(
+            id: "s-blank", title: "Not Anime", kind: .series,
+            providerIDs: ["AniList": "   "]
+        )
+        XCTAssertFalse(AniListRatingsProvider.isAnime(blankKeyOnly))
+    }
 }
 
-/// A thread-safe mutable clock for TTL tests.
 private final class MutableClock: @unchecked Sendable {
     private let lock = NSLock()
     private var seconds: TimeInterval

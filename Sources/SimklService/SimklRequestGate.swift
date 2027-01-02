@@ -5,6 +5,9 @@ import Foundation
 actor SimklRequestGate {
     static let shared = SimklRequestGate(defaults: .standard)
     private let limiter = ConcurrencyLimiter(limit: 1)
+    /// Holds a status lookup and the write that depends on it together, so a finished
+    /// playback can't record a watch in between and have it deleted.
+    nonisolated let mutations = ConcurrencyLimiter(limit: 1)
     private let defaults: UserDefaults?
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
@@ -66,7 +69,7 @@ actor SimklRequestGate {
     private func dispatched(key: String, method: HTTPMethod) {
         let lane = key + (method == .get ? "/read" : "/write")
         nextRequest = nextRequest.filter { $0.value > now() }
-        // The current PIN integration uses the app-wide V1 bucket, including across profiles.
+        // Simkl’s V1 PIN integration shares one app-wide rate limit across profiles.
         nextRequest[lane] = now().addingTimeInterval(method == .get ? 0.11 : 1.01)
     }
 

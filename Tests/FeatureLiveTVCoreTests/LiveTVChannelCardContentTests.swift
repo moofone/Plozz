@@ -13,13 +13,13 @@ final class LiveTVChannelCardContentTests: XCTestCase {
 
     private func channel(
         _ name: String, number: Int = 101, tags: [IPTVChannelTag] = [], eventSlot: LiveTVEventSlot? = nil, loopTitle: String? = nil
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: name, number: number, name: name, category: "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             tags: tags, eventSlot: eventSlot, loopTitle: loopTitle)
     }
 
-    private func content(_ channel: LiveTVPrototypeChannel, measured: LiveChannelResolutionLabel? = nil) -> LiveTVChannelCardContent {
+    private func content(_ channel: LiveTVChannel, measured: LiveChannelResolutionLabel? = nil) -> LiveTVChannelCardContent {
         LiveTVChannelCardContent(channel: channel, measured: measured, now: now, calendar: utc, locale: locale)
     }
 

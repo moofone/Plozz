@@ -3,22 +3,22 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// "No 24/7" leaves the single-show loops (`US| 24/7: PEPPA PIG`) out of a Smart Guide; other tags match as before.
+/// "No 24/7" leaves the single-show loops (`US| 24/7: CLOUD BABIES`) out of a Smart Guide; other tags match as before.
 @MainActor
 final class LiveTVNoTwentyFourSevenTagTests: XCTestCase {
     private let us = "united-states", news = "news"
     private let loop = LiveTVFilterTagCatalog.twentyFourSevenID, noLoop = LiveTVFilterTagCatalog.noTwentyFourSevenID
 
-    private func model() -> LiveTVPrototypeModel {
-        LiveTVPrototypeModel(channels: [
+    private func model() -> LiveTVModel {
+        LiveTVModel(channels: [
             channel("1", "US: CNN HD", "US| NEWS"), channel("2", "US: FOX NEWS", "US| NEWS"),
-            channel("3", "24/7: PEPPA PIG", "US| 24/7 KIDS"), channel("4", "24/7: 30 ROCK", "US| 24/7 COMEDY"),
+            channel("3", "24/7: CLOUD BABIES", "US| 24/7 KIDS"), channel("4", "24/7: SPIN CITY", "US| 24/7 COMEDY"),
             channel("5", "UK: BBC One", "UK| NEWS"), channel("6", "UK: 24/7 PEPPA PIG", "UK| 24/7 KIDS")
         ])
     }
 
-    private func channel(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: Int(id) ?? 1, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             groups: [group])
     }

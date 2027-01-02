@@ -36,7 +36,6 @@ struct PlozziOSSearchView: View {
     }
 }
 
-/// Search models capture providers and library permissions; never reuse one across viewers or grants.
 struct PlozziOSSearchAudience: Hashable {
     let libraryScope: String
     let disabledLibraryKeys: Set<String>
@@ -105,7 +104,7 @@ private struct PlozziOSSearchPage: View {
         ), accounts: accounts)
         let search: (@Sendable (String) async throws -> MediaSearchPage)?
         let availability: (@Sendable (MediaItem) async -> MediaRequestAvailability?)?
-        if audience.allowsDiscovery, appModel.seerService.isConfigured {
+        if audience.allowsDiscovery, appModel.seerService.hasRequestDestination {
             search = { @MainActor [weak appModel] query in
                 guard let appModel, !Task.isCancelled, audience.permitsDiscovery(in: appModel) else { throw CancellationError() }
                 let hits = try await appModel.seerService.searchWithPeople(query)
@@ -145,7 +144,6 @@ private struct PlozziOSSearchPage: View {
         let isEditing = isSearchPresented || hasQuery
         let showsRecents = isEditing && !hasQuery
         let isActive = isFrontmost && isVisible && scenePhase == .active && !appModel.isSettingsPresented
-        // Lay out the first rail with the heading. Only its network work needs onAppear.
         let browse = audience.allowsDiscovery && isFrontmost && !isEditing && !appModel.isSettingsPresented
             ? browseState.value(forKey: locale.identifier) {
                 audience.makeBrowseModel(appModel: appModel, language: locale.identifier)
@@ -209,7 +207,6 @@ private struct PlozziOSSearchPage: View {
                             $0.opacity(showsRecents ? 1 : 0)
                         }
                     }
-                    // Field, Clear and rows travel together; only the history's opacity is delayed.
                     .geometryGroup()
                     .offset(y: isEditing ? 0 : max(0, heading.maxY))
                     .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: isEditing)
@@ -241,7 +238,6 @@ private struct PlozziOSSearchPage: View {
         .environment(\.plozzCardCaptionView, .search)
         .onChange(of: isSearchFocused) { _, focused in
             if focused {
-                // Start docking after the keyboard's focus transaction so the field doesn't snap.
                 loadRecents()
                 isSearchPresented = true
             }
@@ -412,6 +408,7 @@ private struct PlozziOSSearchPage: View {
             .padding(.top, fieldBarHeight)
         case let .loaded(sections):
             PlozziOSSearchResults(sections: sections, selection: selection, headerHeight: fieldBarHeight,
+                                  musicAccounts: Self.musicContext(appModel, audience: audience)?.accounts ?? [],
                                   recordItem: { record(.item($0)) }, openPerson: open, openMusic: openMusic) { scope in
                 selection = scope
                 isSearchFocused = false
@@ -426,8 +423,6 @@ private struct SearchNavigationChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *), compact {
-            // Keep the system bar as the scroll-edge owner, but don't add an empty
-            // toolbar-height gap between the status bar and Search's own controls.
             GeometryReader { proxy in
                 let top = proxy.frame(in: .global).minY
                 content.padding(.top, -max(0, top - (windowTop ?? top)))
@@ -453,6 +448,7 @@ struct PlozziOSSearchResults: View {
     let sections: [SearchSection]
     let selection: SearchSection.Kind
     let headerHeight: CGFloat
+    let musicAccounts: [ResolvedAccount]
     let recordItem: (MediaItem) -> Void
     let openPerson: (SearchPerson) -> Void
     let openMusic: (MusicSearchHit) -> Void
@@ -480,7 +476,7 @@ struct PlozziOSSearchResults: View {
                         Section {
                             rows(items[group.itemRange], outside: outside, more: !group.people.isEmpty)
                             ForEach(group.music) { hit in
-                                MusicSearchResultView(hit: hit) { openMusic(hit) }
+                                MusicSearchResultView(hit: hit, accounts: musicAccounts) { openMusic(hit) }
                             }
                             ForEach(group.people) { hit in
                                 PlozziOSSearchPersonRow(hit: hit, listStyle: peopleList,
@@ -644,7 +640,7 @@ private struct PlozziOSSearchResultRow: View {
         let hidesStatus = spoilers.shouldHideThumbnail(for: item)
         let libraryMark = playback.visibleLibraryMark(hidesStatus: hidesStatus, seerConnected: seerConnected)
         let countLabel = playback.episodeCountAccessibilityLabel(enabled: showsEpisodeCount, hidesStatus: hidesStatus)
-        let width = regular ? (metrics.posterWidth * 0.8).rounded() : (56 * metrics.scale).rounded()
+        let width = regular ? CardGeometry.searchPosterWidth(for: metrics.posterWidth) : (56 * metrics.scale).rounded()
         let posterMetrics = metrics.fittingPosterIndicators(toWidth: width)
         let markLayout = posterMetrics.posterLibraryMarkLayout(badgeInset: metrics.cardInset)
         let cornerRadius = regular ? metrics.posterArtworkCornerRadius : markLayout.diameter / 2 + markLayout.inset
@@ -705,7 +701,9 @@ private struct PlozziOSSearchResultRow: View {
         if let libraryMark {
             switch libraryMark {
             case .requestable, .requested:
-                let status = libraryMark == .requested ? Text("Requested") : Text("Available to request")
+                let status = libraryMark == .requested
+                    ? Text(item.heroCTA(seerConnected: seerConnected).requestStatusTitle)
+                    : Text("Available to request")
                 return line.accessibilityLabel(Self.join(line, status))
             case .notInLibrary:
                 return Self.join(line, Text(libraryMark.accessibilityLabel))

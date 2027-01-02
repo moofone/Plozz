@@ -2,26 +2,20 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// What a player hands the Sonos session when it opens: derived from the household's saved
-/// profiles, the kind of title and the time of day. Pure data so it can be tested.
 public struct SonosPlaybackPlan: Equatable, Sendable {
     public var roomID: String
-    /// The title's own kind, used for `titleChanges`.
     public var titleKind: SonosProfileKind
-    /// The profile to apply now: `.night` while the schedule is on and active, else the
-    /// title's kind. `nil` when there is nothing to write.
     public var appliedKind: SonosProfileKind?
     public var titleChanges: [SonosPlaybackChange]
     public var nightChanges: [SonosPlaybackChange]
     public var isNightActive: Bool
-    /// Clock time Night lasts until ("07:00").
     public var nightEnds: String
     public var showsVolume: Bool
-    public var showsFormat: Bool
+    public var formatLabelMode: SonosFormatLabelMode
+    public var showsFormat: Bool { formatLabelMode != .never }
 }
 
 public enum SonosPlaybackStart {
-    /// The plan for a title of `kind` starting at `date`; `nil` when no room is chosen.
     public static func plan(
         profiles: SonosSoundProfiles, kind: SonosProfileKind, at date: Date, calendar: Calendar = .current
     ) -> SonosPlaybackPlan? {
@@ -40,13 +34,10 @@ public enum SonosPlaybackStart {
             isNightActive: nightActive,
             nightEnds: clock(minutes: profiles.nightSchedule.endMinutes),
             showsVolume: profiles.showVolumeOnScreen,
-            showsFormat: profiles.formatLabelMode != .never
+            formatLabelMode: profiles.formatLabelMode
         )
     }
 
-    /// Rows → writes. "Don't change" rows are dropped, a later row wins per setting, and the
-    /// volume limit becomes a `.volume` change (the session only ever lowers volume; when both
-    /// a start volume and a limit are set the lower one applies).
     public static func changes(from rows: [SonosProfileChange]) -> [SonosPlaybackChange] {
         var order: [SonosSetting] = []
         var values: [SonosSetting: Int] = [:]
@@ -66,14 +57,47 @@ public enum SonosPlaybackStart {
         return order.compactMap { setting in values[setting].map { SonosPlaybackChange(setting: setting, value: $0) } }
     }
 
-    /// "HH:mm" for minutes since midnight.
+    static func nightChange(
+        _ schedule: SonosNightSchedule, from: Date, to: Date, calendar: Calendar = .current
+    ) -> Bool? {
+        func passed(_ minutes: Int) -> Bool {
+            guard let next = calendar.nextDate(
+                after: from, matching: DateComponents(hour: minutes / 60, minute: minutes % 60, second: 0),
+                matchingPolicy: .nextTime
+            ) else { return false }
+            return next <= to
+        }
+        guard from < to, schedule.startMinutes != schedule.endMinutes,
+              passed(schedule.endMinutes) || (schedule.isEnabled && passed(schedule.startMinutes)) else { return nil }
+        return schedule.isActive(at: to, calendar: calendar)
+    }
+
+    @MainActor
+    static func followNight(
+        _ session: SonosPlaybackSession,
+        store: any SonosSoundProfilesStoring = SonosSoundProfilesStore(namespace: nil),
+        every interval: Duration = .seconds(30),
+        clock now: () -> Date = { .now }
+    ) async {
+        var last = now()
+        while !Task.isCancelled {
+            try? await SonosTimer.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            let current = now()
+            if let on = nightChange(store.load().nightSchedule, from: last, to: current),
+               !on || !session.nightChanges.isEmpty {
+                await session.setNight(on)
+            }
+            last = current
+        }
+    }
+
     public static func clock(minutes: Int) -> String {
         let day = 24 * 60
         let normalized = ((minutes % day) + day) % day
         return String(format: "%02d:%02d", normalized / 60, normalized % 60)
     }
 
-    /// Kind of profile for a video of `kind`.
     public static func profileKind(for kind: MediaItemKind) -> SonosProfileKind {
         switch kind {
         case .movie: .movies
@@ -82,32 +106,37 @@ public enum SonosPlaybackStart {
         }
     }
 
-    // MARK: Launching
+    @MainActor
+    public static func forgetKnownPlayers() {
+        SonosKnownPlayers.forget()
+    }
 
-    /// Looks for the saved room (at most `discoveryTimeout`), builds the session and applies the
-    /// profile. `nil`, silently, when Sonos is not set up or the room is not on the network.
     @MainActor
     public static func launch(
         kind: SonosProfileKind,
-        store: any SonosSoundProfilesStoring = SonosSoundProfilesStore(namespace: nil),
+        namespace: String? = nil,
+        isKids: Bool = false,
+        store: (any SonosSoundProfilesStoring)? = nil,
         discovery: any SonosDiscovering = SonosClient(),
         controller: any SonosControlling = SonosClient(),
         discoveryTimeout: Duration = .seconds(3),
         now: Date = .now
     ) async -> SonosPlaybackSession? {
-        let profiles = store.load()
+        guard !isKids else { return nil }
+        let resolvedStore = store ?? SonosSoundProfilesStore(namespace: namespace)
+        await SonosPlaybackActivity.pendingFinish?.value
+        guard !Task.isCancelled else { return nil }
+        let profiles = resolvedStore.load()
         guard let plan = plan(profiles: profiles, kind: kind, at: now) else {
             PlozzLog.playback.debug("Sonos not set up; playback continues without it.")
             return nil
         }
         let player: SonosPlayer
         if let known = SonosKnownPlayers.player(id: plan.roomID),
-           (try? await controller.volume(of: known)) != nil {
-            // Found already (the app-wide volume monitor or an earlier title): one quick read checks it is still there,
-            // so the profile lands within a moment of Play instead of after a network search.
+           await controller.isPresent(known) {
             player = known
         } else {
-            SonosEventTrace.note("searching the network for the room")
+            guard !Task.isCancelled else { return nil }
             let players: [SonosPlayer]
             do {
                 players = try await discovery.discover(timeout: discoveryTimeout)
@@ -122,23 +151,32 @@ public enum SonosPlaybackStart {
             }
             player = found
         }
-        if Task.isCancelled { return nil }
+        guard !Task.isCancelled else { return nil }
         let session = SonosPlaybackSession(
             player: player, controller: controller,
             nightChanges: plan.nightChanges, nightEnds: plan.nightEnds,
-            showsVolume: plan.showsVolume, showsFormat: plan.showsFormat
+            showsVolume: plan.showsVolume, formatLabelMode: plan.formatLabelMode
         )
-        if !plan.titleChanges.isEmpty {
-            await session.apply(kind: plan.titleKind, changes: plan.titleChanges)
+        session.keepOriginals = { before in
+            var saved = resolvedStore.load()
+            guard saved.before != before else { return }
+            saved.before = before
+            resolvedStore.save(saved)
         }
-        if plan.isNightActive, !plan.nightChanges.isEmpty {
-            await session.apply(kind: .night, changes: plan.nightChanges)
+        let didWrite = await session.startInitialProfiles(
+            recover: profiles.before,
+            titleChanges: plan.titleChanges,
+            nightActive: plan.isNightActive,
+            nightChanges: plan.nightChanges
+        )
+        guard !Task.isCancelled else {
+            if didWrite { await SonosPlaybackActivity.finish(session).value }
+            return nil
         }
         return session
     }
 }
 
-/// Speakers found this run, by id, so starting a title does not search the network again.
 @MainActor
 enum SonosKnownPlayers {
     private static var players: [String: SonosPlayer] = [:]
@@ -157,30 +195,43 @@ enum SonosKnownPlayers {
 #if canImport(SwiftUI) && canImport(UIKit)
 import Observation
 import SwiftUI
+import UIKit
 
-/// Where a player keeps its Sonos session. Created with the player so a UIKit-hosted
-/// transport, which does not inherit the SwiftUI environment, can still be handed it.
 @MainActor
 @Observable
 public final class SonosPlaybackHolder {
     public internal(set) var session: SonosPlaybackSession? {
         didSet { session?.contentBadges = contentBadges }
     }
-    @ObservationIgnored var contentBadges: [MediaBadge] = [] {
+    @ObservationIgnored public var contentBadges: [MediaBadge] = [] {
         didSet { session?.contentBadges = contentBadges }
     }
-    @ObservationIgnored fileprivate var pendingFinish: Task<Void, Never>?
+    @ObservationIgnored fileprivate var run: Task<Void, Never>?
+    @ObservationIgnored fileprivate var nightWhenLeft: (date: Date, isOn: Bool)?
 
     public init() {}
 }
 
 private struct SonosPlaybackModifier: ViewModifier {
+    private struct RunKey: Equatable {
+        let kind: SonosProfileKind?
+        let namespace: String?
+        let isKids: Bool
+    }
+
     let holder: SonosPlaybackHolder
     let kind: SonosProfileKind?
+    let namespace: String?
+    let isKids: Bool
     let transportVisible: Bool
     let hostsToast: Bool
+    let launch: @MainActor (SonosProfileKind) async -> SonosPlaybackSession?
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
+        let isAway = scenePhase == .background
+        let activeKind = (isAway || isKids) ? nil : kind
+        let runKey = RunKey(kind: activeKind, namespace: namespace, isKids: isKids)
         content
             .environment(holder.session)
             .overlay {
@@ -188,55 +239,118 @@ private struct SonosPlaybackModifier: ViewModifier {
                     SonosToastHost(session: session, transportVisible: transportVisible)
                 }
             }
-            .task(id: kind) { await run() }
+            .onChange(of: isAway) { _, isAway in
+                if isAway, let session = holder.session { holder.nightWhenLeft = (.now, session.isNightOn) }
+            }
+            .task(id: runKey) { await run(activeKind) }
     }
 
-    private func run() async {
-        // A previous run for the same player (kind changed) restores the speaker first.
-        await holder.pendingFinish?.value
-        guard let kind else { return }
-        let started = ContinuousClock.now
-        SonosEventTrace.note("player start \(kind.rawValue)")
-        let session = await SonosPlaybackStart.launch(kind: kind)
-        SonosEventTrace.note("player profile \(session == nil ? "skipped" : "applied") after \(started.duration(to: .now))")
-        guard let session else { return }
-        holder.session = session
-        session.beginPolling()
-        SonosPlaybackActivity.runningSessions += 1
-        // Sleeping throws on cancellation, which ends the loop when the player goes away.
-        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-        // Teardown. Unstructured so the writes are not cancelled with this task.
-        SonosPlaybackActivity.runningSessions -= 1
-        holder.session = nil
-        holder.pendingFinish = Task { @MainActor in await session.finish() }
+    private func run(_ kind: SonosProfileKind?) async {
+        let previous = holder.run
+        let run = Task { @MainActor in
+            await previous?.value
+            await hold(kind)
+        }
+        holder.run = run
+        await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+    }
+
+    private func hold(_ kind: SonosProfileKind?) async {
+        let store = SonosSoundProfilesStore(namespace: namespace)
+        await holdSonosPlayback(
+            kind,
+            holder: holder,
+            launch: launch,
+            nightSchedule: { store.load().nightSchedule },
+            follow: { await SonosPlaybackStart.followNight($0, store: store) }
+        )
     }
 }
 
+@MainActor
+func holdSonosPlayback(
+    _ kind: SonosProfileKind?,
+    holder: SonosPlaybackHolder,
+    launch: @MainActor (SonosProfileKind) async -> SonosPlaybackSession?,
+    nightSchedule: @MainActor () -> SonosNightSchedule = { SonosSoundProfilesStore(namespace: nil).load().nightSchedule },
+    follow: @MainActor (SonosPlaybackSession) async -> Void = { await SonosPlaybackStart.followNight($0) },
+    finish: @MainActor (SonosPlaybackSession) async -> Void = { session in
+        #if os(tvOS) || os(iOS)
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "Restore Sonos speaker") {
+            let id = taskID
+            taskID = .invalid
+            if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        }
+        defer {
+            let id = taskID
+            taskID = .invalid
+            if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        }
+        #endif
+        await SonosPlaybackActivity.finish(session).value
+    }
+) async {
+    guard let kind, !Task.isCancelled else { return }
+    let session = await launch(kind)
+    guard let session else { return }
+    guard !Task.isCancelled else {
+        await finish(session)
+        return
+    }
+    if let left = holder.nightWhenLeft {
+        holder.nightWhenLeft = nil
+        if SonosPlaybackStart.nightChange(nightSchedule(), from: left.date, to: .now) == nil {
+            await session.setNight(left.isOn)
+        }
+        guard !Task.isCancelled else {
+            await finish(session)
+            return
+        }
+    }
+    holder.session = session
+    session.beginPolling()
+    SonosPlaybackActivity.runningSessions += 1
+    defer {
+        SonosPlaybackActivity.runningSessions = max(0, SonosPlaybackActivity.runningSessions - 1)
+        holder.session = nil
+    }
+    await follow(session)
+    await finish(session)
+}
+
 public extension View {
-    /// Starts Sonos for this player: applies the sound profile for `kind`, polls the speaker,
-    /// shows the volume toast and restores the speaker when the player goes away. Injects the
-    /// session into the environment for optional `@Environment(SonosPlaybackSession.self)` readers.
-    /// A `nil` kind waits until the title is known.
     func sonosPlayback(
-        _ holder: SonosPlaybackHolder, kind: SonosProfileKind?, transportVisible: Bool, hostsToast: Bool = true
+        _ holder: SonosPlaybackHolder,
+        kind: SonosProfileKind?,
+        namespace: String? = nil,
+        isKids: Bool = false,
+        transportVisible: Bool,
+        hostsToast: Bool = true,
+        launch: (@MainActor (SonosProfileKind) async -> SonosPlaybackSession?)? = nil
     ) -> some View {
-        modifier(SonosPlaybackModifier(
-            holder: holder, kind: kind, transportVisible: transportVisible, hostsToast: hostsToast
+        let resolvedLaunch: @MainActor (SonosProfileKind) async -> SonosPlaybackSession? =
+            launch ?? { await SonosPlaybackStart.launch(kind: $0, namespace: namespace, isKids: isKids) }
+        return modifier(SonosPlaybackModifier(
+            holder: holder, kind: kind, namespace: namespace, isKids: isKids,
+            transportVisible: transportVisible, hostsToast: hostsToast, launch: resolvedLaunch
         ))
     }
 
-    func sonosPlayback(kind: SonosProfileKind?, transportVisible: Bool) -> some View {
-        modifier(SonosPlaybackOwningModifier(kind: kind, transportVisible: transportVisible))
+    func sonosPlayback(kind: SonosProfileKind?, namespace: String? = nil, isKids: Bool = false, transportVisible: Bool) -> some View {
+        modifier(SonosPlaybackOwningModifier(kind: kind, namespace: namespace, isKids: isKids, transportVisible: transportVisible))
     }
 }
 
 private struct SonosPlaybackOwningModifier: ViewModifier {
     @State private var holder = SonosPlaybackHolder()
     let kind: SonosProfileKind?
+    let namespace: String?
+    let isKids: Bool
     let transportVisible: Bool
 
     func body(content: Content) -> some View {
-        content.sonosPlayback(holder, kind: kind, transportVisible: transportVisible)
+        content.sonosPlayback(holder, kind: kind, namespace: namespace, isKids: isKids, transportVisible: transportVisible)
     }
 }
 #endif

@@ -20,9 +20,17 @@ final class SiloCatalogIdentityTests: XCTestCase {
     }
 
     func testMalformedOrCrossKindAnchorsFailClosed() {
-        for value in ["local-abcd", "12345", "movie-tmdb-", "movie-bogus-1", "movie-tmdb-12-foo", "series-tvdb-12"] {
+        for value in [
+            "local-abcd", "12345", "movie-tmdb-", "movie-tmdb-0", "movie-bogus-1",
+            "movie-tmdb-12-foo", "series-tvdb-12", "movie-imdb-tt"
+        ] {
             XCTAssertNil(SiloCatalogIdentity.parse(value, kind: .movie))
         }
+        XCTAssertNil(SiloCatalogIdentity.parse("series-tvdb-0", kind: .series))
+        XCTAssertEqual(
+            SiloCatalogIdentity.parse("movie-imdb-TT0112442", kind: .movie)?.providerIDs,
+            ["Imdb": "tt0112442"]
+        )
         for value in ["episode-tvdb-12", "episode-tvdb-12-1", "episode-tvdb-12-x-1", "episode-tvdb-12-1-2-extra"] {
             XCTAssertNil(SiloCatalogIdentity.parse(value, kind: .episode))
         }

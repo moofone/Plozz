@@ -82,6 +82,34 @@ final class LiveTVStableChannelNumbersTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(LiveTVStableChannelNumbers.self, from: ragged))
     }
 
+    func testStoredNumbersKeepEveryKindOfIdentityAndReadTheEarlierLayout() throws {
+        let uuid = UUID().uuidString
+        let ids = [
+            "channel-" + uuid.lowercased(), "channel-" + uuid, "channel-7", "server-channel-" + String(repeating: "0f", count: 32),
+            "server-channel-short", "=odd", "\u{301}/+"
+        ]
+        var numbers = LiveTVStableChannelNumbers.empty.assigning(orderedChannelIDs: ids, at: day)
+        numbers = numbers.merging(assignments: ["gap": .init(number: 900, assignedAt: 5)])
+        let data = try JSONEncoder().encode(numbers)
+        XCTAssertEqual(try JSONDecoder().decode(LiveTVStableChannelNumbers.self, from: data), numbers)
+
+        let earlier = Data(#"{"version":1,"ids":["a","b"],"numbers":[4,9],"assignedAt":[1,2]}"#.utf8)
+        XCTAssertEqual(
+            try JSONDecoder().decode(LiveTVStableChannelNumbers.self, from: earlier).assignments,
+            ["a": .init(number: 4, assignedAt: 1), "b": .init(number: 9, assignedAt: 2)])
+        let damaged = Data(#"{"version":2,"ids":["=a"],"numbers":[1,9000000000],"assignedAt":[1,1]}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(LiveTVStableChannelNumbers.self, from: damaged))
+    }
+
+    /// tvOS terminates an app whose UserDefaults reach 1 MB; every profile stores its numbers there.
+    func testAFullSetOfServerNumbersStaysSmallInAProfilesPreferences() throws {
+        let ids = (0..<LiveTVStableChannelNumbers.maximumAssignments).map {
+            "server-channel-" + String(format: "%064x", $0)
+        }
+        let numbers = LiveTVStableChannelNumbers.empty.assigning(orderedChannelIDs: ids, at: day)
+        XCTAssertLessThan(try JSONEncoder().encode(numbers).count, 250_000)
+    }
+
     func testMigratingAChannelIdentityMovesItsNumber() {
         let numbers = LiveTVStableChannelNumbers.empty.assigning(orderedChannelIDs: ["old", "other"], at: day)
         let migrated = numbers.migratingChannelIDs(["old": "new"])

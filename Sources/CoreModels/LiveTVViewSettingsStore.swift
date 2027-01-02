@@ -1,7 +1,5 @@
 import Foundation
 
-/// How often a saved programme guide is brought up to date while the app is open.
-/// `off` updates it only when Live TV asks for listings.
 public enum LiveTVGuideUpdateInterval: Int, CaseIterable, Sendable {
     case off = 0
     case hourly = 1
@@ -10,7 +8,6 @@ public enum LiveTVGuideUpdateInterval: Int, CaseIterable, Sendable {
     case twelveHours = 12
     case daily = 24
 
-    /// The longest a saved guide is reused; nil leaves that to the guide's own lifetime.
     public var seconds: TimeInterval? { self == .off ? nil : TimeInterval(rawValue) * 3_600 }
 }
 
@@ -18,37 +15,54 @@ public enum LiveTVPreviewStyle: String, CaseIterable, Sendable {
     case behindGuide, topRight, off
 }
 
-/// What the guide's filter list offers under My Channels.
 public enum LiveTVChannelFilterStyle: String, CaseIterable, Sendable {
-    /// Plozz's Smart Guides, built from the tags Plozz reads from each channel (country, language, genre, 4K…).
     case favouriteFilters
-    /// The provider's own groups, as the playlist names them.
     case providerGroups
 }
 
-/// How much the Apple TV guide fits into its programme cells.
 public enum LiveTVGuideDensity: String, CaseIterable, Sendable {
-    /// One line per programme, cut with "…" when its slot is too short.
     case normal
-    /// Slightly smaller titles that take a second line in a short slot instead of being cut.
     case dense
 }
 
-/// How the Apple TV Live TV page lays out the lineup.
+public enum LiveTVGuideWallpaper: String, CaseIterable, Sendable {
+    case horizon, aurora, tide, lagoon, twilight, mist
+
+    public var next: LiveTVGuideWallpaper {
+        let all = Self.allCases
+        return all[((all.firstIndex(of: self) ?? 0) + 1) % all.count]
+    }
+}
+
+public enum LiveTVGuideWallpaperChoice: Hashable, CaseIterable, Sendable, RawRepresentable {
+    case rotate
+    case always(LiveTVGuideWallpaper)
+
+    public static let allCases = [.rotate] + LiveTVGuideWallpaper.allCases.map(Self.always)
+
+    public init?(rawValue: String) {
+        if rawValue == "rotate" { self = .rotate }
+        else if let wallpaper = LiveTVGuideWallpaper(rawValue: rawValue) { self = .always(wallpaper) }
+        else { return nil }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .rotate: "rotate"
+        case .always(let wallpaper): wallpaper.rawValue
+        }
+    }
+}
+
 public enum LiveTVGuideDisplay: String, CaseIterable, Sendable {
-    /// The programme guide: channels down the side, what's on across a timeline.
     case guide
-    /// A grid of channel cards (logo, name, number, quality, country), for lineups without guide data or people who don't want it.
     case channelList
 
-    /// What Live TV shows: the channel list when the person chose it, and also when the lineup has no guide at all (an empty
-    /// guide would be nothing but "No program guide available" rows). `hasNoGuide` must be settled, not "still loading".
     public static func shown(preferred: LiveTVGuideDisplay, hasNoGuide: Bool) -> LiveTVGuideDisplay {
         hasNoGuide ? .channelList : preferred
     }
 }
 
-/// Profile-scoped preferences that control how Live TV channels are presented.
 public struct LiveTVViewSettings: Equatable, Sendable {
     public var startsWithCategories: Bool
     public var sortByName: Bool
@@ -63,21 +77,14 @@ public struct LiveTVViewSettings: Equatable, Sendable {
     public var favoritesOnly: Bool
     public var guideOnly: Bool
     public var wifiOnly: Bool
-    /// Keep the channel playing in the guide after leaving fullscreen.
     public var previewAfterWatching: Bool
-    /// Show the Recently watched row at the top of the guide.
     public var showsRecentChannels: Bool
     public var guideUpdateInterval: LiveTVGuideUpdateInterval
-    /// What the guide's filter list offers: Smart Guides (the default) or the provider's groups.
     public var channelFilterStyle: LiveTVChannelFilterStyle
-    /// How the Apple TV guide draws programme titles: Dense (the default: a short slot's title takes a second line) or Normal.
     public var guideDensity: LiveTVGuideDensity
-    /// How the Apple TV Live TV page lays out the lineup: the guide (the default) or the channel list. With no guide data at all
-    /// the channel list shows either way (`LiveTVGuideDisplay.shown`).
     public var guideDisplay: LiveTVGuideDisplay
-    /// Collapse duplicate channels across providers and within-provider quality/backup variants into one guide row.
+    public var guideWallpaper: LiveTVGuideWallpaperChoice
     public var deduplicateChannels: Bool
-    /// Preferred provider source IDs in priority order for breaking quality ties when deduplicating channels.
     public var providerPriority: [String]
 
     public init(
@@ -97,12 +104,14 @@ public struct LiveTVViewSettings: Equatable, Sendable {
         channelFilterStyle: LiveTVChannelFilterStyle = .favouriteFilters,
         guideDensity: LiveTVGuideDensity = .dense,
         guideDisplay: LiveTVGuideDisplay = .guide,
+        guideWallpaper: LiveTVGuideWallpaperChoice = .rotate,
         deduplicateChannels: Bool = true,
         providerPriority: [String] = []
     ) {
         self.channelFilterStyle = channelFilterStyle
         self.guideDensity = guideDensity
         self.guideDisplay = guideDisplay
+        self.guideWallpaper = guideWallpaper
         self.startsWithCategories = startsWithCategories
         self.sortByName = sortByName
         self.cleanChannelNames = cleanChannelNames
@@ -145,18 +154,13 @@ public protocol LiveTVViewSettingsStoring: Sendable {
     func save(_ settings: LiveTVViewSettings)
 }
 
-/// Persists Live TV view preferences as independent typed values.
-///
-/// Each key is profile-scoped so changing channel presentation for one household
-/// profile does not affect another profile.
 public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecked Sendable {
     public static let didChange = Notification.Name("com.plozz.liveTV.view.didChange")
     static let sortByNameKey = "com.plozz.liveTV.view.sortByName"
     static let cleanChannelNamesKey = "com.plozz.liveTV.view.cleanChannelNames"
-    static let autoPreviewKey = "com.plozz.liveTV.view.autoPreview"
-    static let previewStyleKey = "com.plozz.liveTV.view.previewStyle"
-    static let hasChosenPreviewStyleKey = "com.plozz.liveTV.view.hasChosenPreviewStyle"
-    static let hasChosenAutoPreviewKey = "com.plozz.liveTV.view.hasChosenAutoPreview"
+    static let autoPreviewKey = "com.plozz.liveTV.view.glassAutoPreview"
+    static let previewStyleKey = "com.plozz.liveTV.view.glassPreviewStyle"
+    static let hasChosenPreviewStyleKey = "com.plozz.liveTV.view.hasChosenGlassPreviewStyle"
     static let keepWatchingWhileBrowsingKey = "com.plozz.liveTV.view.keepWatchingWhileBrowsing"
     static let favoritesOnlyKey = "com.plozz.liveTV.view.favoritesOnly"
     static let guideOnlyKey = "com.plozz.liveTV.view.guideOnly"
@@ -168,8 +172,24 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     static let channelFilterStyleKey = "com.plozz.liveTV.view.channelFilterStyle"
     static let guideDensityKey = "com.plozz.liveTV.view.guideDensity"
     static let guideDisplayKey = "com.plozz.liveTV.view.guideDisplay"
+    static let guideWallpaperKey = "com.plozz.liveTV.view.guideWallpaper"
     static let deduplicateChannelsKey = "com.plozz.liveTV.view.deduplicateChannels"
     static let providerPriorityKey = "com.plozz.liveTV.view.providerPriority"
+
+    private static let allBaseKeys: [String] = [
+        sortByNameKey, cleanChannelNamesKey, autoPreviewKey, previewStyleKey,
+        hasChosenPreviewStyleKey, keepWatchingWhileBrowsingKey, favoritesOnlyKey,
+        guideOnlyKey, wifiOnlyKey, previewAfterWatchingKey, showsRecentChannelsKey,
+        startsWithCategoriesKey, guideUpdateIntervalKey, channelFilterStyleKey,
+        guideDensityKey, guideDisplayKey, guideWallpaperKey, deduplicateChannelsKey,
+        providerPriorityKey
+    ]
+
+    public static func purge(namespace: String?, defaults: UserDefaults = .standard) {
+        for base in allBaseKeys {
+            defaults.removeObject(forKey: SettingsKey.scoped(base, namespace: namespace))
+        }
+    }
 
     private let defaults: UserDefaults
     private let sortByNameKey: String
@@ -177,7 +197,6 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     private let autoPreviewKey: String
     private let previewStyleKey: String
     private let hasChosenPreviewStyleKey: String
-    private let hasChosenAutoPreviewKey: String
     private let keepWatchingWhileBrowsingKey: String
     private let favoritesOnlyKey: String
     private let guideOnlyKey: String
@@ -189,11 +208,10 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     private let channelFilterStyleKey: String
     private let guideDensityKey: String
     private let guideDisplayKey: String
+    private let guideWallpaperKey: String
     private let deduplicateChannelsKey: String
     private let providerPriorityKey: String
 
-    /// - Parameter namespace: per-profile scope. `nil` (the default/primary
-    ///   profile) uses un-suffixed keys; other profiles pass their `Profile.id`.
     public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         self.sortByNameKey = SettingsKey.scoped(Self.sortByNameKey, namespace: namespace)
@@ -201,7 +219,6 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         self.autoPreviewKey = SettingsKey.scoped(Self.autoPreviewKey, namespace: namespace)
         self.previewStyleKey = SettingsKey.scoped(Self.previewStyleKey, namespace: namespace)
         self.hasChosenPreviewStyleKey = SettingsKey.scoped(Self.hasChosenPreviewStyleKey, namespace: namespace)
-        self.hasChosenAutoPreviewKey = SettingsKey.scoped(Self.hasChosenAutoPreviewKey, namespace: namespace)
         self.keepWatchingWhileBrowsingKey = SettingsKey.scoped(
             Self.keepWatchingWhileBrowsingKey, namespace: namespace
         )
@@ -215,14 +232,13 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         self.channelFilterStyleKey = SettingsKey.scoped(Self.channelFilterStyleKey, namespace: namespace)
         self.guideDensityKey = SettingsKey.scoped(Self.guideDensityKey, namespace: namespace)
         self.guideDisplayKey = SettingsKey.scoped(Self.guideDisplayKey, namespace: namespace)
+        self.guideWallpaperKey = SettingsKey.scoped(Self.guideWallpaperKey, namespace: namespace)
         self.deduplicateChannelsKey = SettingsKey.scoped(Self.deduplicateChannelsKey, namespace: namespace)
         self.providerPriorityKey = SettingsKey.scoped(Self.providerPriorityKey, namespace: namespace)
     }
 
     public func load() -> LiveTVViewSettings {
         let fallback = LiveTVViewSettings()
-        let hasChosen = value(forKey: hasChosenPreviewStyleKey, default: false)
-            || value(forKey: hasChosenAutoPreviewKey, default: fallback.hasChosenAutoPreview)
         return LiveTVViewSettings(
             sortByName: value(forKey: sortByNameKey, default: fallback.sortByName),
             autoPreview: value(forKey: autoPreviewKey, default: fallback.autoPreview),
@@ -234,7 +250,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
             wifiOnly: value(forKey: wifiOnlyKey, default: fallback.wifiOnly),
             previewAfterWatching: value(forKey: previewAfterWatchingKey, default: fallback.previewAfterWatching),
             showsRecentChannels: value(forKey: showsRecentChannelsKey, default: fallback.showsRecentChannels),
-            hasChosenAutoPreview: hasChosen,
+            hasChosenAutoPreview: value(forKey: hasChosenPreviewStyleKey, default: false),
             startsWithCategories: value(forKey: startsWithCategoriesKey, default: fallback.startsWithCategories),
             cleanChannelNames: value(forKey: cleanChannelNamesKey, default: fallback.cleanChannelNames),
             guideUpdateInterval: (defaults.object(forKey: guideUpdateIntervalKey) as? Int)
@@ -246,6 +262,8 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
                 .flatMap(LiveTVGuideDensity.init(rawValue:)) ?? fallback.guideDensity,
             guideDisplay: defaults.string(forKey: guideDisplayKey)
                 .flatMap(LiveTVGuideDisplay.init(rawValue:)) ?? fallback.guideDisplay,
+            guideWallpaper: defaults.string(forKey: guideWallpaperKey)
+                .flatMap(LiveTVGuideWallpaperChoice.init(rawValue:)) ?? fallback.guideWallpaper,
             deduplicateChannels: value(forKey: deduplicateChannelsKey, default: fallback.deduplicateChannels),
             providerPriority: (defaults.object(forKey: providerPriorityKey) as? [String]) ?? fallback.providerPriority
         )
@@ -255,7 +273,6 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         defaults.set(settings.sortByName, forKey: sortByNameKey)
         defaults.set(settings.cleanChannelNames, forKey: cleanChannelNamesKey)
         defaults.set(settings.autoPreview, forKey: autoPreviewKey)
-        defaults.set(settings.hasChosenAutoPreview, forKey: hasChosenAutoPreviewKey)
         if settings.hasChosenAutoPreview {
             defaults.set(settings.previewStyle.rawValue, forKey: previewStyleKey)
             defaults.set(true, forKey: hasChosenPreviewStyleKey)
@@ -271,6 +288,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         defaults.set(settings.channelFilterStyle.rawValue, forKey: channelFilterStyleKey)
         defaults.set(settings.guideDensity.rawValue, forKey: guideDensityKey)
         defaults.set(settings.guideDisplay.rawValue, forKey: guideDisplayKey)
+        defaults.set(settings.guideWallpaper.rawValue, forKey: guideWallpaperKey)
         defaults.set(settings.deduplicateChannels, forKey: deduplicateChannelsKey)
         defaults.set(LiveTVViewSettings.sanitizedProviderPriority(settings.providerPriority), forKey: providerPriorityKey)
         NotificationCenter.default.post(name: Self.didChange, object: nil)

@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import UIKit
+import CoreModels
 
 final class PlayerSurfacePanGestureRecognizer: UIPanGestureRecognizer {
     var click = RemoteClickInterpreter()
@@ -8,12 +9,31 @@ final class PlayerSurfacePanGestureRecognizer: UIPanGestureRecognizer {
     private weak var tapTouch: UITouch?
     private(set) var contactStartTimestamp: TimeInterval?
     private(set) var sampleTimestamp: TimeInterval?
+    private var traceOrigin: CGPoint?
+    private var peakDistance: CGFloat = 0
+
+    private func traceContact(_ result: String, touches: Set<UITouch>, event: UIEvent) {
+        guard let origin = traceOrigin, let start = contactStartTimestamp,
+              let touch = touches.first else { return }
+        let point = touch.location(in: view)
+        let speed = velocity(in: view)
+        HandoffDiagnostics.emit(
+            "input CONTACT id=\(start) result=\(result) ms=\((event.timestamp - start) * 1000)"
+                + " dx=\(point.x - origin.x) dy=\(point.y - origin.y) peak=\(peakDistance)"
+                + " vx=\(speed.x) vy=\(speed.y) state=\(state.rawValue)"
+        )
+        traceOrigin = nil
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         click.touchBegan()
         if tapTouch == nil, touches.count == 1, let touch = touches.first, touch.type == .indirect {
             tapTouch = touch
             tap.began(at: touch.location(in: view), timestamp: event.timestamp)
+            if HandoffDiagnostics.remoteTouchTrace {
+                traceOrigin = touch.location(in: view)
+                peakDistance = 0
+            }
         } else {
             tap.cancel()
         }
@@ -42,12 +62,18 @@ final class PlayerSurfacePanGestureRecognizer: UIPanGestureRecognizer {
         }
         tap.cancel()
         tapTouch = nil
+        if HandoffDiagnostics.remoteTouchTrace {
+            traceContact(click.suppressesPan ? "click" : (stationary ? "tap" : "lift"), touches: touches, event: event)
+        }
         super.touchesEnded(touches, with: event)
         if stationary { onStationaryTap?() }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         sampleTimestamp = event.timestamp
+        if HandoffDiagnostics.remoteTouchTrace {
+            traceContact("cancelled", touches: touches, event: event)
+        }
         tap.cancel()
         tapTouch = nil
         super.touchesCancelled(touches, with: event)
@@ -60,12 +86,17 @@ final class PlayerSurfacePanGestureRecognizer: UIPanGestureRecognizer {
     private func observeTapMovement(in event: UIEvent) {
         guard let touch = tapTouch else { return }
         for sample in event.coalescedTouches(for: touch) ?? [touch] {
-            tap.moved(to: sample.location(in: view))
+            let point = sample.location(in: view)
+            tap.moved(to: point)
+            if let origin = traceOrigin {
+                peakDistance = max(peakDistance, hypot(point.x - origin.x, point.y - origin.y))
+            }
         }
     }
 
     override func reset() {
         super.reset()
+        traceOrigin = nil
         tap.cancel()
         tapTouch = nil
     }
@@ -75,14 +106,15 @@ final class PlayerSurfacePanGestureRecognizer: UIPanGestureRecognizer {
 #if os(tvOS)
 import GameController
 
-/// Reads the old remote's absolute position without taking input away from UIKit.
-/// No GameController handlers are installed: menus retain native focus behavior.
 @MainActor
 final class RemoteTouchInput {
     private var pads: [(pad: GCMicroGamepad, originalAbsolute: Bool)] = []
+    private var buttons: [GCControllerButtonInput] = []
+    private var onPlayPause: (() -> Void)?
 
-    func start() {
+    func start(onPlayPause: @escaping () -> Void) {
         stop()
+        self.onPlayPause = onPlayPause
         NotificationCenter.default.addObserver(
             self, selector: #selector(controllersChanged),
             name: .GCControllerDidConnect, object: nil)
@@ -94,6 +126,9 @@ final class RemoteTouchInput {
 
     func stop() {
         NotificationCenter.default.removeObserver(self)
+        onPlayPause = nil
+        for button in buttons { button.pressedChangedHandler = nil }
+        buttons.removeAll()
         for (pad, originalAbsolute) in pads {
             pad.reportsAbsoluteDpadValues = originalAbsolute
         }
@@ -111,9 +146,8 @@ final class RemoteTouchInput {
             ScrubDiagnostics.note(
                 "remote-click-sample x=\(snapshot.dpad.xAxis.value) y=\(snapshot.dpad.yAxis.value) "
                     + "pressed=\(snapshot.buttonA.isPressed) age=\(age)")
-            // UIKit may deliver a short click after GameController has already
-            // published its release. Match the event streams by timestamp rather
-            // than requiring the button to still be physically down.
+            // UIKit can deliver a short click after GameController reports its release.
+            // Match timestamps instead of checking whether the button is still down.
             guard RemoteClickInterpreter.matchesInput(
                 pressUptime: timestamp, inputUnixTime: inputUnixTime,
                 nowUptime: nowUptime, nowUnixTime: nowUnixTime) else { continue }
@@ -127,10 +161,21 @@ final class RemoteTouchInput {
     }
 
     private func refreshControllers() {
-        let connected = GCController.controllers().compactMap { controller -> GCMicroGamepad? in
-            guard let pad = controller.microGamepad, !(pad is GCDirectionalGamepad) else { return nil }
-            return pad
+        guard onPlayPause != nil else { return }
+        let remotes = GCController.controllers().compactMap(\.microGamepad)
+        buttons.removeAll { button in
+            guard !remotes.contains(where: { $0.buttonX === button }) else { return false }
+            button.pressedChangedHandler = nil
+            return true
         }
+        for pad in remotes where pad.buttonX.pressedChangedHandler == nil {
+            buttons.append(pad.buttonX)
+            pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in
+                guard pressed else { return }
+                Task { @MainActor in self?.onPlayPause?() }
+            }
+        }
+        let connected = remotes.filter { !($0 is GCDirectionalGamepad) }
         pads.removeAll { entry in
             guard !connected.contains(where: { $0 === entry.pad }) else { return false }
             entry.pad.reportsAbsoluteDpadValues = entry.originalAbsolute

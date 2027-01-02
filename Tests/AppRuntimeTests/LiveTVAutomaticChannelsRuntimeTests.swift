@@ -83,6 +83,14 @@ final class LiveTVAutomaticChannelsRuntimeTests: XCTestCase {
             }
         )
         bridge.refreshParticipation()
+        if cloud {
+            let category = DeviceSyncCategory.channelSchedules
+            let selection = category.participation(defaults: fixture.defaults)
+            await bridge.joinScheduleSync(
+                .init(profiles: bridge.joiningScheduleProfiles(selection), records: [:]), revision: selection.revision
+            )
+            XCTAssertTrue(category.participation(defaults: fixture.defaults).includes(fixture.profiles.activeProfileID))
+        }
         let sourceBridge = LiveTVSourceSyncBridge(
             profiles: fixture.profiles, defaults: fixture.defaults, store: { _ in sources }, cache: { _ in cache }
         )

@@ -3,7 +3,7 @@ import XCTest
 
 final class LiveTVChannelLogoPolicyTests: XCTestCase {
     func testProviderLogoIsNeverDisplayed() throws {
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "a", number: 7, name: "ADULT SWIM", category: "Entertainment", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", logoURL: try XCTUnwrap(URL(string: "https://logos.example/adult-swim.jpg")))
         XCTAssertNotNil(channel.logoURL, "The provider URL stays available for non-display uses")
@@ -22,8 +22,8 @@ final class LiveTVChannelLogoSeamTests: XCTestCase {
         )
     }
 
-    private func channel(provider: String? = "https://provider.example/p.png", guide: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(provider: String? = "https://provider.example/p.png", guide: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: "c", number: 1, name: "CA EN: SEAM", category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             logoURL: provider.flatMap(URL.init(string:)), guideLogoURL: guide.flatMap(URL.init(string:)))
     }
@@ -69,8 +69,10 @@ final class LiveTVChannelLogoSeamTests: XCTestCase {
     func testEventSlotsAndSectionMarkersShareOneClassifier() {
         XCTAssertTrue(LiveTVChannelKind.isEvent(name: "US: UFC 300 PPV EVENT 4", groups: []))
         XCTAssertTrue(LiveTVEventSlotClassifier.isEventSlot(name: "US: UFC 300 PPV EVENT 4", groups: []))
-        XCTAssertTrue(LiveTVChannelKind.isEvent(name: "US: ESPN", groups: ["US|PPV"]))
-        XCTAssertNotNil(LiveTVEventSlotClassifier.classify(name: "US: ESPN", groups: ["US|PPV"]))
+        XCTAssertTrue(LiveTVChannelKind.isEvent(name: "US: ESPN 12", groups: ["US|PPV"]))
+        XCTAssertNotNil(LiveTVEventSlotClassifier.classify(name: "US: ESPN 12", groups: ["US|PPV"]))
+        XCTAssertFalse(LiveTVChannelKind.isEvent(name: "US: ESPN", groups: ["US|PPV"]), "an ordinary channel stays one")
+        XCTAssertNil(LiveTVEventSlotClassifier.classify(name: "US: ESPN", groups: ["US|PPV"]))
         XCTAssertFalse(LiveTVChannelKind.isEvent(name: "CA EN: CBC CALGARY HD", groups: ["CA EN"]))
     }
 }
@@ -86,13 +88,13 @@ final class LiveTVChannelMeasuredQualityTests: XCTestCase {
     func testChannelUsesTheMeasuredLabelInPlaceOfItsNameClaim() {
         let store = LiveChannelMeasuredQualityStore(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("q-\(UUID().uuidString)/m.json"))
-        let channel = LiveTVPrototypeChannel(
+        let channel = LiveTVChannel(
             id: "16940", number: 1, name: "CA EN: E! HD", category: "Entertainment", symbol: "tv", accent: 0, source: .iptv,
             tagline: "", playlistSourceID: "playlist-1", tags: [.country("CA"), .language("EN"), .hd])
         XCTAssertEqual(channel.displayedTagTexts(in: store), ["CA", "EN", "HD"], "no measurement keeps the claim")
         store.record(height: 720, sourceID: "playlist-1", channelID: "16940")
         XCTAssertEqual(channel.displayedTagTexts(in: store), ["CA", "EN", "720p"])
-        let fourK = LiveTVPrototypeChannel(
+        let fourK = LiveTVChannel(
             id: "4k", number: 2, name: "CA: X 4K", category: "News", symbol: "tv", accent: 0, source: .iptv,
             tagline: "", playlistSourceID: "playlist-1", tags: [.k4])
         XCTAssertEqual(fourK.guideQualityBadgeText(in: store), "4K")

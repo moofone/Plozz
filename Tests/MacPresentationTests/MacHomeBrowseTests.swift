@@ -84,9 +84,11 @@ final class MacHomeBrowseTests: XCTestCase {
         root.viewer.cards.captions.setOverride(.show, for: .home)
         let picture = address.appendingPathComponent("artwork")
         let wordmark = address.appendingPathComponent("logo")
-        for url in [picture, wordmark] {
-            _ = try await root.artwork.image(url: url, maxPixels: 560, library: root)
-        }
+        _ = try await root.artwork.image(url: picture, maxPixels: 560, library: root)
+        let bitmap = try await root.artwork.image(url: wordmark, maxPixels: 920, library: root)
+        let prepared = try XCTUnwrap(MacPreparedLogo.samples.sample(for: bitmap))
+        await prepared.resolve()
+        XCTAssertNotNil(prepared.value)
         let date = Date.now.addingTimeInterval(35 * 86_400)
         let release = try XCTUnwrap(UpcomingReleaseBuilder.movies(
             [.init(kind: .digital, date: date, regionCode: "US")],
@@ -126,7 +128,7 @@ final class MacHomeBrowseTests: XCTestCase {
             XCTAssertFalse(text.contains("1997"), text)
             switch style {
             case nil: XCTAssertEqual(height, 210, accuracy: 1)
-            case .featured: XCTAssertEqual(height, 315, accuracy: 1)
+            case .featured: XCTAssertEqual(height, 280 / CollectionSection.CardStyle.featured.macAspect, accuracy: 1)
             case .poster: XCTAssertGreaterThan(height, 420)
             case .landscape: XCTAssertGreaterThan(height, 157.5)
             }
@@ -268,7 +270,8 @@ final class MacHomeBrowseTests: XCTestCase {
             window.contentView = host
             try await wait { host.layoutSubtreeIfNeeded(); return height > 0 }
             let count: CGFloat = width == 214 ? 1 : 2
-            let expected = (width - 12 * (count - 1)) / count
+            let poster = MacRailLayout(width: width, scale: 1, gap: 12)
+            let expected = (width - poster.cardWidth / 4) / count - 12
             XCTAssertEqual(height, expected * 0.75, accuracy: 1)
         }
     }
@@ -293,13 +296,45 @@ final class MacHomeBrowseTests: XCTestCase {
         XCTAssertTrue(root.upcoming.homeReleases(now: date).upcoming.isEmpty)
         XCTAssertEqual(root.upcoming.visibleReleases, releases)
         let window = offscreenWindow(size: .init(width: 820, height: 560))
-        let host = NSHostingView(rootView: NavigationStack { MacUpcomingPage(library: root) }
-            .environment(session).macAppearance(root.viewer.appearance))
+        let host = NSHostingView(rootView: NavigationStack {
+            MacUpcomingPage(library: root).background(Color.teal)
+        }.environment(session).macAppearance(root.viewer.appearance))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
         try await wait { host.layoutSubtreeIfNeeded(); return !host.subviews.isEmpty }
         try capture(host, "Upcoming")
+        let busy = releases + (1...3).flatMap { index in
+            UpcomingReleaseBuilder.movies(
+                [.init(kind: .digital, date: date, regionCode: "US")],
+                for: MediaItem(id: "film\(index)", title: "Film \(index)", kind: .movie, allowsTitleBasedMetadataMatching: false),
+                interests: [.watchlist], regionCode: "US"
+            )
+        }
+        await root.upcoming.refresh(scope: root.releaseScope, namespace: root.viewer.namespace, force: true, isCurrent: { true }) {
+            UpcomingFeedSnapshot(releases: busy)
+        }
+        XCTAssertEqual(root.upcoming.visibleReleases.count, 4)
+        root.upcoming.layout = .month
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: XCTUnwrap(renderedShelf(host).cgImage)).perform([request])
+            let text = request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
+            return text.contains(date.formatted(.dateTime.month(.wide).year()))
+                && text.contains("Film 1") && text.contains("Film 3")
+        }
+        let frame = try renderedShelf(host)
+        var tinted = 0
+        for row in 30..<80 {
+            for column in 10..<55 {
+                let pixel = try XCTUnwrap(frame.colorAt(x: column * frame.pixelsWide / 100,
+                                                        y: row * frame.pixelsHigh / 100)?.usingColorSpace(.sRGB))
+                if pixel.greenComponent - pixel.redComponent > 0.2 { tinted += 1 }
+            }
+        }
+        XCTAssertGreaterThan(tinted, 50 * 45 * 3 / 4)
+        try capture(host, "Upcoming Month")
         XCTAssertNil(session.player)
     }
 
@@ -523,6 +558,9 @@ final class MacHomeBrowseTests: XCTestCase {
         root.liveTV = .init(status: .available, channelCount: 1)
         second.liveTV = .init(status: .available, channelCount: 1)
         XCTAssertEqual(root.liveTVAccounts.map(\.account.userID), ["first", "second"])
+        let liveRows = try XCTUnwrap(MacNavigationPlan(library: root).shortcuts[NavigationLibraryLayout.liveTVKey]?.rows)
+        XCTAssertTrue(liveRows.allSatisfy { $0.title == nil }, "Every row should say Live TV")
+        XCTAssertEqual(liveRows.map(\.source), [root.sourceLabel, second.sourceLabel])
         root.loaded = true
         root.hero.settings.isEnabled = false
         session.liveBuffer = .tenSeconds
@@ -573,7 +611,6 @@ final class MacHomeBrowseTests: XCTestCase {
         let ready = try XCTUnwrap(catalog.snapshot.channels.first?.route)
         let preview = try await open(early[0])
         XCTAssertTrue(catalog.loading)
-        // Close before presenting video so Recent doesn't change the configured order.
         session.closePlayer()
         await preview.stop()?.value
         gate.continuation.finish()
@@ -593,7 +630,6 @@ final class MacHomeBrowseTests: XCTestCase {
         session.closePlayer()
         await player.stop()?.value
         let recent = try await visible(["Meadow", "Harbor"])
-        // Withdraw authority before the view receives the change, then click the still-mounted card.
         XCTAssertNil(session.failure)
         try root.viewer.liveTVSuppression.setSuppressed(true, accountID: second.account.id)
         try click(window, at: recent[0])
@@ -613,7 +649,6 @@ final class MacHomeBrowseTests: XCTestCase {
     private func playerControl(in node: Any, depth: Int = 0, matching matches: (AnyObject) -> Bool) -> AnyObject? {
         guard depth < 16 else { return nil }
         let element = node as AnyObject
-        // Exclude channel-row menus when looking for the picker's own controls.
         if element.accessibilityRole?() == .outline || element.accessibilityRole?() == .table { return nil }
         if matches(element) { return element }
         for child in element.accessibilityChildren?() ?? [] {
@@ -945,8 +980,6 @@ final class MacHomeBrowseTests: XCTestCase {
 
     private func checkPictures(_ window: NSWindow, _ name: String, _ pictures: [(Int, Int, Int)],
                                line: UInt = #line) async throws {
-        // The 160 × 90 fixture has a moving stripe over its color bars. Sample a strip
-        // below the timecode, so one obscured pixel can't hide a playing picture.
         let deadline = ContinuousClock.now + .seconds(4)
         while true {
             let image = try await compositedFixture(window)
@@ -975,6 +1008,63 @@ final class MacHomeBrowseTests: XCTestCase {
                 return
             }
         }
+    }
+
+    func testHomeReservesContinueWatchingWhileHistoryIsPending() async throws {
+        let gate = AsyncStream.makeStream(of: Void.self)
+        let server = try LoopbackHTTPServer { request in
+            if request.target.contains("/Resume") {
+                for await _ in gate.stream { break }
+                return .json("""
+                {"Items":[{"Id":"orbit","Name":"Orbit","Type":"Movie","RunTimeTicks":36000000000,
+                "UserData":{"PlaybackPositionTicks":1200000000,"PlayedPercentage":3,"Played":false}}],"TotalRecordCount":1}
+                """)
+            }
+            if request.target.contains("/Latest") {
+                return .json(#"[{"Id":"first","Name":"First Light","Type":"Movie"}]"#)
+            }
+            return .json(#"{"Items":[],"TotalRecordCount":0}"#)
+        }
+        addTeardownBlock { gate.continuation.finish(); await server.stop() }
+        let session = try session(at: await server.start(), users: ["viewer"])
+        let root = try XCTUnwrap(session.library)
+        defer { root.deactivate() }
+        root.hero.settings.isEnabled = false
+        let choices = MacHome.choices(for: root)
+        let enabled: [HomeRowID] = [.global(.continueWatching), .global(.recentlyAdded)]
+        root.home.applyRows(.init(enabled: enabled, disabled: choices.map(\.id).filter { !enabled.contains($0) }), choices: choices)
+        let refresh = Task { await root.refresh() }
+        defer { gate.continuation.finish(); refresh.cancel() }
+        let (window, _) = mount(root, session: session)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        func rails(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView, scroll.bounds.height < 400 { return [scroll] }
+            return view.subviews.flatMap { rails($0) }
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return !root.recent.isEmpty && root.pendingHomeFeeds.contains(.continueWatching) && rails(host).count == 2
+        }
+        let pending = root.homePresentations(saved: [], loadingRows: root.pendingHomeFeeds)
+        guard case let .home(row) = pending.first(where: { $0.id == enabled[0] })?.source else {
+            return XCTFail("Missing history placeholder")
+        }
+        XCTAssertGreaterThan(row.loadingPlaceholderCount, 0)
+        try capture(host, "Home-Pending")
+        let before = rails(host).map { $0.convert($0.bounds, to: host).midY }.sorted()
+        gate.continuation.finish()
+        await refresh.value
+        XCTAssertEqual(root.continuing.first?.id, "orbit")
+        XCTAssertFalse(root.pendingHomeFeeds.contains(.continueWatching))
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return rails(host).count == 2 && rails(host).allSatisfy { ($0.documentView?.bounds.width ?? 0) <= $0.bounds.width }
+        }
+        try capture(host, "Home-Ready")
+        let after = rails(host).map { $0.convert($0.bounds, to: host).midY }.sorted()
+        XCTAssertEqual(after.count, 2)
+        for (old, new) in zip(before, after) { XCTAssertEqual(old, new, accuracy: 1) }
     }
 
     func testMountedSeeAllOpensTheWholeNamedRowAndPopsBack() async throws {
@@ -1039,6 +1129,7 @@ final class MacHomeBrowseTests: XCTestCase {
                 .navigationDestination(for: MacTitleRoute.self) { route in
                     if let owner = root.source(route.item.sourceAccountID) {
                         MacDetail(library: owner, item: route.item)
+                            .environment(\.accessibilityEnabled, true)
                     }
                 }
         }.environment(\.macBrowserPath, binding).background { MacPageBackground() }
@@ -1140,8 +1231,12 @@ final class MacHomeBrowseTests: XCTestCase {
                 let requests = await server.requests.dropFirst(before)
                 return path.value.count == 2 && requests.contains { $0.target.contains("SpecialFeatures") }
             }
+            let hero = MacHero.detailHeight(width: host.bounds.width, viewport: host.bounds.height)
+            let y = window.frame.maxY - hero + 24 + MacPageLayout.headerHeight / 2
+            try await wait { heroControlFrame("detail-watchlist", in: host, screenY: y)?.isEmpty == false }
             try capture(host, reject ? "Watchlist-RejectedDetail" : "Watchlist-Detail")
-            try tap(MacDetail.pageInset + 174, MacHero.detailHeight(width: host.bounds.width, viewport: host.bounds.height) - 42)
+            let button = try XCTUnwrap(heroControlFrame("detail-watchlist", in: host, screenY: y))
+            try click(window, at: window.convertPoint(fromScreen: .init(x: button.midX, y: button.midY)))
             try await wait {
                 await server.requests.dropFirst(before).contains { $0.target.contains("/FavoriteItems/42") }
             }

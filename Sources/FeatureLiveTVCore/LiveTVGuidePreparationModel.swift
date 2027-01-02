@@ -3,7 +3,6 @@ import CoreNetworking
 import Foundation
 import Observation
 
-/// Owns explicitly requested guide work beyond the setup/source sheet's lifetime.
 @MainActor
 @Observable
 public final class LiveTVGuidePreparationModel {
@@ -66,10 +65,16 @@ public final class LiveTVGuidePreparationModel {
     }
 
     public func start(accountID: String, refresh: Bool = false) {
-        guard tasks[accountID] == nil else { return }
         guard let context = resolver(accountID), context.kind == .iptv else {
             PlozzLog.app.error("Guide preparation rejected outside an authorized IPTV account")
             return
+        }
+        if let existingTask = tasks[accountID] {
+            guard authorizations[accountID] != context.authorizationID else { return }
+            existingTask.cancel()
+            tasks[accountID] = nil
+            requests[accountID] = nil
+            authorizations[accountID] = nil
         }
         let request = UUID()
         requests[accountID] = request
@@ -174,7 +179,7 @@ public final class LiveTVGuidePreparationModel {
             guard isCurrent(context, request: request) else { return }
             try Task.checkCancellation()
             let channels = context.provider.usesPerChannelLiveTVGuide
-                ? Array(catalog.prefix(LiveTVPrototypeImportModel.serverGuideWarmupChannelLimit)) : catalog
+                ? Array(catalog.prefix(LiveTVImportModel.serverGuideWarmupChannelLimit)) : catalog
             statuses[id]?.channelCount = channels.count
             let from = clock()
             let to = from.addingTimeInterval(6 * 3_600)

@@ -12,12 +12,13 @@ struct MacDetailInformation: View {
     var horizontalInset: CGFloat = MacDetail.pageInset
     @Environment(\.macBrowserPath) private var path
     @Environment(\.plozzShowsContentRatings) private var showsContentRatings
+    @Environment(\.detailInformationRatings) private var detailInformationRatings
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     var ratings: [ExternalRating] {
         guard !spoilers.shouldHideRatings(for: item), !spoilers.shouldHideText(for: item) else { return [] }
-        return MacHeroBadges.visibleRatings(item.ratings.sorted { $0.sortRank < $1.sortRank })
+        return MacHeroBadges.visibleRatings(detailInformationRatings ?? item.ratings.sorted { $0.sortRank < $1.sortRank })
     }
 
     var guidance: FamilyGuidanceSummary? {
@@ -45,29 +46,19 @@ struct MacDetailInformation: View {
                     }
                     if !scores.isEmpty || guidance != nil {
                         section("Ratings") {
-                            if !scores.isEmpty {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112 * scale), spacing: 10,
-                                                            alignment: .topLeading)], spacing: 10) {
-                                    ForEach(scores) { score in
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            Text(verbatim: score.displayName).font(.subheadline).foregroundStyle(.secondary)
-                                            if score.providerDisplay != nil && score.source != .tmdb {
-                                                Text(verbatim: score.displayValue).font(.headline)
-                                            } else {
-                                                MacHeroScore(score: score, scale: scale).font(.headline)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(12)
-                                        .background(.quaternary, in: CardGeometry.card)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityLabel("\(score.displayName) rating \(score.displayValue)")
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136 * scale), spacing: 10,
+                                                        alignment: .topLeading)], spacing: 10) {
+                                ForEach(scores) { score in
+                                    MacRatingTile(name: score.ratingName(), scale: scale) {
+                                        MacHeroScore(score: score, scale: scale, showsProviderName: false)
                                     }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(score.ratingAccessibilityLabel)
                                 }
-                            }
-                            if let guidance {
-                                MacFamilyGuidanceTile(item: guidanceItem, summary: guidance)
-                                    .id(item.stablePresentationID)
+                                if let guidance {
+                                    MacFamilyGuidanceTile(item: guidanceItem, summary: guidance, scale: scale)
+                                        .id(item.stablePresentationID)
+                                }
                             }
                         }
                     }
@@ -114,6 +105,23 @@ struct MacDetailInformation: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+}
+
+struct MacRatingTile<Value: View>: View {
+    let name: Text
+    let scale: CGFloat
+    @ViewBuilder let value: Value
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            name.font(.subheadline).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.85)
+            value.font(.headline).frame(minHeight: RatingSourceMetrics.regularSize * scale)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.quaternary, in: CardGeometry.card)
     }
 }
 #endif

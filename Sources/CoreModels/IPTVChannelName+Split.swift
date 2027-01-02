@@ -1,28 +1,7 @@
 import Foundation
 
 extension IPTVChannelName {
-    /// The displayed name and the tags a provider wrote into a channel name.
-    ///
-    /// One documented rule set, applied to `cleaned(_:)` of the name with superscripts folded to ASCII:
-    /// - **Prefix.** A leading upper-case ISO 3166 country code (`UK` means `GB`), optionally followed by an
-    ///   ISO 639-1 language code, ended by `:` or ` |` (`CA EN:`, `CA:`, `CA|`, `|FR|`), becomes `.country`
-    ///   and `.language` tags and leaves the name. Both codes must validate, otherwise the prefix stays
-    ///   (`AB: News`). A prefix that would leave nothing stays.
-    /// - **Trailing descriptors.** Words at the end that are feed descriptors (`HD FHD UHD 4K 8K HDR RAW BK BACKUP`,
-    ///   `NNfps`, `NNNp`, brackets allowed, `HD/RAW` joined by `/`, including bracketed descriptors glued to the end of a word
-    ///   such as `REGINA(HD)`) become tags and leave the name.
-    ///   `SD`, codecs (`HEVC H264 H265`) and unmapped `NNNp` sizes leave the name without a tag.
-    ///   Bare numbers and `+1` stay, so `CHANNEL 4` is intact. The name is never emptied.
-    /// - **Trailing feed annotations & glued HD.** On a country-prefixed name, a trailing `(R)` or a redundant 2-letter
-    ///   `(CC)`/`(LL)` repeating the row's own country or language prefix (separated or glued, such as `CP24 HD (R)`,
-    ///   `CMT SD (CA)`, `EMCI TV (FR)`, `CTV2 LONDON HD(R)`) leaves the name so any preceding descriptor is also parsed.
-    ///   An attached uppercase `HD` is recognized only after a substantial word in a multiword, country-prefixed name.
-    ///   Short or uncorroborated endings and unrelated parentheticals stay in the name.
-    /// - Tags are ordered country, language, then descriptors as written; duplicates are dropped.
-    ///
-    /// The tags do not depend on the clean-names setting: callers choose whether to show `name`.
     public static func split(_ name: String) -> (name: String, tags: [IPTVChannelTag]) {
-        // The ASCII path reads the cleaned bytes directly; both paths then share `splitCleaned`.
         if let result = cleanedASCII(name, splitCleaned) { return result }
         let withoutUltraBadge = name.contains("\u{1D41}\u{1D38}\u{1D40}\u{1D3F}\u{1D2C}")
             ? name.replacingOccurrences(of: " \u{1D41}\u{1D38}\u{1D40}\u{1D3F}\u{1D2C}", with: "")
@@ -36,7 +15,6 @@ extension IPTVChannelName {
     private static func splitCleaned(_ bytes: UnsafeBufferPointer<UInt8>) -> (name: String, tags: [IPTVChannelTag]) {
         var end = bytes.count
         var descriptors: [IPTVChannelTag] = []
-        // Trailing descriptors and annotations, scanned from the end.
         while true {
             while end > 0, bytes[end - 1] == 0x20 { end -= 1 }
             var wordStart = end
@@ -50,7 +28,6 @@ extension IPTVChannelName {
                 end = spaced.newEnd
             } else if wordStart > 0, !descriptors.isEmpty, end - wordStart == 1, bytes[wordStart] == 0x26,
                       precedingWordIsDescriptor(bytes, before: wordStart) {
-                // `&` joining two trailing feed descriptors (`4K & 3840P`): drop the conjunction so the preceding descriptor peels next.
                 end = wordStart
             } else if let trailing = trailingBracketedEnd(bytes, wordStart, end) {
                 descriptors.append(contentsOf: trailing.tags.reversed())
@@ -69,8 +46,6 @@ extension IPTVChannelName {
         return (String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<end]), as: UTF8.self), tags)
     }
 
-    /// A trailing `<N> FPS` pair (`50 FPS`, `60 FPS`), returning the start of `<N>` and `.fps(N)`.
-    /// Never empties the name (`prevStart > 0`).
     private static func trailingSpacedFPS(
         _ bytes: UnsafeBufferPointer<UInt8>, _ wordStart: Int, _ end: Int
     ) -> (newEnd: Int, tag: IPTVChannelTag)? {
@@ -102,18 +77,12 @@ extension IPTVChannelName {
         return prevStart > 0 && prevStart < prevEnd && descriptor(in: bytes, prevStart, prevEnd) != nil
     }
 
-    /// A trailing bracketed group at the end of `wordStart..<end`:
-    /// - a glued feed descriptor (`CBC REGINA(HD)`, `STATION[4K]`), where `open > wordStart`;
-    /// - a trailing `(R)` or redundant `(CC)`/`(LL)` matching the row's own country or language prefix
-    ///   (`CP24 HD (R)`, `CMT SD (CA)`, `EMCI TV (FR)`, `CTV2 LONDON HD(R)`, `SHOWCASE(R)`).
-    /// Never empties the name.
     private static func trailingBracketedEnd(
         _ bytes: UnsafeBufferPointer<UInt8>, _ wordStart: Int, _ end: Int
     ) -> (newEnd: Int, tags: [IPTVChannelTag])? {
         let close = bytes[end - 1]
         guard close == 0x29 || close == 0x5D else { return nil }
         let wantedOpen: UInt8 = close == 0x29 ? 0x28 : 0x5B
-        // Scan back for the matching opener (allowing multi-word tags like `[NOT 24/7]`, `(LOW BIT)`, `(WEB 720P)`).
         var open = end - 2
         while open >= 0, bytes[open] != wantedOpen {
             if bytes[open] == close { return nil }
@@ -131,24 +100,22 @@ extension IPTVChannelName {
             }
         }
         guard open >= wordStart else { return nil }
-        // Glued bracketed descriptor (e.g. `REGINA(HD)`): a full-word `(HD)` was already handled by `descriptor(in:)`.
         if open > wordStart, let found = descriptor(in: bytes, innerStart, innerEnd) {
             return (open, found)
         }
-        // Country-prefixed feed annotations: a single uppercase letter `(A)`–`(Z)` (source/relay tag such as `(R)`, `(D)`, `(H)`, `(A)`)
-        // or a 2-letter code repeating the row's own country or language tag.
         let innerLen = innerEnd - innerStart
         guard close == 0x29, innerLen == 1 || innerLen == 2 else { return nil }
         var nameStart = 0
         let prefixTags = parsePrefix(bytes, end: end, start: &nameStart)
         guard !prefixTags.isEmpty, nameStart < open else { return nil }
         if innerLen == 1 {
-            return (0x41...0x5A).contains(bytes[innerStart]) ? (open, []) : nil
+            let marksSupplier = bytes[innerStart] == 0x52 || open > wordStart || prefixTags.contains { $0.country == "US" || $0.country == "CA" }
+            return marksSupplier && (0x41...0x5A).contains(bytes[innerStart]) ? (open, []) : nil
         }
         let b0 = bytes[innerStart], b1 = bytes[innerStart + 1]
         guard b0 >= 0x41, b0 <= 0x5A, b1 >= 0x41, b1 <= 0x5A else { return nil }
         var code = UInt16(b0) << 8 | UInt16(b1)
-        if code == 0x554B { code = 0x4742 } // UK -> GB
+        if code == 0x554B { code = 0x4742 }
         for tag in prefixTags {
             if let existing = tag.country ?? tag.language, pairKey(existing) == code {
                 return (open, [])
@@ -157,8 +124,6 @@ extension IPTVChannelName {
         return nil
     }
 
-    /// Glued suffixes are inherently ambiguous. Require a tagged multiword name and a substantial
-    /// final word: do not split a short call sign, an untagged name, or an ambiguous FHD/UHD ending.
     private static func hasAttachedHD(_ bytes: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> Bool {
         let suffix = end - 2
         guard suffix - start >= 5, suffix - start <= 64, bytes[suffix] == 0x48,
@@ -176,9 +141,6 @@ extension IPTVChannelName {
         return true
     }
 
-    // MARK: Superscripts
-
-    /// `name` with superscript and modifier letters, digits and brackets replaced by ASCII; `name` itself when it has none.
     public static func foldingSuperscripts(_ name: String) -> String {
         guard name.utf8.contains(where: { $0 >= 0x80 }) else { return name }
         var folded = String.UnicodeScalarView()
@@ -194,14 +156,12 @@ extension IPTVChannelName {
         return changed ? String(folded) : name
     }
 
-    /// Capitals fold to upper case and lower-case forms to lower case.
     private static let superscriptASCII: [UInt32: UInt8] = {
         var table: [UInt32: UInt8] = [:]
         let upper: [(UInt32, Character)] = [
             (0x1D2C, "A"), (0x1D2E, "B"), (0x1D30, "D"), (0x1D31, "E"), (0x1D33, "G"), (0x1D34, "H"), (0x1D35, "I"),
             (0x1D36, "J"), (0x1D37, "K"), (0x1D38, "L"), (0x1D39, "M"), (0x1D3A, "N"), (0x1D3C, "O"), (0x1D3E, "P"),
             (0x1D3F, "R"), (0x1D40, "T"), (0x1D41, "U"), (0x2C7D, "V"), (0x1D42, "W"),
-            // Latin Small Capitals used in quality badges (`ʜᴅ`, `sᴅ`, `ꜰʜᴅ`, `ᴜʜᴅ`, `ᴅᴇ`).
             (0x029C, "H"), (0x1D05, "D"), (0xA730, "F"), (0x1D1C, "U"), (0x1D07, "E")
         ]
         let lower: [(UInt32, Character)] = [
@@ -220,14 +180,11 @@ extension IPTVChannelName {
         return table
     }()
 
-    // MARK: Trailing descriptors
-
     private enum Descriptor {
         case tag(IPTVChannelTag)
         case dropped
     }
 
-    /// Up to eight upper-case bytes packed into an integer; `nil` for longer or non-ASCII input.
     private static func packed(_ bytes: UnsafeBufferPointer<UInt8>, _ lower: Int, _ upper: Int) -> UInt64? {
         guard upper - lower <= 8 else { return nil }
         var value: UInt64 = 0
@@ -243,20 +200,20 @@ extension IPTVChannelName {
 
     private static func namedDescriptor(_ key: UInt64) -> Descriptor? {
         switch key {
-        case 0x4844: .tag(.hd)             // HD
-        case 0x464844: .tag(.fhd)          // FHD
-        case 0x554844: .tag(.uhd)          // UHD
-        case 0x344B: .tag(.k4)             // 4K
-        case 0x384B: .tag(.k8)             // 8K
-        case 0x484452, 0x4844523130: .tag(.hdr) // HDR, HDR10
-        case 0x524157: .tag(.raw)          // RAW
-        case 0x424B, 0x4241434B5550: .tag(.backup) // BK, BACKUP
-        case 0x5344,                       // SD
-             0x48455643,                   // HEVC
-             0x48323634, 0x48323635,       // H264, H265
-             0x482E323634, 0x482E323635,   // H.264, H.265
-             0x564950,                     // VIP
-             0x4C51:                       // LQ
+        case 0x4844: .tag(.hd)
+        case 0x464844: .tag(.fhd)
+        case 0x554844: .tag(.uhd)
+        case 0x344B: .tag(.k4)
+        case 0x384B: .tag(.k8)
+        case 0x484452, 0x4844523130: .tag(.hdr)
+        case 0x524157: .tag(.raw)
+        case 0x424B, 0x4241434B5550: .tag(.backup)
+        case 0x5344,
+             0x48455643,
+             0x48323634, 0x48323635,
+             0x482E323634, 0x482E323635,
+             0x564950,
+             0x4C51:
             .dropped
         default: nil
         }
@@ -264,7 +221,7 @@ extension IPTVChannelName {
 
     private static let droppedBracketAnnotations: Set<String> = [
         "NOT 24/7", "GEO-BLOCKED", "OFFLINE", "OVERLAY-SUB", "DVB-SUB", "MULTI-AUDIO", "MULTI-SUB",
-        "SAT", "KABEL", "CABLE", "MOBILE", "MOBIL", "LOW BIT", "LOWBIT", "WEB 1080", "WEB 720P"
+        "SAT", "KABEL", "CABLE", "MOBILE", "MOBIL", "LOW BIT", "LOWBIT", "WEB 1080", "WEB 1080P", "WEB 720", "WEB 720P"
     ]
 
     private static func isDigit(_ byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
@@ -285,7 +242,6 @@ extension IPTVChannelName {
         }
         let length = upper - lower
         func upperByte(_ index: Int) -> UInt8 { bytes[index] & 0xDF }
-        // Trailing `+` on resolution descriptors (`HD+`, `FHD+`, `UHD+`, `4K+`, `8K+`), never on brand names (`FX+`, `TV3+`).
         if length >= 3, bytes[upper - 1] == 0x2B, let baseKey = packed(bytes, lower, upper - 1) {
             switch baseKey {
             case 0x4844: return .tag(.hd)
@@ -296,7 +252,6 @@ extension IPTVChannelName {
             default: break
             }
         }
-        // Numbered backup tags (`BK1`..`BK9`, `(BK2)`, `⁽ᴮᴷ²⁾`).
         if length == 3, upperByte(lower) == 0x42, upperByte(lower + 1) == 0x4B, isDigit(bytes[lower + 2]) {
             return .tag(.backup)
         }
@@ -317,17 +272,14 @@ extension IPTVChannelName {
         return nil
     }
 
-    /// The tags of one trailing word, `nil` when it is not a descriptor. Balanced brackets (`(...)`, `[...]`) and `/` joins are allowed.
     private static func descriptor(in raw: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> [IPTVChannelTag]? {
         var lower = start
         var upper = end
-        // Asterisk-wrapped multi-track tags (`*MULTI*`, `*MULTI-SUB*`, `*MULTI-AUDIO*`).
         if upper - lower >= 7, raw[lower] == 0x2A, raw[upper - 1] == 0x2A {
             let inner = String(decoding: raw[(lower + 1)..<(upper - 1)], as: UTF8.self).uppercased()
             if inner == "MULTI" || inner == "MULTI-SUB" || inner == "MULTI-AUDIO" { return [] }
             return nil
         }
-        // Only strip matching bracket pairs so a lone trailing `)` in `(WEB 720P)` never splits the parenthetical.
         while lower + 1 < upper {
             let open = raw[lower], close = raw[upper - 1]
             if (open == 0x28 && close == 0x29) || (open == 0x5B && close == 0x5D) {
@@ -338,9 +290,8 @@ extension IPTVChannelName {
             }
         }
         guard upper > lower, upper - lower <= 24 else { return nil }
-        // Most trailing words are plain words; only these first letters can start a descriptor.
         switch raw[lower] & 0xDF {
-        case 0x48, 0x46, 0x55, 0x52, 0x42, 0x53, 0x56, 0x4C: break // H F U R B S V L
+        case 0x48, 0x46, 0x55, 0x52, 0x42, 0x53, 0x56, 0x4C: break
         default: guard isDigit(raw[lower]) else { return nil }
         }
         var tags: [IPTVChannelTag] = []
@@ -357,9 +308,6 @@ extension IPTVChannelName {
         return tags
     }
 
-    // MARK: Prefix
-
-    /// Two ASCII letters packed as `first << 8 | second`, upper-cased.
     static func pairKey(_ code: String) -> UInt16? {
         let bytes = Array(code.utf8)
         guard bytes.count == 2 else { return nil }
@@ -368,7 +316,6 @@ extension IPTVChannelName {
     static let regionCodes: Set<UInt16> = Set(Locale.Region.isoRegions.compactMap { pairKey($0.identifier) })
     static let languageCodes: Set<UInt16> = Set(Locale.LanguageCode.isoLanguageCodes.compactMap { pairKey($0.identifier) })
 
-    /// Sets `start` past a valid country (and language) prefix and returns its tags.
     private static func parsePrefix(_ bytes: UnsafeBufferPointer<UInt8>, end: Int, start: inout Int) -> [IPTVChannelTag] {
         func isASCIIUpper(_ b: UInt8) -> Bool { b >= 0x41 && b <= 0x5A }
         func isASCIILetter(_ b: UInt8) -> Bool { (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
@@ -376,15 +323,12 @@ extension IPTVChannelName {
             guard at + 2 <= end, isASCIIUpper(bytes[at]), isASCIIUpper(bytes[at + 1]) else { return nil }
             return UInt16(bytes[at]) << 8 | UInt16(bytes[at + 1])
         }
-        /// Mixed-case `Uk:` prefix (`Uk: ITV Channel Islands`) allowed only when followed immediately by `:` (keeps `Ca: News` untouched).
         func colonPair(_ at: Int) -> UInt16? {
             guard at + 3 <= end, isASCIILetter(bytes[at]), isASCIILetter(bytes[at + 1]), bytes[at + 2] == 0x3A else { return nil }
             let key = UInt16(bytes[at] & 0xDF) << 8 | UInt16(bytes[at + 1] & 0xDF)
             return key == 0x554B ? key : nil
         }
         func text(_ key: UInt16) -> String { String(decoding: [UInt8(key >> 8), UInt8(key & 0xFF)], as: UTF8.self) }
-        /// The index past a `:`, `::`, ` :`, ` |`, or `;` (after uppercase country) delimiter at `at`, with following spaces skipped;
-        /// `nil` when absent or nothing follows.
         func delimiterEnd(_ at: Int, allowSemicolon: Bool = false) -> Int? {
             var index: Int
             if at < end, bytes[at] == 0x3A {
@@ -403,10 +347,9 @@ extension IPTVChannelName {
         }
         let isUpperCountry = upperPair(0) != nil
         guard var country = upperPair(0) ?? colonPair(0) else { return [] }
-        if country == 0x554B { country = 0x4742 } // UK is the common name for GB
+        if country == 0x554B { country = 0x4742 }
         guard regionCodes.contains(country) else { return [] }
         if var next = delimiterEnd(2, allowSemicolon: isUpperCountry) {
-            // Strip a doubled identical country prefix (`UK: UK: SKY ONE`).
             if let dupRaw = upperPair(next) ?? colonPair(next) {
                 let dup = dupRaw == 0x554B ? 0x4742 : dupRaw
                 if dup == country, let afterDup = delimiterEnd(next + 2) {

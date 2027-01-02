@@ -3,29 +3,30 @@ import CoreSecureStore
 import Foundation
 import MetadataKit
 import os
+#if canImport(Security)
+import Security
+#endif
 
-/// The one place the app composes its TMDB access: the bundled token or proxy, overridden by the
-/// household key the user entered in Settings. Every runtime reads it through here.
 public enum MetadataAccessRuntime {
     private struct CachedHouseholdToken: Sendable {
         var revision: UInt64
         var token: String?
+        var expires: ContinuousClock.Instant?
     }
 
+    private static let transientErrorLifetime: Duration = .seconds(30)
     private static let cachedToken = OSAllocatedUnfairLock<CachedHouseholdToken?>(initialState: nil)
 
-    /// Returns the active metadata config using an in-memory cache of the household Keychain token
-    /// keyed by `TMDBUserKeyStore.mutationRevision`, so saving/removing a key in Settings takes
-    /// effect immediately without issuing repeated synchronous Keychain IPC calls on the main thread.
     public static func currentConfig() -> MetadataProviderConfig {
         let revision = TMDBUserKeyStore.mutationRevision
-        if let cached = cachedToken.withLock({ $0 }), cached.revision == revision {
+        if let cached = cachedToken.withLock({ $0 }), cached.revision == revision,
+           cached.expires.map({ ContinuousClock.now < $0 }) ?? true {
             return MetadataProviderConfig.resolved().withUserToken(cached.token)
         }
-        let token = householdKeyStore.load()
+        let (token, expires) = readHouseholdToken(from: householdSecureStore)
         cachedToken.withLock { box in
             if TMDBUserKeyStore.mutationRevision == revision {
-                box = CachedHouseholdToken(revision: revision, token: token)
+                box = CachedHouseholdToken(revision: revision, token: token, expires: expires)
             }
         }
         return MetadataProviderConfig.resolved().withUserToken(token)
@@ -35,7 +36,23 @@ public enum MetadataAccessRuntime {
         base.withUserToken(keyStore.load())
     }
 
-    private static var householdKeyStore: TMDBUserKeyStore {
-        TMDBUserKeyStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
+    static func readHouseholdToken(from store: any SecureStoring) -> (token: String?, expires: ContinuousClock.Instant?) {
+        do {
+            let raw = try store.readString(for: TMDBUserKeyStore.account)
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = trimmed?.isEmpty == false ? trimmed : nil
+            return (token, nil)
+        } catch {
+            #if canImport(Security)
+            if case KeychainError.unexpectedStatus(let status) = error, status == errSecInteractionNotAllowed {
+                return (nil, ContinuousClock.now + transientErrorLifetime)
+            }
+            #endif
+            return (nil, nil)
+        }
+    }
+
+    private static var householdSecureStore: KeychainStore {
+        KeychainStore(service: "com.plozz.app.household")
     }
 }

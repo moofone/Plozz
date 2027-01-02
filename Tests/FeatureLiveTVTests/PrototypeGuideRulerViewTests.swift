@@ -55,7 +55,7 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         let labels = shownLabels(makeRuler())
         XCTAssertGreaterThanOrEqual(labels.count, 3, "\(labels)")
         let first = try XCTUnwrap(labels.first)
-        XCTAssertEqual(first.frame.minX, 210 + 197.5 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        XCTAssertEqual(first.frame.minX, 210 + 197.5 + LiveTVLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertEqual(labels[1].frame.minX - first.frame.minX, 197.5, accuracy: 0.5)
         XCTAssertNotEqual(first.text, labels[1].text)
     }
@@ -68,7 +68,7 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         // The first shown label now leads at the edge, where labels are left out; the next one is first.
         let lead = try XCTUnwrap(after.first)
         XCTAssertEqual(lead.text, before[1].text)
-        XCTAssertEqual(lead.frame.minX, 210 + 197.5 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        XCTAssertEqual(lead.frame.minX, 210 + 197.5 + LiveTVLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertFalse(after.contains { $0.text == before[0].text })
     }
 
@@ -95,7 +95,7 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         shown.sort { $0.1.maxX > $1.1.maxX }
         let first = try XCTUnwrap(shown.first)
         // The timeline area is 0...790 in RTL; the leading tick is unlabelled, so the next tick's label comes first.
-        XCTAssertEqual(first.1.maxX, 790 - 197.5 - PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        XCTAssertEqual(first.1.maxX, 790 - 197.5 - LiveTVLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertEqual(first.0, shownLabels(makeRuler()).first?.text)
     }
 

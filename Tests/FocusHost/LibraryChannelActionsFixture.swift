@@ -72,7 +72,7 @@ struct LibraryChannelActionsFixture: View {
     }
 
     private var guide: some View {
-        PrototypeGuideRow(
+        LiveTVGuideRow(
             channel: .init(
                 id: "library:fixture", number: 1, name: "Fixture Channel", category: "Plozz",
                 symbol: "tv", accent: 0, source: .plozz, tagline: ""
@@ -83,7 +83,7 @@ struct LibraryChannelActionsFixture: View {
                 libraryItem: Self.item
             )],
             start: now.addingTimeInterval(-60), now: now, width: 1_600,
-            timeline: PrototypeTimelineScroll(), focus: $guideFocus, railActive: false, returnTarget: nil,
+            timeline: LiveTVTimelineScroll(), focus: $guideFocus, railActive: false, returnTarget: nil,
             favorite: false, playing: false, toggleFavorite: {}, tune: {}, details: { _ in },
             controls: {}, top: {}, goToNow: {},
             openLibraryItem: { opened = $0.navigationSubject }
@@ -102,13 +102,16 @@ struct LibraryChannelActionsFixture: View {
                     : .libraryChannel(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, authorizationID: "fixture"),
                 logoURL: nil, makeEngine: { engine }, onPreviousChannel: {}, onNextChannel: {},
                 isFavorite: false, canToggleFavorite: true, onToggleFavorite: {},
-                isExpanded: expanded, usesNativeFullscreen: ToolbarFootageView.requested,
+                isExpanded: expanded, usesNativeFullscreen: ToolbarFootageView.requested
+                    || ProcessInfo.processInfo.arguments.contains("--fullscreen"),
                 isActive: opened == nil, onReturnToGuide: { expanded = false },
                 onMultiview: ToolbarFootageView.requested ? { true } : nil,
                 displayTransitionSettings: {
-                    ToolbarFootageView.requested
+                    var settings = ToolbarFootageView.requested
                         ? PlaybackSettings(fadeOnDynamicRangeChange: false, fadeOnFrameRateChange: false)
                         : .default
+                    if ProcessInfo.processInfo.arguments.contains("--keep-controls") { settings.controlsAutoHide = .never }
+                    return settings
                 },
                 onOpenLibraryItem: { opened = $0.navigationSubject },
                 program: ToolbarFootageView.requested ? .init(title: "Big Buck Bunny", start: now.addingTimeInterval(-240),
@@ -126,8 +129,6 @@ struct LibraryChannelActionsFixture: View {
     }
 }
 
-/// Uses the production overlay and its real FocusState binding. The native owner
-/// can refuse directional geometry, but never sends a recovery or remote input.
 private struct LiveTransportFocusHost: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Owner { Owner() }
     func updateUIViewController(_ controller: Owner, context: Context) {}

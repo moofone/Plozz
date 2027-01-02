@@ -4,8 +4,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// A connected media server need not have Live TV. Checking is read-only;
-/// only an explicit selection adds this account to the profile's guide.
 struct LiveTVAvailableAccountControls: View {
     let choice: LiveTVServerChoice
     let model: LiveTVSourceManagementModel
@@ -70,6 +68,7 @@ struct LiveTVAccountChannels: View {
     let canManage: @MainActor () -> Bool
     @State private var query = ""
     @State private var refresh = 0
+    @State private var listed = LiveTVLongSettingsList.step
 
     private var isAvailable: Bool {
         canManage() && catalog.isPresentationCurrent && catalog.imports.configuration.servers.contains {
@@ -104,8 +103,9 @@ struct LiveTVAccountChannels: View {
                         ContentUnavailableView("No channels", systemImage: "tv")
                     }
                 } else {
-                    SettingsSectionGroup {
-                        ForEach(channels) { channel in
+                    let shown = channels.prefix(listed)
+                    LazyVStack(spacing: SettingsRowMetrics.formRowSpacing) {
+                        ForEach(shown) { channel in
                             SettingsPageLink {
                                 LiveTVChannelSettingsPage(
                                     model: model, channelID: channel.id,
@@ -123,6 +123,9 @@ struct LiveTVAccountChannels: View {
                             }
                             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
                             .accessibilityIdentifier("live-tv-channel-\(channel.id)")
+                            .task(id: channel.id == shown.last?.id) {
+                                if channel.id == shown.last?.id { listed += LiveTVLongSettingsList.step }
+                            }
                         }
                     }
                 }
@@ -141,9 +144,8 @@ struct LiveTVAccountChannels: View {
     }
 }
 
-/// One channel of a source's Channel list: rename it for this profile, or hide it. The same as renaming or hiding it in the guide.
 struct LiveTVChannelSettingsPage: View {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let channelID: String
     let isAvailable: @MainActor () -> Bool
     @State private var name = ""
@@ -152,7 +154,7 @@ struct LiveTVChannelSettingsPage: View {
     var body: some View {
         let channel = model.channel(id: channelID)
         let provider = model.providerName(of: channelID)
-        let isRenamed = model.channelOverrides[channelID]?.name != nil
+        let isRenamed = model.metadataOverride(for: channelID)?.name != nil
         LiveTVSettingsPage(title: "Channel") {
             if let channel {
                 SettingsSectionGroup("Name") {
@@ -164,7 +166,7 @@ struct LiveTVChannelSettingsPage: View {
                         SettingsRowLabel(icon: "checkmark", title: "Save Name")
                     }
                     .buttonStyle(SettingsFocusButtonStyle(size: .contained))
-                    .disabled(name == (model.channelOverrides[channelID]?.name ?? ""))
+                    .disabled(name == (model.metadataOverride(for: channelID)?.name ?? ""))
                     .accessibilityIdentifier("live-tv-channel-name-save")
                     if isRenamed {
                         Button { rename(to: nil) } label: {
@@ -195,13 +197,13 @@ struct LiveTVChannelSettingsPage: View {
                 ContentUnavailableView("Channel unavailable", systemImage: "tv")
             }
         }
-        .onAppear { name = model.channelOverrides[channelID]?.name ?? "" }
+        .onAppear { name = model.metadataOverride(for: channelID)?.name ?? "" }
     }
 
     private func rename(to value: String?) {
         guard isAvailable() else { return }
         failed = !model.renameChannel(channelID, to: value)
-        if !failed { name = model.channelOverrides[channelID]?.name ?? "" }
+        if !failed { name = model.metadataOverride(for: channelID)?.name ?? "" }
     }
 
     private func setShown(_ shown: Bool) {

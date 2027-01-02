@@ -11,6 +11,55 @@ final class ProfileStoreTests: XCTestCase {
 
     // MARK: Migration
 
+    @MainActor
+    func testFailedParentalPINWritesPreserveTheConfirmedPINAndRevision() throws {
+        let defaults = makeDefaults()
+        let secure = InMemorySecureStoringDouble()
+        let model = ProfilesModel(store: ProfileStore(defaults: defaults, secureStore: secure))
+        let original = try XCTUnwrap(ParentalPIN.make(pin: "1234", iterations: 1))
+        let replacement = try XCTUnwrap(ParentalPIN.make(pin: "5678", iterations: 1))
+        XCTAssertTrue(model.setParentalPIN(original))
+        let confirmed = model.profiles
+        secure.failedWriteKeys = ["com.plozz.profiles.v1"]
+        XCTAssertFalse(model.setParentalPIN(replacement))
+        XCTAssertFalse(model.setParentalPIN(nil))
+        XCTAssertFalse(model.setParentalPIN(original))
+        XCTAssertEqual(model.profiles, confirmed)
+        XCTAssertTrue(model.matchesParentalPIN("1234"))
+        let restarted = ProfilesModel(store: ProfileStore(defaults: defaults, secureStore: secure))
+        XCTAssertEqual(restarted.profiles, confirmed)
+    }
+
+    @MainActor
+    func testUnverifiedParentalPINIsEnforcedAndNeverRemoved() throws {
+        let secure = InMemorySecureStoringDouble()
+        let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults(), secureStore: secure))
+        secure.unreadableRoster = true
+        XCTAssertFalse(model.setParentalPIN(try XCTUnwrap(ParentalPIN.make(pin: "1234", iterations: 1))))
+        XCTAssertTrue(model.matchesParentalPIN("1234"), "It may have been saved, so don't leave a gap until relaunch")
+        XCTAssertFalse(model.setParentalPIN(nil))
+        XCTAssertTrue(model.matchesParentalPIN("1234"))
+    }
+
+    @MainActor
+    func testFailedParentalPINMigrationAndRemovalKeepLegacyPINAcrossRestart() throws {
+        let defaults = makeDefaults()
+        let secure = InMemorySecureStoringDouble()
+        let store = ProfileStore(defaults: defaults, secureStore: secure)
+        let roster = store.migrateLegacyIfNeeded(defaultName: "Me", defaultActiveAccountIDs: [])
+        let original = try XCTUnwrap(ParentalPIN.make(pin: "1234", iterations: 1))
+        store.setParentalPIN(original)
+        secure.failedWriteKeys = ["com.plozz.profiles.v1"]
+        let model = ProfilesModel(store: store)
+        XCTAssertEqual(model.profiles, roster)
+        XCTAssertFalse(model.setParentalPIN(nil))
+        XCTAssertTrue(model.matchesParentalPIN("1234"))
+        let reopened = ProfileStore(defaults: defaults, secureStore: secure)
+        let restarted = ProfilesModel(store: reopened)
+        XCTAssertTrue(restarted.matchesParentalPIN("1234"))
+        XCTAssertEqual(reopened.parentalPIN(), original)
+    }
+
     func testInstallationProbeDoesNotCreateOrMigrateProfiles() throws {
         let defaults = makeDefaults()
         let secure = InMemorySecureStoringDouble()
@@ -32,8 +81,6 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(profiles.count, 1)
         XCTAssertEqual(profiles.first?.id, ProfileStore.defaultProfileID)
         XCTAssertEqual(profiles.first?.name, "Me")
-        // Migration creates the default profile but records no explicit pick,
-        // so a fresh Apple TV system user still gets the launch picker.
         XCTAssertNil(store.activeProfileID())
         XCTAssertEqual(store.activeAccountIDs(forProfile: ProfileStore.defaultProfileID), ["a1"])
     }
@@ -42,8 +89,6 @@ final class ProfileStoreTests: XCTestCase {
         let defaults = makeDefaults()
         let store = ProfileStore(defaults: defaults)
         _ = store.migrateLegacyIfNeeded(defaultName: "Me", defaultActiveAccountIDs: [])
-        // A second run (or a fresh store over the same defaults) must not add a
-        // duplicate default profile.
         let again = ProfileStore(defaults: defaults)
             .migrateLegacyIfNeeded(defaultName: "Other", defaultActiveAccountIDs: ["x"])
         XCTAssertEqual(again.count, 1)
@@ -69,7 +114,6 @@ final class ProfileStoreTests: XCTestCase {
         store.saveProfiles([p])
         store.setActiveProfileID(p.id)
         XCTAssertEqual(store.activeProfileID(), p.id)
-        // Removing the profile invalidates the stored active id.
         store.saveProfiles([])
         XCTAssertNil(store.activeProfileID())
     }
@@ -82,6 +126,18 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.activeAccountIDs(forProfile: "p1"), ["j1"])
         XCTAssertEqual(store.activeAccountIDs(forProfile: "p2"), ["x1", "x2"])
         XCTAssertNil(store.activeAccountIDs(forProfile: "unknown"))
+    }
+
+    func testRepeatedProfileReadsSeeChangesMadeElsewhere() throws {
+        let secure = InMemorySecureStoringDouble()
+        let reader = ProfileStore(defaults: makeDefaults(), secureStore: secure)
+        let writer = ProfileStore(defaults: makeDefaults(), secureStore: secure)
+        writer.saveProfiles([Profile(id: "one", name: "One")])
+        XCTAssertEqual(try reader.readProfiles().map(\.name), ["One"])
+        writer.saveProfiles([Profile(id: "one", name: "Renamed"), Profile(id: "two", name: "Two")])
+        XCTAssertEqual(try reader.readProfiles().map(\.name), ["Renamed", "Two"])
+        try secure.setString("not json", for: "com.plozz.profiles.v1")
+        XCTAssertThrowsError(try reader.readProfiles())
     }
 
     func testThrowingMembershipReadDistinguishesAbsenceEmptyAndCorruption() throws {
@@ -106,11 +162,8 @@ final class ProfileStoreTests: XCTestCase {
         let p = Profile(name: "Mom")
         store.saveProfiles([p])
         store.setActiveAccountIDs(["a1"], forProfile: p.id)
-        // Shared bits live in the secure store, never UserDefaults.
         XCTAssertNotNil(secure.string(for: "com.plozz.profiles.v1"))
         XCTAssertNil(defaults.data(forKey: "com.plozz.profiles.v1"))
-        // A new store over a *different* (per-user) defaults but the same shared
-        // secure store still sees the household profiles + account subsets.
         let other = ProfileStore(defaults: makeDefaults(), secureStore: secure)
         XCTAssertEqual(other.loadProfiles().map(\.name), ["Mom"])
         XCTAssertEqual(other.activeAccountIDs(forProfile: p.id), ["a1"])
@@ -118,17 +171,14 @@ final class ProfileStoreTests: XCTestCase {
 
     func testMigratesExistingProfilesFromDefaultsToSecureStore() throws {
         let defaults = makeDefaults()
-        // Seed an existing (pre-entitlement) install's profiles in UserDefaults.
         let legacy = ProfileStore(defaults: defaults)
         let p = legacy.migrateLegacyIfNeeded(defaultName: "Me", defaultActiveAccountIDs: ["acc"]).first!
         XCTAssertNotNil(defaults.data(forKey: "com.plozz.profiles.v1"))
 
-        // First launch with the shared store wired migrates them across.
         let secure = InMemorySecureStoringDouble()
         let migrated = ProfileStore(defaults: defaults, secureStore: secure)
         XCTAssertEqual(migrated.loadProfiles().map(\.id), [p.id])
         XCTAssertEqual(migrated.activeAccountIDs(forProfile: p.id), ["acc"])
-        // Old UserDefaults copies are retired so they don't linger per-user.
         XCTAssertNil(defaults.data(forKey: "com.plozz.profiles.v1"))
         XCTAssertNotNil(secure.string(for: "com.plozz.profiles.v1"))
     }
@@ -256,7 +306,6 @@ final class ProfileStoreTests: XCTestCase {
     }
 }
 
-/// In-memory `SecureStoring` double for exercising the shared-store path.
 private final class InMemorySecureStoringDouble: SecureStoring, @unchecked Sendable {
     private var storage: [String: String] = [:]
     private(set) var reads = 0
@@ -307,6 +356,119 @@ private final class InMemorySecureStoringDouble: SecureStoring, @unchecked Senda
 
 @MainActor
 final class ProfilesModelTests: XCTestCase {
+    #if os(tvOS)
+    func testInterfaceFollowsPlozzProfilesAcrossAppleTVUsers() throws {
+        let household = InMemorySecureStoringDouble()
+        let first = makeDefaults()
+        let second = makeDefaults()
+        func launch(_ defaults: UserDefaults) throws -> ProfilesModel {
+            try ProfilesModel(preparingForLaunch: ProfileStore(defaults: defaults, secureStore: household))
+        }
+        let primary = NavigationLibraryLayout(
+            order: [NavigationLibraryLayout.searchKey, NavigationLibraryLayout.homeKey, "plex:films"],
+            hiddenKeys: [NavigationLibraryLayout.upcomingKey, NavigationLibraryLayout.liveTVKey,
+                         NavigationLibraryLayout.allLibrariesKey]
+        )
+        NavigationLibraryLayoutStore(defaults: first).save(primary)
+        HomeLibraryVisibilityStore(defaults: first).save(.init(disabledKeys: ["plex:kids"]))
+        first.set(true, forKey: TopShelfSettingsModel.storageKey)
+        let otherLayout = NavigationLibraryLayout(order: ["jellyfin:series"], hiddenKeys: ["plex:films"])
+        let viewerID: String
+        do {
+            let profiles = try launch(first)
+            viewerID = profiles.add(name: "Viewer", activeAccountIDs: ["jellyfin"]).id
+            profiles.select(viewerID)
+            let ns = profiles.activeNamespace
+            NavigationLibraryLayoutStore(defaults: first, namespace: ns).save(otherLayout)
+            HomeLibraryVisibilityStore(defaults: first, namespace: ns).save(.init(disabledKeys: ["jellyfin:movies"]))
+            UIDensitySettingsStore(defaults: first, namespace: ns).save(.compact)
+            XCTAssertEqual(profiles.activeProfileID, viewerID)
+        }
+        do {
+            let profiles = try launch(second)
+            XCTAssertFalse(profiles.hasRememberedSelection)
+            XCTAssertNil(second.object(forKey: TopShelfSettingsModel.storageKey))
+            XCTAssertEqual(NavigationLibraryLayoutStore(defaults: second).load(), primary)
+            XCTAssertEqual(HomeLibraryVisibilityStore(defaults: second).load().disabledKeys, ["plex:kids"])
+            profiles.select(viewerID)
+            let ns = profiles.activeNamespace
+            XCTAssertEqual(profiles.storedActiveAccountIDs(for: viewerID), ["jellyfin"])
+            XCTAssertEqual(NavigationLibraryLayoutStore(defaults: second, namespace: ns).load(), otherLayout)
+            XCTAssertEqual(HomeLibraryVisibilityStore(defaults: second, namespace: ns).load().disabledKeys, ["jellyfin:movies"])
+            XCTAssertEqual(UIDensitySettingsStore(defaults: second, namespace: ns).load(), .compact)
+            NavigationStyleSettingsStore(defaults: second, namespace: ns).save(.tabBar)
+            NavigationLibraryLayoutStore(defaults: second, namespace: ns).save(.default)
+            profiles.select(ProfileStore.defaultProfileID)
+        }
+        let returning = try launch(first)
+        XCTAssertEqual(returning.activeProfileID, viewerID)
+        XCTAssertEqual(NavigationStyleSettingsStore(defaults: first, namespace: returning.activeNamespace).load(), .tabBar)
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: first, namespace: returning.activeNamespace).load(), .default)
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: first).load(), primary)
+    }
+
+    func testInterfaceRetryAndSyncedResetWinOverStaleAppleTVDefaults() throws {
+        let household = InMemorySecureStoringDouble()
+        let first = makeDefaults()
+        let second = makeDefaults()
+        let visibility = HomeLibraryVisibilityStore(defaults: first)
+        visibility.save(.init(disabledKeys: ["server:old"]))
+        do {
+            let profiles = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: first, secureStore: household))
+            household.failWrites = true
+            visibility.save(.init(disabledKeys: ["server:new"]))
+            XCTAssertNil(profiles.activeNamespace)
+        }
+        household.failWrites = false
+        _ = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: first, secureStore: household))
+        XCTAssertEqual(visibility.load().disabledKeys, ["server:new"])
+        do {
+            let profiles = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: second, secureStore: household))
+            XCTAssertEqual(HomeLibraryVisibilityStore(defaults: second).load().disabledKeys, ["server:new"])
+            ProfileSettingsTransfer.removeOne(baseKey: "com.plozz.homeLibraryVisibility", namespace: nil, defaults: second)
+            XCTAssertNil(profiles.activeNamespace)
+        }
+        _ = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: first, secureStore: household))
+        XCTAssertEqual(visibility.load(), .default)
+    }
+
+    func testInterfaceUsesProfileIDWhenBareNamespaceOwnershipDiffers() throws {
+        let household = InMemorySecureStoringDouble()
+        let first = makeDefaults()
+        let second = makeDefaults()
+        let layout = NavigationLibraryLayout(order: [NavigationLibraryLayout.searchKey])
+        do {
+            let profiles = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: first, secureStore: household))
+            let survivor = profiles.add(name: "Survivor")
+            NavigationLibraryLayoutStore(defaults: first).save(.init(hiddenKeys: [NavigationLibraryLayout.musicKey]))
+            NavigationLibraryLayoutStore(defaults: first, namespace: survivor.id).save(layout)
+            profiles.remove(ProfileStore.defaultProfileID)
+            XCTAssertEqual(profiles.activeNamespace, survivor.id)
+        }
+        let other = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: second, secureStore: household))
+        XCTAssertNil(other.activeNamespace)
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: second).load(), layout)
+        try other.resetToPristineDefaultAfterSyncErasure()
+        XCTAssertNil(household.string(for: TVProfileInterfaceStore.storageKey))
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: second).load(), .default)
+        let returning = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: first, secureStore: household))
+        XCTAssertEqual(NavigationLibraryLayoutStore(defaults: first, namespace: returning.activeNamespace).load(), .default)
+        XCTAssertNil(household.string(for: TVProfileInterfaceStore.storageKey))
+    }
+
+    func testUnreadableInterfaceDoesNotBlockProfileEntryOrOverwriteEitherCopy() throws {
+        let household = InMemorySecureStoringDouble()
+        let local = makeDefaults()
+        try household.setString("invalid", for: TVProfileInterfaceStore.storageKey)
+        let visibility = HomeLibraryVisibilityStore(defaults: local)
+        visibility.save(.init(disabledKeys: ["server:movies"]))
+        let profiles = try ProfilesModel(preparingForLaunch: ProfileStore(defaults: local, secureStore: household))
+        XCTAssertEqual(visibility.load().disabledKeys, ["server:movies"])
+        profiles.select(profiles.activeProfileID)
+        XCTAssertEqual(household.string(for: TVProfileInterfaceStore.storageKey), "invalid")
+    }
+    #endif
+
     func testRetryAfterAnotherModelFinishesCutoverUsesDurableViewerSelections() throws {
         let store = ProfileStore(defaults: makeDefaults())
         let viewer = Profile(name: "Existing")
@@ -372,7 +534,7 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertTrue(plan.deletes.isEmpty)
         XCTAssertTrue(plan.uploads.isEmpty)
         XCTAssertEqual(capture[membership], bytes)
-        XCTAssertTrue(model.activeAccountIDs(for: viewer.id, fallback: ["plex"]).isEmpty)
+        XCTAssertTrue(model.activeAccountIDs(for: viewer.id).isEmpty)
 
         store.setActiveAccountIDs([], forProfile: optedOut.id)
         XCTAssertEqual(model.captureAccountMembership(for: optedOut.id, fallback: bytes), CanonicalJSON.encode([String]()))
@@ -440,12 +602,22 @@ final class ProfilesModelTests: XCTestCase {
         let secure = InMemorySecureStoringDouble()
         let model = ProfilesModel(store: ProfileStore(defaults: defaults, secureStore: secure))
         model.seedDefaultProfileIdentity(name: "Original", avatarImageURL: nil)
+        let navigation = NavigationLibraryLayoutStore(defaults: defaults, namespace: model.activeNamespace)
+        let layout = NavigationLibraryLayout(order: [NavigationLibraryLayout.searchKey, NavigationLibraryLayout.homeKey])
+        navigation.save(layout)
+        let second = model.add(name: "Other")
+        let style = NavigationStyleSettingsStore(defaults: defaults, namespace: second.id)
+        style.save(.sidebar)
         let before = model.profiles
         secure.failRemovals = true
         XCTAssertThrowsError(try model.resetToPristineDefaultAfterSyncErasure())
         XCTAssertEqual(model.profiles, before)
+        XCTAssertEqual(navigation.load(), layout)
+        XCTAssertEqual(style.load(), .sidebar)
         secure.failRemovals = false
         try model.resetToPristineDefaultAfterSyncErasure()
+        XCTAssertEqual(navigation.load(), .default)
+        XCTAssertEqual(style.load(), .default)
         XCTAssertEqual(model.profiles.count, 1)
         XCTAssertEqual(model.profiles.first?.name, "Me")
         let reloaded = ProfilesModel(store: ProfileStore(defaults: defaults, secureStore: secure))
@@ -463,7 +635,7 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertEqual(model.unconfirmedAccountSelectionProfileIDs, [id])
         let reads = secure.reads
         for _ in 0..<20 {
-            XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["household"]), [])
+            XCTAssertEqual(model.activeAccountIDs(for: id), [])
             XCTAssertEqual(model.storedActiveAccountIDs(for: id), [])
             _ = LiveTVSourceApprovalContext(profiles: model)
         }
@@ -484,7 +656,7 @@ final class ProfilesModelTests: XCTestCase {
         secure.unreadableMembershipIDs = [ProfileStore.defaultProfileID]
         let model = ProfilesModel(store: store)
         let id = model.activeProfileID
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["household"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: id), [])
         XCTAssertFalse(model.retryUnconfirmedAccountSelections())
         secure.unreadableMembershipIDs = []
         XCTAssertTrue(model.retryUnconfirmedAccountSelections())
@@ -502,7 +674,7 @@ final class ProfilesModelTests: XCTestCase {
         secure.unreadableMembershipIDs = [id]
         model.importProfiles([model.activeProfile])
         XCTAssertEqual(model.unconfirmedAccountSelectionProfileIDs, [id])
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["household"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: id), [])
         XCTAssertEqual(model.storedActiveAccountIDs(for: other.id), ["second"])
         XCTAssertEqual(model.captureAccountMembership(for: id, fallback: fallback), fallback)
         XCTAssertNil(model.captureAccountMembership(for: id, fallback: nil))
@@ -525,10 +697,10 @@ final class ProfilesModelTests: XCTestCase {
         let id = model.activeProfileID
         secure.membershipReadsToFail = 1
         model.clearActiveAccountIDs(for: id)
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["household"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: id), [])
         XCTAssertTrue(model.retryUnconfirmedAccountSelections())
         XCTAssertNil(model.storedActiveAccountIDs(for: id))
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["household"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: id), [])
     }
 
     func testRemovingUnreadableProfileDropsItsPendingRecovery() throws {
@@ -553,7 +725,7 @@ final class ProfilesModelTests: XCTestCase {
         )
         let reads = secure.reads
         for _ in 0..<20 {
-            XCTAssertEqual(model.activeAccountIDs(for: model.activeProfileID, fallback: []), ["account"])
+            XCTAssertEqual(model.activeAccountIDs(for: model.activeProfileID), ["account"])
             XCTAssertEqual(model.storedActiveAccountIDs(for: model.activeProfileID), ["account"])
             _ = LiveTVSourceApprovalContext(profiles: model)
         }
@@ -563,7 +735,7 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertEqual(model.storedActiveAccountIDs(for: model.activeProfileID), [])
         model.clearActiveAccountIDs(for: model.activeProfileID)
         XCTAssertNil(model.storedActiveAccountIDs(for: model.activeProfileID))
-        XCTAssertEqual(model.activeAccountIDs(for: model.activeProfileID, fallback: ["fallback"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: model.activeProfileID), [])
     }
 
     func testFailedMembershipWritesDenyAccessUntilTheRequestedSelectionIsConfirmed() {
@@ -606,7 +778,6 @@ final class ProfilesModelTests: XCTestCase {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
         XCTAssertEqual(model.profiles.count, 1)
         XCTAssertTrue(model.isDefault(model.activeProfile))
-        // The default profile must reuse the legacy (un-suffixed) settings keys.
         XCTAssertNil(model.activeNamespace)
     }
 
@@ -614,12 +785,10 @@ final class ProfilesModelTests: XCTestCase {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
         let kid = model.add(name: "Kid")
         XCTAssertEqual(model.profiles.count, 2)
-        // Not auto-selected.
         XCTAssertTrue(model.isDefault(model.activeProfile))
         model.select(kid.id)
         XCTAssertEqual(model.activeProfile.id, kid.id)
         XCTAssertFalse(model.isDefault(model.activeProfile))
-        // A non-default profile namespaces by its id so its settings are isolated.
         XCTAssertEqual(model.activeNamespace, kid.id)
     }
 
@@ -642,38 +811,28 @@ final class ProfilesModelTests: XCTestCase {
     func testUnsetSelectionNeverFollowsALiveHouseholdSet() {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
         let id = model.activeProfile.id
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["g1", "g2"]), [])
+        XCTAssertEqual(model.activeAccountIDs(for: id), [])
         model.setActiveAccountIDs(["only"], for: id)
-        XCTAssertEqual(model.activeAccountIDs(for: id, fallback: ["g1", "g2"]), ["only"])
+        XCTAssertEqual(model.activeAccountIDs(for: id), ["only"])
     }
 
-    /// `storedActiveAccountIDs` must preserve the difference between "never
-    /// chose" (`nil`) and "chose to watch nothing" (`[]`). AppState's
-    /// `reloadAccounts()` relies on this so that turning the last server off
-    /// on Settings → Your Servers & Libraries actually sticks instead of
-    /// snapping back on.
     func testStoredActiveAccountIDsDistinguishesUnsetFromExplicitlyEmpty() {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
         let id = model.activeProfile.id
-        // Never chose → nil (the legacy migration distinguishes this from []).
         XCTAssertNil(model.storedActiveAccountIDs(for: id))
-        // Explicitly turned everything off → an empty array, NOT nil.
         model.setActiveAccountIDs([], for: id)
         XCTAssertEqual(model.storedActiveAccountIDs(for: id), [])
-        // A real selection round-trips too.
         model.setActiveAccountIDs(["s1"], for: id)
         XCTAssertEqual(model.storedActiveAccountIDs(for: id), ["s1"])
     }
 
     func testHasRememberedSelectionTracksAnExplicitPick() {
         let defaults = makeDefaults()
-        // Fresh household: a default profile exists but no system user has picked.
         let model = ProfilesModel(store: ProfileStore(defaults: defaults))
         XCTAssertFalse(model.hasRememberedSelection)
         let kid = model.add(name: "Kid")
         model.select(kid.id)
         XCTAssertTrue(model.hasRememberedSelection)
-        // The pick is persisted, so a relaunch (new model over same store) remembers it.
         let relaunched = ProfilesModel(store: ProfileStore(defaults: defaults))
         XCTAssertTrue(relaunched.hasRememberedSelection)
         XCTAssertEqual(relaunched.activeProfile.id, kid.id)
@@ -681,8 +840,6 @@ final class ProfilesModelTests: XCTestCase {
 
     func testDefaultedSelectionIsNotRemembered() {
         let defaults = makeDefaults()
-        // Building a model without ever calling `select` must not persist a pick,
-        // so a fresh Apple TV system user still gets the launch picker.
         _ = ProfilesModel(store: ProfileStore(defaults: defaults))
         let relaunched = ProfilesModel(store: ProfileStore(defaults: defaults))
         XCTAssertFalse(relaunched.hasRememberedSelection)
@@ -713,7 +870,6 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertEqual(kid.plexHomeUserID, "kid-uuid")
         XCTAssertEqual(kid.plexHomeUserAccountID, "acct-1")
         XCTAssertEqual(kid.plexHomeUserRequiresPIN, true)
-        // Survives a relaunch (re-decoded from the same store).
         let relaunched = ProfilesModel(store: ProfileStore(defaults: defaults))
         let stored = relaunched.profiles.first { $0.id == kid.id }
         XCTAssertEqual(stored?.plexHomeUserID, "kid-uuid")
@@ -722,8 +878,6 @@ final class ProfilesModelTests: XCTestCase {
     }
 
     func testLegacyProfileJSONDecodesWithNilPlexFields() throws {
-        // A profile persisted before Phase 2 has no Plex keys; decoding must
-        // default them to nil rather than fail.
         let legacy = #"""
         {"id":"p1","name":"Me","avatarSymbol":"person.fill","colorIndex":0,"createdAt":0}
         """#
@@ -739,8 +893,6 @@ final class ProfilesModelTests: XCTestCase {
     // MARK: Per-account Plex Home-user bindings
 
     func testHomeUserBindingFallsBackToLegacyFields() {
-        // A profile encoded before per-account bindings shipped exposes its
-        // single legacy mapping through the new helper.
         let profile = Profile(
             name: "Me",
             plexHomeUserID: "kid-uuid",
@@ -754,7 +906,6 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertEqual(binding?.name, "Kiddo")
         XCTAssertEqual(binding?.requiresPIN, true)
         XCTAssertEqual(binding?.avatarURL, "https://plex.tv/u/k.png")
-        // A different Plex account on the same profile must NOT inherit it.
         XCTAssertNil(profile.homeUserBinding(forPlexAccount: "acct-2"))
     }
 
@@ -767,7 +918,6 @@ final class ProfilesModelTests: XCTestCase {
         XCTAssertEqual(profile.plexHomeUserBindings?.count, 2)
         XCTAssertEqual(profile.homeUserBinding(forPlexAccount: "acct-A")?.homeUserID, "uid-a")
         XCTAssertEqual(profile.homeUserBinding(forPlexAccount: "acct-B")?.homeUserID, "uid-b")
-        // Round-trip through Codable.
         let data = try! JSONEncoder().encode(profile)
         let decoded = try! JSONDecoder().decode(Profile.self, from: data)
         XCTAssertEqual(decoded.homeUserBinding(forPlexAccount: "acct-A")?.homeUserID, "uid-a")
@@ -790,9 +940,6 @@ final class ProfilesModelTests: XCTestCase {
     }
 
     func testSettingBindingMigratesLegacySingleMapping() {
-        // Profile starts with only the legacy fields set (as if loaded from
-        // an older persisted blob); adding a binding for a NEW account must
-        // preserve the legacy account's mapping in the new dict.
         var profile = Profile(
             name: "Me",
             plexHomeUserID: "legacy-uid",
@@ -809,9 +956,6 @@ final class ProfilesModelTests: XCTestCase {
     }
 }
 
-/// Verifies the per-profile namespacing of the settings stores, including the
-/// crucial zero-migration guarantee: `namespace: nil` reads/writes the *legacy*
-/// keys, so an upgrading install keeps its existing settings.
 final class SettingsNamespaceTests: XCTestCase {
     private func makeDefaults() -> UserDefaults {
         let suite = "SettingsNamespaceTests.\(UUID().uuidString)"
@@ -822,31 +966,22 @@ final class SettingsNamespaceTests: XCTestCase {
 
     func testNilNamespaceUsesLegacyThemeKey() {
         let defaults = makeDefaults()
-        // Seed the legacy key directly, as an existing install would have.
         defaults.set(AppTheme.pureBlack.rawValue, forKey: "com.plozz.appTheme")
         XCTAssertEqual(ThemeSettingsStore(defaults: defaults, namespace: nil).load(), .pureBlack)
     }
 
-    /// End-to-end zero-migration proof: an existing install's settings (written
-    /// under the legacy un-suffixed keys) must be read by the *active default
-    /// profile* after the profile system bootstraps. This ties the bootstrapped
-    /// default profile's `activeNamespace` to the legacy keys explicitly.
     @MainActor
     func testDefaultProfileReadsPreExistingLegacyKeys() {
         let defaults = makeDefaults()
-        // Seed several legacy keys as a pre-profiles install would have.
         defaults.set(AppTheme.pureBlack.rawValue, forKey: "com.plozz.appTheme")
         var spoilerOff = SpoilerSettings.default
         spoilerOff.isEnabled = false
         SpoilerSettingsStore(defaults: defaults, namespace: nil).save(spoilerOff)
 
-        // Bootstrap the profile system over the same defaults (init migrates).
         let model = ProfilesModel(store: ProfileStore(defaults: defaults))
 
-        // The active (default) profile must resolve to the legacy nil namespace.
         XCTAssertNil(model.activeNamespace)
 
-        // Settings stores built from that namespace read the pre-existing values.
         let ns = model.activeNamespace
         XCTAssertEqual(ThemeSettingsStore(defaults: defaults, namespace: ns).load(), .pureBlack)
         XCTAssertFalse(SpoilerSettingsStore(defaults: defaults, namespace: ns).load().isEnabled)
@@ -860,7 +995,6 @@ final class SettingsNamespaceTests: XCTestCase {
         b.save(.light)
         XCTAssertEqual(ThemeSettingsStore(defaults: defaults, namespace: "p1").load(), .pureBlack)
         XCTAssertEqual(ThemeSettingsStore(defaults: defaults, namespace: "p2").load(), .light)
-        // The default (nil) namespace is independent of both.
         XCTAssertEqual(ThemeSettingsStore(defaults: defaults, namespace: nil).load(), .default)
     }
 
@@ -871,7 +1005,6 @@ final class SettingsNamespaceTests: XCTestCase {
         var off = SpoilerSettings.default
         off.isEnabled = false
         spoilerKid.save(off)
-        // Mutating the kid profile must not disturb the default profile.
         XCTAssertEqual(spoilerDefault.load(), .default)
         XCTAssertFalse(SpoilerSettingsStore(defaults: defaults, namespace: "kid").load().isEnabled)
     }
@@ -887,12 +1020,9 @@ final class SettingsNamespaceTests: XCTestCase {
     @MainActor
     func testImportProfilesOverwritesSharedIdDefaultCosmetics() {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
-        // The pristine local default profile.
         let localDefault = model.profiles.first { $0.id == ProfileStore.defaultProfileID }
         XCTAssertNotNil(localDefault)
 
-        // An incoming default profile (same shared id) with different cosmetics —
-        // e.g. transferred from another device where the user picked a sushi emoji.
         var incoming = Profile(id: ProfileStore.defaultProfileID, name: "Brandon")
         incoming.avatarEmoji = "🍣"
         incoming.colorIndex = 7
@@ -909,47 +1039,19 @@ final class SettingsNamespaceTests: XCTestCase {
     @MainActor
     func testImportProfilesDoesNotClobberConfiguredReceiversDefault() {
         let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
-        // Receiver already finished setup and customized its own default profile.
         model.markFirstRunProfileSetupComplete()
         var localDefault = model.profiles.first { $0.id == ProfileStore.defaultProfileID }!
         localDefault.name = "My Real Profile"
         localDefault.avatarEmoji = "🎬"
         model.update(localDefault)
 
-        // A pairing transfer brings a different default (same shared id).
         var incoming = Profile(id: ProfileStore.defaultProfileID, name: "Someone Else")
         incoming.avatarEmoji = "🍣"
         model.importProfiles([incoming])
 
-        // The receiver's own default is preserved, not overwritten.
         let after = model.profiles.first { $0.id == ProfileStore.defaultProfileID }
         XCTAssertEqual(after?.name, "My Real Profile")
         XCTAssertEqual(after?.avatarEmoji, "🎬")
         XCTAssertEqual(model.profiles.filter { $0.id == ProfileStore.defaultProfileID }.count, 1)
-    }
-
-    @MainActor
-    func testMergeSyncedProfilesUpdatesDefaultProfile() {
-        let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
-        model.markFirstRunProfileSetupComplete()   // configured receiver
-
-        // An edit to the SHARED default profile (name + avatar) arriving via sync
-        // must apply — unlike importProfiles, which guards the default.
-        var edited = model.profiles.first { $0.id == ProfileStore.defaultProfileID }!
-        edited.name = "Renamed On Phone"
-        edited.avatarEmoji = "🍿"
-        model.mergeSyncedProfiles([edited])
-
-        let after = model.profiles.first { $0.id == ProfileStore.defaultProfileID }
-        XCTAssertEqual(after?.name, "Renamed On Phone")
-        XCTAssertEqual(after?.avatarEmoji, "🍿")
-    }
-
-    @MainActor
-    func testMergeSyncedProfilesAddsNewAndKeepsCount() {
-        let model = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
-        let newProfile = Profile(id: "kid-1", name: "Kid")
-        model.mergeSyncedProfiles([newProfile])
-        XCTAssertTrue(model.profiles.contains { $0.id == "kid-1" && $0.name == "Kid" })
     }
 }

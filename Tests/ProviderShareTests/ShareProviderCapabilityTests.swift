@@ -4,19 +4,10 @@ import CoreModels
 import CoreNetworking
 import MediaTransportCore
 
-/// Batch 12 (E5 valid portion + E7) coverage. Proves `ShareProvider` is a thin
-/// facade over injected capabilities: catalog reads flow through
-/// `any ShareCatalogReading`, watch-state through `ShareWatchStateService`, and
-/// rescan/activity through `any ShareCatalogCoordinating` — with no dependency on
-/// the concrete `ShareCatalogStore`. Also exercises the extracted watch-state
-/// service directly, and a source-inspection gate confirming the facade never
-/// names the concrete store.
 final class ShareProviderCapabilityTests: XCTestCase {
 
     // MARK: Fakes
 
-    /// Fake read-only catalog capability. Every method is answered from injected
-    /// values; there is no SQLite store behind it.
     private final class FakeCatalogReader: ShareCatalogReading, @unchecked Sendable {
         var latestItems: [MediaItem] = []
         var latestReadSizes: [Int] = []
@@ -122,8 +113,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
         }
     }
 
-    /// Fake coordinating capability. Records rescan/enrich/activity calls and vends
-    /// a supplied reader — no concrete `ShareCatalogCoordinator`/store is created.
     private final class FakeCatalogCoordinator: ShareCatalogCoordinating, @unchecked Sendable {
         let reader: FakeCatalogReader
         private(set) var catalogReaderRequests: [String] = []
@@ -297,6 +286,9 @@ final class ShareProviderCapabilityTests: XCTestCase {
 
         XCTAssertEqual(libraries.map(\.id), [ShareLibraryStore.rootLibraryID])
         XCTAssertEqual(libraries.map(\.title), ["Family Videos"])
+        for id in [ShareLibraryStore.rootLibraryID, "d:Trips", ShareCatalogID.fileBrowserID(for: "d:Trips")] {
+            XCTAssertTrue(provider.libraryQueryCapabilities(in: id, kind: .folder).isPersonalVideoLibrary)
+        }
         XCTAssertEqual(libraries.map(\.synthesizedName), [nil])
         XCTAssertEqual(coordinator.catalogReaderRequests, ["share:nas.local/Media"])
     }
@@ -314,6 +306,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
         )
         let capability: any MediaFileBrowsing = provider
 
+        XCTAssertFalse(provider.libraryQueryCapabilities(in: capability.fileBrowserLibrary.id, kind: .folder).isPersonalVideoLibrary)
         XCTAssertEqual(capability.fileBrowserLibrary.id, ShareLibraryStore.rootLibraryID)
         XCTAssertEqual(capability.fileBrowserLibrary.title, "Browse Files — Anime Films")
         XCTAssertEqual(capability.fileBrowserLibrary.kind, .folder)
@@ -396,7 +389,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertTrue(filesPage.items.allSatisfy { $0.kind == .video && $0.id.hasPrefix("f:") })
     }
 
-    func testMediaAwareBrowserSortsFoldersAlongsideMoviesButRawBrowserKeepsFoldersFirst() async throws {
+    func testNameSortGroupsNavigableFoldersBeforeTitlesButRawBrowserKeepsEveryDirectory() async throws {
         let fixture = ShareCatalogSQLiteFixture()
         defer { fixture.cleanup() }
         let store = fixture.makeStore()
@@ -428,8 +421,10 @@ final class ShareProviderCapabilityTests: XCTestCase {
         )
         XCTAssertEqual(
             mediaPage.items.map(\.id),
-            ["movie:arrival-2016", "f:Movies/Beginning.mp4", "d:Movies/Unsorted"]
+            ["d:Movies/Unsorted", "movie:arrival-2016", "f:Movies/Beginning.mp4"]
         )
+        let children = try await provider.children(of: "d:Movies")
+        XCTAssertEqual(children.map(\.id), mediaPage.items.map(\.id))
         let descendingPage = try await provider.items(
             in: "d:Movies", kind: .folder,
             page: PageRequest(limit: 20, sort: .init(field: .name, direction: .descending))
@@ -664,7 +659,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
             "f:A.mkv",
             "f:B.mkv",
         ]])
-        XCTAssertEqual(page.items.map(\.id), ["d:Folder"])
+        XCTAssertEqual(page.items.map(\.id), ["f:a.mkv"])
         XCTAssertEqual(page.totalCount, 3)
         let root = CinemaTrailerFolder.rootID(provider.fileBrowserLibrary, provider: provider)
         let raw = try await provider.items(in: root, kind: .folder, page: .init())
@@ -1128,8 +1123,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
 
     // MARK: Provider-from-capabilities
 
-    /// The provider resolves its catalog reads entirely through the injected
-    /// coordinating capability's `catalogReader` — no concrete store constructed.
     func testProviderResolvesLatestThroughFakeCapability() async throws {
         let reader = FakeCatalogReader()
         reader.latestItems = [
@@ -1216,8 +1209,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertFalse(coordinator.catalogScanRequests.contains(true), "Typing must not schedule a share scan.")
     }
 
-    /// `rescan()` touches the catalog (registering the reader) and then routes to
-    /// the coordinating capability's `rescan` — never a downcast to a concrete type.
     func testRescanRoutesThroughCoordinatingCapability() async throws {
         let coordinator = FakeCatalogCoordinator(reader: FakeCatalogReader())
         let provider = ShareProvider(session: makeSession(), catalogCoordinator: coordinator)
@@ -1386,8 +1377,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertEqual(page.map(\.isPlayed), [false, true, false])
     }
 
-    /// Continue Watching folds several legacy per-file records onto one canonical
-    /// id, keeping the newest.
     func testWatchStateServiceFoldsLegacyVersionsToNewest() async throws {
         let reader = FakeCatalogReader()
         reader.canonicalMap = ["f:a.mkv": "movie:x", "f:b.mkv": "movie:x"]
@@ -1448,9 +1437,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
         return try String(contentsOf: source, encoding: .utf8)
     }
 
-    /// The facade must not annotate any property/return with the concrete
-    /// `ShareCatalogStore`, and must depend on the read capability instead. (The one
-    /// permitted mention is a doc-comment naming what it deliberately avoids.)
     func testProviderSourceNamesNoConcreteCatalogStore() throws {
         let source = try providerShareSource("ShareProvider.swift")
         XCTAssertFalse(source.contains(": ShareCatalogStore"), "facade should not annotate a ShareCatalogStore property/param")
@@ -1459,8 +1445,6 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertTrue(source.contains("any ShareCatalogReading"), "facade should depend on the read capability")
     }
 
-    /// The public initializer accepts the coordinating capability, not the concrete
-    /// coordinator, so AppShell/tests can inject a fake.
     func testProviderPublicInitTakesCoordinatingCapability() throws {
         let source = try providerShareSource("ShareProvider.swift")
         XCTAssertTrue(source.contains("catalogCoordinator: any ShareCatalogCoordinating"))

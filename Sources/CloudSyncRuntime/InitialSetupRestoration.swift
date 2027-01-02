@@ -1,7 +1,6 @@
 import Observation
 import CoreModels
 
-/// First-run routing stays gated until essential setup is known or sync has paused for manual setup.
 @MainActor
 @Observable
 public final class InitialSetupRestoration {
@@ -94,7 +93,6 @@ public final class InitialSetupRestoration {
         LaunchDiagnostics.shared.mark(.restoreStalled)
     }
 
-    /// Only call for observed work, not a spinner, timer, or repeated view update.
     public func recordProgress() {
         guard phase == .checking || phase == .restoring || phase == .slow else { return }
         lastProgress = now()
@@ -114,7 +112,6 @@ public final class InitialSetupRestoration {
         }
     }
 
-    /// Retained callbacks cannot overwrite a retry, a manual handoff, or normal app content.
     public func activityReporter() -> @MainActor @Sendable (InitialSetupRestorationActivity?) -> Void {
         let current = generation
         return { [weak self] activity in

@@ -1,7 +1,22 @@
 import CoreModels
+import CoreNetworking
 import Foundation
 
 extension JellyfinProvider {
+    public func cinemaFeatureLibraryID(for itemID: String) async throws -> String? {
+        guard Self.validCinemaID(itemID), Self.validCinemaID(session.userID) else { return nil }
+        let views = Set(try await client.userViews(userID: session.userID).map(\.Id))
+        return try await cinemaAncestor(of: itemID, views: views)
+    }
+
+    private func cinemaAncestor(of id: String, views: Set<String>) async throws -> String? {
+        try Task.checkCancellation()
+        let ancestors = try await client.ancestorIDs(of: id, userID: session.userID)
+        let matches = views.intersection(ancestors)
+        guard matches.count == 1, let library = matches.first, !library.isEmpty else { return nil }
+        return library
+    }
+
     public func cinemaPreviews(
         for item: MediaItem, trailerCount _: Int, requiresLibraryID: Bool
     ) async throws -> [CinemaPreview] {
@@ -26,8 +41,7 @@ extension JellyfinProvider {
             clips.append((clip, parent))
         }
 
-        // ParentId can also identify a physical folder. Only an exact, readable
-        // movie record can supply the trailer's actions, never the clip's title.
+        PlozzLog.playback.debug("Cinema intros returned=\(intros.count) eligible=\(clips.count)")
         let parentIDs = clips.compactMap(\.parentID).prefix(50)
         let movies: [MediaItem]
         do {
@@ -37,8 +51,6 @@ extension JellyfinProvider {
         }
         try Task.checkCancellation()
         return clips.map { clip, parentID in
-            // A viewer-visible virtual movie can identify a missing title for
-            // requests, but it must never acquire a playable library target.
             let advertised = movies.first {
                 $0.id == parentID && $0.kind == .movie && !$0.isExtra
                     && ($0.locallyValidatedPlayableSource || $0.requestTMDbID != nil)
@@ -54,16 +66,14 @@ extension JellyfinProvider {
         var movies: [MediaItem] = []
         for record in records where record.Type == "Movie" && ids.contains(record.Id) {
             try Task.checkCancellation()
-            // ParentId may identify a physical folder rather than a user view.
-            // Only a unique viewer-visible ancestor can grant library access.
+            // ParentId can name a physical folder instead of a user view. Only a unique
+            // viewer-visible ancestor can grant library access.
             if let parent = record.ParentId, views.contains(parent) {
                 movies.append(map(item: record).taggingLibrary(parent))
                 continue
             }
             do {
-                let ancestors = try await client.ancestorIDs(of: record.Id, userID: session.userID)
-                let matches = views.intersection(ancestors)
-                if matches.count == 1, let library = matches.first {
+                if let library = try await cinemaAncestor(of: record.Id, views: views) {
                     movies.append(map(item: record).taggingLibrary(library))
                 }
             } catch AppError.notFound { continue }
@@ -86,10 +96,11 @@ extension BaseItemDto {
               LocationType == nil || LocationType == "FileSystem",
               MediaStreams?.isEmpty != false || MediaStreams?.contains(where: { $0.Type == "Video" }) == true,
               isLocalCinemaPath(Path), Container?.lowercased() != "strm" else { return false }
-        // The intros projection can omit the inventory. PlaybackInfo negotiates
-        // the clip on demand; never open a playback session just to build a list.
         guard let sources = MediaSources else { return true }
-        return !sources.isEmpty && sources.allSatisfy(\.isLocalCinemaSource)
+        if sources.isEmpty {
+            return LocationType == "FileSystem" && MediaType == "Video"
+        }
+        return sources.allSatisfy(\.isLocalCinemaSource)
     }
 }
 

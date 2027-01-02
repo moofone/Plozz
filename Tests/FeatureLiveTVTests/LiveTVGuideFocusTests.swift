@@ -16,9 +16,9 @@ final class LiveTVGuideFocusTests: XCTestCase {
             Button {} label: {
                 Text("Current programme")
                     .frame(width: 320, height: 72)
-                    .background { PrototypeElapsedProgramFill(elapsedWidth: 160) }
+                    .background { LiveTVElapsedProgramFill(elapsedWidth: 160) }
             }
-            .buttonStyle(PrototypeGuideButtonStyle(surface: .program))
+            .buttonStyle(LiveTVGuideButtonStyle(surface: .program))
             .environment(\.plozzCardFocusStyle, .system)
             .environment(\.themePalette, .dark)
             .preferredColorScheme(.dark)
@@ -58,12 +58,12 @@ final class LiveTVGuideFocusTests: XCTestCase {
 
     func testNativeStationFocusIlluminatesTheOriginalPlateWithoutReplacingItsOwner() async throws {
         try await requireNativeFocus()
-        let channels = Array(LiveTVPrototypeModel().channels.prefix(2))
+        let channels = Array(LiveTVModel().channels.prefix(2))
         XCTAssertEqual(channels.count, 2)
         let window = makeWindow(
             VStack(spacing: 16) {
                 ForEach(channels) { channel in
-                    PrototypeGuideStation(
+                    LiveTVGuideStation(
                         channel: channel, section: .channels, favorite: false, playing: false,
                         tune: {}, toggleFavorite: {}, controls: {}, top: {}
                     )
@@ -136,23 +136,23 @@ final class LiveTVGuideFocusTests: XCTestCase {
             .sizeThatFits(in: proposal)
         for style in [CardFocusStyle.system, .outlined] {
             let row = UIHostingController(rootView: Button {} label: {
-                PrototypeGuideGap(channelName: "Weather", height: PrototypeLayout.rowHeight)
+                LiveTVGuideGap(channelName: "Weather", height: LiveTVLayout.rowHeight)
             }
-            .buttonStyle(PrototypeGuideButtonStyle())
+            .buttonStyle(LiveTVGuideButtonStyle())
             .environment(\.plozzCardFocusStyle, style)
             .dynamicTypeSize(.large))
                 .sizeThatFits(in: proposal)
 
             // The Liquid Glass guide sets the row height (82 pt at 1080p, `LiveTVGlassLayout`), so the text keeps its
             // size and is centred in that row rather than sized by fixed 20 pt insets.
-            XCTAssertEqual(row.height, PrototypeLayout.rowHeight, accuracy: 0.5, "\(style)")
+            XCTAssertEqual(row.height, LiveTVLayout.rowHeight, accuracy: 0.5, "\(style)")
             XCTAssertGreaterThan(row.height, text.height, "\(style): the unreduced text fits the row")
             XCTAssertLessThan(row.height, 128 * 0.7, "\(style)")
         }
     }
 
     func testSearchPresentationConfiguration() {
-        let controller = PrototypeSearchController(searchResultsController: UIViewController())
+        let controller = LiveTVSearchController(searchResultsController: UIViewController())
         controller.modalPresentationStyle = .custom
         controller.loadViewIfNeeded()
         XCTAssertEqual(controller.modalPresentationStyle, .custom)
@@ -203,7 +203,7 @@ final class LiveTVGuideFocusTests: XCTestCase {
         let index = try XCTUnwrap(collection.indexPath(for: focusedCell))
         XCTAssertEqual(probe.model.guideRowIDs[index.item], probe.origin)
         let frame = try XCTUnwrap(container).coordinateSpace.convert(item.frame, to: focusedCell)
-        XCTAssertGreaterThan(frame.minX, PrototypeLayout.stationColumnWidth, "Return to programme content, not the logo")
+        XCTAssertGreaterThan(frame.minX, LiveTVLayout.stationColumnWidth, "Return to programme content, not the logo")
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
             window.layer.render(in: context.cgContext)
         }
@@ -235,9 +235,9 @@ final class LiveTVGuideFocusTests: XCTestCase {
             let gutter = direction == .leftToRight
                 ? window.bounds.maxX - frame.maxX
                 : frame.minX - window.bounds.minX
-            XCTAssertGreaterThan(frame.width, PrototypeLayout.stationColumnWidth, "Focus the channel content, not its logo")
+            XCTAssertGreaterThan(frame.width, LiveTVLayout.stationColumnWidth, "Focus the channel content, not its logo")
             print("Guide channel focus: direction=\(direction) frame=\(frame) window=\(window.bounds) trailingGutter=\(gutter)")
-            XCTAssertGreaterThanOrEqual(gutter, PrototypeLayout.guideInset - 0.5)
+            XCTAssertGreaterThanOrEqual(gutter, LiveTVLayout.guideInset - 0.5)
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { context in
                 window.layer.render(in: context.cgContext)
             })
@@ -354,7 +354,6 @@ final class LiveTVGuideFocusTests: XCTestCase {
     }
 
     func testNativeSidebarKeepsItsRootLiveTVContentAcrossSearchAndPlaybackVisibility() async throws {
-        // Remote coverage also verifies Search and destination re-entry.
         try await requireNativeFocus()
         let probe = try GuideFocusProbe(section: .channels)
         probe.restoring = false
@@ -366,8 +365,8 @@ final class LiveTVGuideFocusTests: XCTestCase {
         let results = try XCTUnwrap(search.searchResultsController)
         let appearances = probe.liveContentAppearances
         let disappearances = probe.liveContentDisappearances
-        // A standalone native TabView currently settles at 2/1 rather than 1/0.
-        // Compare the settled baseline instead of assuming absolute lifecycle counts.
+        // A standalone native TabView can settle after two appearances and one
+        // disappearance, so absolute lifecycle counts are unreliable.
         XCTAssertEqual(appearances, disappearances + 1)
 
         probe.searchPresented = false
@@ -467,7 +466,7 @@ final class LiveTVGuideFocusTests: XCTestCase {
     }
 
     func testSearchFadeRespectsReducedMotion() {
-        let controller = PrototypeSearchController(searchResultsController: UIViewController())
+        let controller = LiveTVSearchController(searchResultsController: UIViewController())
         XCTAssertEqual(controller.fadeDuration, 0.18, accuracy: 0.001)
         controller.reduceMotion = true
         XCTAssertEqual(controller.fadeDuration, 0)
@@ -526,14 +525,14 @@ final class LiveTVGuideFocusTests: XCTestCase {
         return controller.presentedViewController.flatMap { findSearch(in: $0) }
     }
 
-    private func waitForSearch(in window: UIWindow) async throws -> PrototypeSearchController {
+    private func waitForSearch(in window: UIWindow) async throws -> LiveTVSearchController {
         let root = try XCTUnwrap(window.rootViewController)
         await waitUntil {
             guard let search = self.findSearch(in: root) else { return false }
             return search.searchResultsController?.view.window != nil
                 && !search.isBeingPresented
         }
-        let controller = try XCTUnwrap(findSearch(in: root) as? PrototypeSearchController)
+        let controller = try XCTUnwrap(findSearch(in: root) as? LiveTVSearchController)
         XCTAssertNotNil(controller.searchResultsController?.view.window)
         XCTAssertFalse(controller.isBeingPresented)
         return controller
@@ -568,7 +567,7 @@ final class LiveTVGuideFocusTests: XCTestCase {
 @MainActor
 @Observable
 private final class GuideFocusProbe {
-    let model: LiveTVPrototypeModel
+    let model: LiveTVModel
     let origin: LiveTVGuideRowID
     let selection: LiveTVGuideHeroSelection
     var selectedID: String? {
@@ -579,7 +578,7 @@ private final class GuideFocusProbe {
         get { selection.rowID }
         set { selection.setRow(newValue) }
     }
-    var focusedProgram: LiveTVPrototypeProgram? {
+    var focusedProgram: LiveTVProgram? {
         get { selection.program }
         set { selection.setProgram(newValue) }
     }
@@ -607,14 +606,14 @@ private final class GuideFocusProbe {
         origin = LiveTVGuideRowID(channelID: targetID, section: section)
         selection = LiveTVGuideHeroSelection(channelID: targetID, rowID: origin)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        model = LiveTVPrototypeModel(now: now, scenario: .noGuide, channels: (0..<channelCount).map {
-            LiveTVPrototypeChannel(
+        model = LiveTVModel(now: now, scenario: .noGuide, channels: (0..<channelCount).map {
+            LiveTVChannel(
                 id: "\($0)", number: $0, name: "Channel \($0)", category: "News",
                 symbol: "tv", accent: 0, source: .iptv, tagline: ""
             )
         })
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "current", channelID: targetID, title: "Current programme", subtitle: "",
                 start: now.addingTimeInterval(-300), end: now.addingTimeInterval(3_600)
             )
@@ -629,10 +628,10 @@ private struct GuideFocusHarness: View {
     @Bindable var probe: GuideFocusProbe
     var fixedSize = true
     var searchExit: () -> Void = {}
-    @State private var imports = LiveTVPrototypeImportModel()
+    @State private var imports = LiveTVImportModel()
 
     var body: some View {
-        PrototypeBrowser(
+        LiveTVBrowser(
             model: probe.model, imports: imports,
             selection: probe.selection,
             railActive: $probe.railActive,
@@ -662,7 +661,7 @@ private struct NativeGuideFocusHarness: View {
     var body: some View {
         ZStack {
             if !probe.searchClosed {
-                PrototypeNativeSearch(
+                LiveTVNativeSearch(
                     query: Binding(get: { probe.model.query }, set: { probe.model.query = $0 }),
                     restoresGuideFocus: probe.restoring, isPresented: probe.searchPresented,
                     close: { probe.searchClosed = true; probe.searchCloseCount += 1 },

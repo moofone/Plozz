@@ -27,7 +27,7 @@ public struct LiveTVSourcesView: View {
     @State private var catalogReloadRevision = 0
     @State private var retryingSourceIDs: Set<String> = []
     private let presentation: Presentation
-    private let imports: LiveTVPrototypeImportModel?
+    private let imports: LiveTVImportModel?
     private let refresh: (@MainActor () -> Void)?
     private var refreshSource: (@MainActor (String) async throws -> Void)?
     private let serverChoices: [LiveTVServerChoice]
@@ -49,11 +49,9 @@ public struct LiveTVSourcesView: View {
     private var playlistRecovery: LiveTVPlaylistAccountRecovery?
     private var isProfileAuthorized: @MainActor () -> Bool = { true }
 
-    /// Inject a retained importer and refresh callback to expose the same catalog
-    /// tools in Settings and the Live TV toolbar without constructing another transport.
     public init(
         store: any LiveTVSourcesStoring,
-        imports: LiveTVPrototypeImportModel? = nil,
+        imports: LiveTVImportModel? = nil,
         refresh: (@MainActor () -> Void)? = nil,
         presentation: Presentation = .page,
         serverChoices: [LiveTVServerChoice] = [],
@@ -124,7 +122,7 @@ public struct LiveTVSourcesView: View {
 
     init(
         model: LiveTVSourceManagementModel,
-        imports: LiveTVPrototypeImportModel,
+        imports: LiveTVImportModel,
         refresh: @escaping @MainActor () -> Void,
         refreshSource: (@MainActor (String) async throws -> Void)? = nil,
         presentation: Presentation = .page,
@@ -229,8 +227,6 @@ public struct LiveTVSourcesView: View {
         .toggleStyle(SettingsSwitchToggleStyle(flushLeading: false))
         #elseif os(iOS)
         .toggleStyle(SettingsSwitchToggleStyle())
-        // The embedded pane is one List row; its child groups cannot clear
-        // that row's system background or its extra insets.
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
@@ -313,8 +309,6 @@ public struct LiveTVSourcesView: View {
     private var showsCatalogStatus: Bool {
         guard presentation.isProfileSection else { return true }
         guard let issue = catalog?.issue else { return false }
-        // Enrollment prepares every IPTV account. A different account's failure
-        // is not a failure of this editor; its probe and source errors are scoped.
         if case .enrollment = issue { return false }
         return true
     }
@@ -362,7 +356,7 @@ private struct LiveTVSourcesContent: View {
     let catalog: LiveTVSourcesCatalog?
     let playlistRecovery: LiveTVPlaylistAccountRecovery?
     private var isAddingSource: Bool { presentation == .addSource }
-    let imports: LiveTVPrototypeImportModel?
+    let imports: LiveTVImportModel?
     let refresh: (@MainActor () -> Void)?
     let retrySource: (@MainActor (String) async throws -> Void)?
     let retryingSourceIDs: Set<String>
@@ -589,7 +583,7 @@ private struct LiveTVSourcesContent: View {
         #endif
         let source: LiveTVConfiguredSourceItem
         let model: LiveTVSourceManagementModel
-        let imports: LiveTVPrototypeImportModel?
+        let imports: LiveTVImportModel?
         let refresh: (@MainActor () -> Void)?
         let retrySource: (@MainActor (String) async throws -> Void)?
         let retryingSourceIDs: Set<String>
@@ -815,7 +809,7 @@ private struct LiveTVSourceFilterList: View {
 }
 
 private struct LiveTVGuideOverview: View {
-    let imports: LiveTVPrototypeImportModel
+    let imports: LiveTVImportModel
 
     var body: some View {
         SettingsSectionGroup("Guide coverage") {
@@ -830,7 +824,7 @@ private struct LiveTVGuideOverview: View {
 
 private struct LiveTVPlaylistSourceDetails: View {
     let model: LiveTVSourceManagementModel
-    let imports: LiveTVPrototypeImportModel?
+    let imports: LiveTVImportModel?
     let sourceID: String
     let didConfigurePlaylist: () -> Void
     let refresh: (@MainActor () -> Void)?
@@ -937,8 +931,8 @@ private struct LiveTVPlaylistSourceDetails: View {
                                 }
                                 ForEach(imports.guideSources.filter { $0.playlistSourceID == sourceID }) { status in
                                     SettingsSectionGroup(verbatim: status.source.name) {
-                                        PrototypeSourceAddress(url: status.source.url).font(.caption)
-                                        PrototypeGuideSourceStatus(
+                                        LiveTVSourceAddress(url: status.source.url).font(.caption)
+                                        LiveTVGuideSourceStatusView(
                                             status: status, enabled: imports.enabledSourceIDs.contains(status.id)
                                         )
                                     }
@@ -976,7 +970,7 @@ private struct LiveTVPlaylistSourceDetails: View {
 
 private struct LiveTVPlaylistGuideSettings: View {
     let model: LiveTVSourceManagementModel
-    let imports: LiveTVPrototypeImportModel?
+    let imports: LiveTVImportModel?
     let sourceID: String
 
     var body: some View {
@@ -1111,12 +1105,15 @@ private struct LiveTVPlaylistImportStatus: View {
 struct LiveTVProfileAccountControls: View {
     let model: LiveTVSourceManagementModel
     let source: LiveTVServerSource
-    let imports: LiveTVPrototypeImportModel?
+    let imports: LiveTVImportModel?
     let catalog: LiveTVSourcesCatalog?
     let retry: (@MainActor (String) async throws -> Void)?
     let canManage: @MainActor () -> Bool
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     @Environment(LiveTVAlternateAddressesModel.self) private var alternateAddresses: LiveTVAlternateAddressesModel?
+    @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
+    @Environment(LiveTVVODFilterModel.self) private var vodFilter: LiveTVVODFilterModel?
+    @Environment(\.locale) private var locale
     @State private var refreshing = false
     @State private var refreshFailed = false
 
@@ -1147,6 +1144,29 @@ struct LiveTVProfileAccountControls: View {
                     .settingsActionRow()
                     .accessibilityIdentifier("live-tv-manage-channels-\(source.id)")
                 }
+                if let vodFilter, vodFilter.isSupported(accountID: source.accountID) {
+                    SettingsPageLink {
+                        if canManage() {
+                            LiveTVVODFilterPage(
+                                model: vodFilter, accountID: source.accountID,
+                                sourceName: source.name, canManage: canManage
+                            )
+                        } else {
+                            ContentUnavailableView("Source unavailable", systemImage: "lock")
+                        }
+                    } label: {
+                        SettingsDisclosureLabel {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Movies & TV Shows filter", systemImage: "film")
+                                Text(verbatim: vodFilter.summary(for: source.accountID, locale: locale))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .settingsActionRow()
+                    .accessibilityIdentifier("live-tv-vod-filter-\(source.id)")
+                }
                 if let alternateAddresses, let alternates = alternateAddresses.alternateAddresses(accountID: source.accountID) {
                     SettingsPageLink {
                         if canManage() {
@@ -1168,6 +1188,28 @@ struct LiveTVProfileAccountControls: View {
                     }
                     .settingsActionRow()
                     .accessibilityIdentifier("live-tv-alternate-addresses-\(source.id)")
+                }
+                if let extraGuides, let guides = extraGuides.entries(accountID: source.accountID) {
+                    SettingsPageLink {
+                        if canManage() {
+                            LiveTVExtraGuidesPage(
+                                model: extraGuides, accountID: source.accountID,
+                                sourceName: source.name, canManage: canManage
+                            )
+                        } else {
+                            ContentUnavailableView("Source unavailable", systemImage: "lock")
+                        }
+                    } label: {
+                        SettingsDisclosureLabel {
+                            HStack(spacing: 8) {
+                                Label("Extra Guides", systemImage: "calendar.badge.plus")
+                                Spacer(minLength: 8)
+                                Text("\(guides.count)").settingsRowSecondary()
+                            }
+                        }
+                    }
+                    .settingsActionRow()
+                    .accessibilityIdentifier("live-tv-extra-guides-\(source.id)")
                 }
                 if let imports {
                     LiveTVSourceErrors(imports: imports, sourceID: source.id, retry: retry)
@@ -1223,7 +1265,7 @@ private struct LiveTVSourceMutationMessage: View {
 }
 
 private struct LiveTVSourceErrors: View {
-    let imports: LiveTVPrototypeImportModel
+    let imports: LiveTVImportModel
     let sourceID: String
     let retry: (@MainActor (String) async throws -> Void)?
     var grouped = false
@@ -1264,7 +1306,6 @@ private struct LiveTVSourceErrors: View {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 retryFailed = true
             }
-            // Keep even an immediate refusal visible as an attempted refresh.
             try? await Task.sleep(until: feedbackDeadline, clock: .continuous)
         }
     }
@@ -1511,7 +1552,7 @@ private struct LiveTVPlaylistSourceRow: View {
                     #if os(tvOS)
                     .font(.body)
                     #else
-                    .font(.system(size: 22))
+                    .font(PlozzTypography.font(size: 22, weight: .regular))
                     #endif
                     .settingsRowIcon()
             },

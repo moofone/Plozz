@@ -21,7 +21,7 @@ public enum PlayerMenuLayout: Equatable {
 }
 
 public enum PlayerMenuSection: String, CaseIterable, Identifiable {
-    case subtitles, audio, speed = "playback-speed", quality, multiview, zoom, ambientMode, circadian, versions, upscaling, fel
+    case subtitles, audio, speed = "playback-speed", quality, multiview, zoom, ambientMode, circadian, versions, upscaling, profile7
     case discMenu, discVideos, playVideo, discRegion
     public var id: Self { self }
 
@@ -35,7 +35,7 @@ public enum PlayerMenuSection: String, CaseIterable, Identifiable {
         case .ambientMode: "Ambient Mode"
         case .circadian: "Circadian Mode"
         case .upscaling: "Upscaling"
-        case .fel: "P7 FEL → P8.1 conversion"
+        case .profile7: "Dolby Vision Profile 7"
         case .versions: "Version"
         case .multiview: "Multiview"
         case .discMenu: "Disc menu"
@@ -54,7 +54,6 @@ public enum PlayerMenuSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// A native menu's dismissal completion, not a timer, releases sheet requests.
 @MainActor @Observable
 public final class PlayerMenuPresentation {
     public private(set) var isPresented = false
@@ -79,7 +78,6 @@ public final class PlayerMenuPresentation {
     }
 
     fileprivate func optionsChanged(_ sections: [PlayerMenuSection]) {
-        // A late option in More must not tear down an independent, still-valid track menu.
         if !owners.isEmpty, owners.values.allSatisfy({ kind in
             switch kind {
             case .audio: sections.contains(.audio)
@@ -157,7 +155,7 @@ public struct PlayerMoreMenuActions {
     public var setVolumeBoost: (PlayerVolumeBoost, Bool) -> Void = { _, _ in }
     public var setSpeed: (Double) -> Void = { _ in }
     public var setQuality: (StreamingQuality) -> Void = { _ in }
-    public var setDolbyVisionFELConversion: (Bool) -> Void = { _ in }
+    public var setDolbyVisionProfile7: (DolbyVisionProfile7Mode) -> Void = { _ in }
     public var setVideoUpscaling: (VideoUpscaling) -> Void = { _ in }
     public var request: (PlayerMenuDestination) -> Void = { _ in }
     public init() {}
@@ -204,7 +202,7 @@ public enum PlayerMoreMenu {
         }
         if availability.versions { sections.append(.versions) }
         if model.upscaling.isAvailable { sections.append(.upscaling) }
-        if model.felConversion.isAvailable { sections.append(.fel) }
+        if model.profile7.isAvailable { sections.append(.profile7) }
         if let disc = availability.disc {
             if disc.canNavigate { sections.append(.discMenu) }
             sections.append(.discVideos)
@@ -269,7 +267,6 @@ public enum PlayerMoreMenu {
                         actions.setVolumeBoost(boost, state.replacesSpatialAudio)
                     }
                 }
-                // UIKit's singleSelection would check a requested level before audio takes over.
                 audio.append(UIMenu(title: localized("Volume Boost"), identifier: .init("player.boost"), children: choices))
             }
             if model.engineCapabilities.contains(.audioDelay) {
@@ -308,12 +305,16 @@ public enum PlayerMoreMenu {
                 }
             )
         }
-        if model.felConversion.isAvailable {
-            let enabled = model.felConversion.isEnabled
-            entries[.fel] = UIAction(title: localized(PlayerMenuSection.fel.title), state: enabled ? .on : .off) { _ in
-                guard actions.isCurrent() else { return }
-                actions.setDolbyVisionFELConversion(!enabled)
-            }
+        if model.profile7.isAvailable {
+            entries[.profile7] = UIMenu(
+                title: localized(PlayerMenuSection.profile7.title), options: .singleSelection,
+                children: DolbyVisionProfile7Mode.allCases.map { mode in
+                    UIAction(title: localized(mode.title), state: model.profile7.selection == mode ? .on : .off) { _ in
+                        guard actions.isCurrent() else { return }
+                        actions.setDolbyVisionProfile7(mode)
+                    }
+                }
+            )
         }
         if availability.video, model.engineCapabilities.contains(.videoZoom) {
             let zoom = PlayerZoomMenu.make(model: availability.videoModel ?? model.videoZoom, locale: locale, isCurrent: actions.isCurrent) {
@@ -342,8 +343,6 @@ public enum PlayerMoreMenu {
                          attributes: support.validationMessage(for: preset) == nil ? [] : .disabled,
                          state: preset == quality ? .on : .off) { _ in actions.setQuality(preset) }
             }
-            // An inline section adds separator padding above and below the presets,
-            // pushing Advanced out of the visible menu on compact landscape players.
             let menu = UIMenu(title: localized(PlayerMenuSection.quality.title),
                               children: choices + [destination("Advanced…", .quality)])
             menu.subtitle = localized(quality.title)
@@ -483,6 +482,7 @@ public enum PlayerMoreMenu {
 }
 
 public struct PlayerMoreMenuButton: View {
+    @Environment(\.playerTabletopControls) private var tabletop
     public let model: PlayerControlsModel
     public let availability: PlayerMoreMenuAvailability
     public let presentation: PlayerMenuPresentation
@@ -516,9 +516,7 @@ public struct PlayerMoreMenuButton: View {
                 (actions.cinema?.watchlistAction != nil || actions.cinema?.canRequest == true)) {
                 PlayerGlassControlGroup { controls(sections, separateTracks: separateTracks) }
                     .background(alignment: .topTrailing) {
-                        if separateTracks, sections.contains(where: { $0.kind == nil }) {
-                            // Keep the native menu's origin outside the glass capsule so
-                            // UIKit doesn't expand the menu over the whole control row.
+                        if !tabletop, separateTracks, sections.contains(where: { $0.kind == nil }) {
                             PlayerOverflowSurface(origin: overflowOrigin)
                                 .frame(width: 1, height: 1)
                                 .offset(y: -9)
@@ -536,7 +534,7 @@ public struct PlayerMoreMenuButton: View {
     }
 
     private func controls(_ sections: [PlayerMenuSection], separateTracks: Bool) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: tabletop ? 8 : 0) {
             if layout == .consolidated {
                 PlayerNativeSectionMenu(
                     model: model, availability: availability, presentation: presentation, section: nil,
@@ -552,7 +550,7 @@ public struct PlayerMoreMenuButton: View {
                 if sections.contains(where: { $0.kind == nil }) {
                     PlayerNativeSectionMenu(
                         model: model, availability: availability, presentation: presentation, section: nil,
-                        settingsOnly: true, overflowOrigin: separateTracks ? overflowOrigin : nil,
+                        settingsOnly: true, overflowOrigin: separateTracks && !tabletop ? overflowOrigin : nil,
                         identifier: identifier("settings"), actions: actions
                     )
                 }
@@ -581,6 +579,7 @@ private struct PlayerNativeSectionMenu: View {
     let actions: PlayerMoreMenuActions
     @Environment(\.locale) private var locale
     @Environment(\.mediaRequestAnchor) private var requestAnchor
+    @Environment(\.playerTabletopControls) private var tabletop
 
     var body: some View {
         let kind = section?.kind ?? (settingsOnly ? .settings : .playbackOptions)
@@ -600,7 +599,7 @@ private struct PlayerNativeSectionMenu: View {
                 guarded.setVolumeBoost = { if isCurrent() { actions.setVolumeBoost($0, $1) } }
                 guarded.setSpeed = { if isCurrent() { actions.setSpeed($0) } }
                 guarded.setQuality = { if isCurrent() { actions.setQuality($0) } }
-                guarded.setDolbyVisionFELConversion = { if isCurrent() { actions.setDolbyVisionFELConversion($0) } }
+                guarded.setDolbyVisionProfile7 = { if isCurrent() { actions.setDolbyVisionProfile7($0) } }
                 guarded.setVideoUpscaling = { if isCurrent() { actions.setVideoUpscaling($0) } }
                 guarded.request = { [weak button] destination in
                     guard isCurrent() else { return }
@@ -619,7 +618,9 @@ private struct PlayerNativeSectionMenu: View {
             circadian: section == nil ? model.circadian?.settings : nil,
             audio: kind == .audio || kind == .playbackOptions ? model : nil
         )
-        .frame(width: 44, height: 44)
+        .frame(width: tabletop ? 64 : 44, height: tabletop ? 54 : 44)
+        .tabletopPressBounds(cornerRadius: 14, enabled: tabletop)
+        .id(tabletop)
         .id(presentation.generation)
     }
 }

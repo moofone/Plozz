@@ -7,9 +7,9 @@ import FeatureHomeCore
 import SwiftUI
 
 public struct HeroTrailerPlayerFactory {
-    public var make: @MainActor (AVPlayer, UIView, String, Bool, @escaping () -> Void) -> UIViewController
+    public var make: @MainActor (any HeroTrailerPlayback, String, Bool, @escaping () -> Void) -> UIViewController
 
-    public init(make: @escaping @MainActor (AVPlayer, UIView, String, Bool, @escaping () -> Void) -> UIViewController) {
+    public init(make: @escaping @MainActor (any HeroTrailerPlayback, String, Bool, @escaping () -> Void) -> UIViewController) {
         self.make = make
     }
 }
@@ -45,7 +45,9 @@ struct TrailerFullscreenRequest: Identifiable {
 }
 
 struct TrailerPlaybackCue: View {
-    let isEligible: Bool
+    let heroFocused: Bool
+    @Binding var isReceded: Bool
+    private var isEligible: Bool { heroFocused && !isReceded }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visible = false
 
@@ -128,9 +130,9 @@ private struct TrailerFullscreenModifier: ViewModifier {
                 if direction == .up { _ = openTrailer(showingControls: true) }
             }
             .background {
-                // Nested Home hosts can swallow SwiftUI move commands. Observe
-                // only the native focus region without consuming navigation.
-                TVFocusActivityObserver(onActivity: {}, onUp: { _ = openTrailer(showingControls: true) })
+                if enabled {
+                    TVFocusActivityObserver(onActivity: {}, onUp: { _ = openTrailer(showingControls: true) })
+                }
             }
             .background {
                 TrailerFullscreenPresentation(controller: controller, request: $request, title: title)
@@ -228,12 +230,12 @@ struct TrailerFullscreenPresentation: UIViewControllerRepresentable {
                 return
             }
             guard let request, let factory, anchor.view.window != nil,
-                  let surface = controller.fullScreenSurface(id: request.id) else { return }
-            let player = factory.make(controller.player, surface, title, request.showsControls) { [weak self] in
+                  let playback = controller.fullScreenPlayback(id: request.id) else { return }
+            let player = factory.make(playback, title, request.showsControls) { [weak self] in
                 self?.clearRequest()
             }
-            // Keep the SwiftUI owner mounted so binding changes and profile
-            // revocation can dismiss the borrowed player while it is visible.
+            // Keep the SwiftUI owner mounted so profile revocation can dismiss the
+            // borrowed player while it is visible.
             player.modalPresentationStyle = .overFullScreen
             player.modalTransitionStyle = .crossDissolve
             presented = (request.id, player)

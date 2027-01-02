@@ -1,13 +1,11 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import CoreModels
+import SharedRendering
 #if canImport(UIKit)
 import UIKit
 #endif
 
-/// Shared title-level detail sections. Platform shells keep their own Cast rail
-/// first, then place this view beneath it so content and ordering stay identical
-/// while the adaptive grids naturally collapse on iPhone.
 enum DetailInformationLayout {
     static let labelSpacing = PlozzTheme.Spacing.xSmall
     #if os(tvOS)
@@ -40,16 +38,10 @@ public struct DetailInformationSections: View {
     private let selectedSource: MediaSourceRef?
     private let selectedVersion: MediaVersion?
     private let externalAvailability: ExternalTitleAvailability?
-    /// The viewer's spoiler protection. Ratings honour it here exactly as the
-    /// heroes above do — the section is blurred, not removed, so a deliberate
-    /// press can still lift it.
     private let spoilerSettings: SpoilerSettings
-    /// Only omit prose already accessible in the header. A focused episode
-    /// can have a different synopsis from the series represented below.
     private let overviewAlreadyShown: String?
     private let onSelectTag: ((String, MediaItem) -> Void)?
 
-    // Round like a single-line action even when the tag wraps to several lines.
     #if os(tvOS)
     @ScaledMetric(relativeTo: .body) private var tagCornerRadius: CGFloat = 34
     #else
@@ -66,6 +58,8 @@ public struct DetailInformationSections: View {
     @Environment(\.plozzCardFocusStyle) private var cardFocusStyle
     @Environment(\.gradientBackgroundsEnabled) private var gradientEnabled
     @Environment(\.plozzShowsContentRatings) private var showsContentRatings
+    @Environment(\.detailInformationRatings) private var detailInformationRatings
+    @Environment(\.personalRatingMenu) private var personalRating
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
 
     public init(
@@ -162,11 +156,6 @@ public struct DetailInformationSections: View {
         .onChange(of: hidesRatings) { _, _ in ratingsRevealed = false }
     }
 
-    /// Overshoot for the band's tint. Generous on purpose: it only has to exceed
-    /// the largest inset it might be sitting inside (tvOS overscan, an iPhone home
-    /// indicator, a tab bar), and the screen edge does the clipping. It is drawn
-    /// behind the content and below the last of it, so there is nothing for the
-    /// overshoot to cover up.
     private static let backgroundBleed: CGFloat = 400
 
     private var maximumContentWidth: CGFloat {
@@ -251,7 +240,7 @@ public struct DetailInformationSections: View {
     }
 
     private var isSingleRating: Bool {
-        sortedRatings.count == 1 && familyGuidanceSummary == nil
+        personalRating == nil && sortedRatings.count == 1 && familyGuidanceSummary == nil
     }
 
     private var standardSectionBody: some View {
@@ -304,8 +293,10 @@ public struct DetailInformationSections: View {
         .id(group.id)
     }
 
+    private var scoreCount: Int { sortedRatings.count + (personalRating == nil ? 0 : 1) }
+
     private var ratingColumns: Int {
-        let count = sortedRatings.count
+        let count = scoreCount
         #if os(tvOS)
         if count == 4, familyGuidanceSummary == nil { return 4 }
         #endif
@@ -339,7 +330,11 @@ public struct DetailInformationSections: View {
             ) {
                 ForEach(sortedRatings) { rating in
                     RatingTile(rating: rating)
-                        .accessibilityIdentifier("detail-rating-\(rating.source.rawValue)")
+                        .accessibilityIdentifier("detail-rating-\(RatingProviderID(rating).key)")
+                }
+                if let personalRating {
+                    PersonalRatingTile(menu: personalRating)
+                        .id("personal-rating-\(item.stablePresentationID)")
                 }
                 if let summary = familyGuidanceSummary {
                     FamilyGuidanceTile(item: item, summary: summary)
@@ -354,16 +349,17 @@ public struct DetailInformationSections: View {
     }
 
     private var expandsRatingsToAvailableWidth: Bool {
+        if personalRating != nil && sortedRatings.isEmpty && familyGuidanceSummary == nil { return false }
         #if os(tvOS)
-        true
+        return true
         #else
-        horizontalSizeClass == .regular || sortedRatings.count > 1 || familyGuidanceSummary != nil
+        return horizontalSizeClass == .regular || scoreCount > 1 || familyGuidanceSummary != nil
         #endif
     }
 
     private var maximumRatingsColumnSpan: Int {
         #if os(tvOS)
-        sortedRatings.count + (familyGuidanceSummary == nil ? 0 : 1) > 1 ? 2 : 1
+        scoreCount + (familyGuidanceSummary == nil ? 0 : 1) > 1 ? 2 : 1
         #else
         1
         #endif
@@ -436,12 +432,6 @@ public struct DetailInformationSections: View {
         }
     }
 
-    /// Whether spoiler protection currently covers this title's scores.
-    ///
-    /// Deliberately the same `shouldHideRatings` the detail and Home heroes ask,
-    /// so one setting cannot produce two answers on a single screen: an unwatched
-    /// movie whose hero badges are suppressed must not have its scores printed at
-    /// display size two sections further down.
     private var hidesRatings: Bool {
         spoilerSettings.shouldHideRatings(for: item)
     }
@@ -454,7 +444,6 @@ public struct DetailInformationSections: View {
         return overview != nonempty(overviewAlreadyShown)
     }
 
-    /// `S1 · E1` for an episode, `nil` for anything else.
     private var seasonEpisodeLocator: String? {
         guard item.kind == .episode,
               let season = item.seasonNumber,
@@ -465,7 +454,6 @@ public struct DetailInformationSections: View {
 
     @ViewBuilder
     private var aboutContent: some View {
-        // Keep the native owner stable while the responsive layout measures text.
         Button {
             if isOverviewTruncated { showsFullOverview = true }
         } label: {
@@ -486,8 +474,6 @@ public struct DetailInformationSections: View {
         Group {
             VStack(alignment: .leading, spacing: aboutContentSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    // "S1 · E1" ahead of the episode's title, so the card says
-                    // where in the show it sits without a separate line.
                     if let locator = seasonEpisodeLocator {
                         Text(locator)
                             .font(aboutTitleFont)
@@ -499,7 +485,17 @@ public struct DetailInformationSections: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let overview = nonempty(item.overview) {
-                    aboutOverview(overview)
+                    #if os(tvOS)
+                    overviewText(overview)
+                        .font(bodyFont)
+                        .lineLimit(6)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .overlay(alignment: .topLeading) { aboutOverview(overview, lineLimit: nil) }
+                    #else
+                    aboutOverview(overview, lineLimit: horizontalSizeClass == .regular ? 6 : 7)
+                    #endif
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -509,22 +505,17 @@ public struct DetailInformationSections: View {
         }
     }
 
-    /// The synopsis, capped to `aboutLineLimit` lines — the line count (not a fixed
-    /// point height) drives the card height, so it scales correctly with Dynamic
-    /// Type. When the text overflows the cap, the tail of the last visible line
-    /// gradient-fades into the background and **MORE** sits inline on that line
-    /// (never on a line below it). Truncation is measured (line-limited height vs
-    /// full text height), so it's exact at any width or type size.
-    @ViewBuilder
-    private func aboutOverview(_ overview: String) -> some View {
+    private func aboutOverview(_ overview: String, lineLimit: Int?) -> some View {
         DetailInlineMoreLabel(
             isTruncated: isOverviewTruncated, fadeWidth: moreFadeWidth, textFont: bodyFont
         ) {
             overviewText(overview)
                 .font(bodyFont)
                 .plozzForeground(.primary)
-                .lineLimit(aboutLineLimit)
-                // Measure the visible (line-limited) height…
+                .lineLimit(lineLimit)
+                #if os(tvOS)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                #endif
                 .background {
                     GeometryReader { limited in
                         Color.clear.preference(
@@ -533,7 +524,6 @@ public struct DetailInformationSections: View {
                         )
                     }
                 }
-                // …and the height the full text wants, unconstrained.
                 .background(alignment: .top) {
                     overviewText(overview)
                         .font(bodyFont)
@@ -620,10 +610,6 @@ public struct DetailInformationSections: View {
         #if !os(tvOS)
         .presentationCornerRadius(overviewSheetCornerRadius)
         .preferredColorScheme(palette.isLight ? .light : .dark)
-        // Elevation edge for dark themes, reusing the Settings sheet treatment:
-        // Compact layouts show only the floating top rim (sides/bottom sit at the
-        // edge); a regular-width card floats on all sides, so it gets a full
-        // border. Light themes already separate from the page behind them.
         .overlay {
             if !palette.isLight {
                 overviewSheetElevationBorder
@@ -633,8 +619,6 @@ public struct DetailInformationSections: View {
     }
 
     #if !os(tvOS)
-    /// Corner radius pinned on the overview sheet so the elevation border traces
-    /// the card's rounded edge exactly. Matches the Settings sheet.
     private var overviewSheetCornerRadius: CGFloat { 20 }
 
     @ViewBuilder
@@ -646,12 +630,10 @@ public struct DetailInformationSections: View {
         .strokeBorder(palette.overlay.border ?? .clear, lineWidth: palette.overlay.borderWidth)
 
         if horizontalSizeClass == .regular {
-            // Full border: the whole card floats.
             stroke
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         } else {
-            // Top rim only: mask so just the floating top edge shows.
             stroke
                 .mask {
                     LinearGradient(
@@ -670,16 +652,10 @@ public struct DetailInformationSections: View {
     }
     #endif
 
-    /// Whether the synopsis is actually clipped — the full text wants more height
-    /// than the line-limited (visible) copy. Measured, so it's exact at any width
-    /// or Dynamic Type size, unlike a chars-per-line estimate.
     private var isOverviewTruncated: Bool {
         overviewVisibleHeight > 1 && overviewFullHeight > overviewVisibleHeight + 1
     }
 
-    /// Renders the synopsis with inline markdown resolved the same way the rest of
-    /// the app does: tvOS flattens `[label](url)` links to plain label text (no
-    /// pointer to tap them); iOS/iPadOS renders them as tappable links.
     @ViewBuilder
     private func overviewText(_ overview: String) -> some View {
         #if os(tvOS)
@@ -720,24 +696,20 @@ public struct DetailInformationSections: View {
     }
 
     var sortedRatings: [ExternalRating] {
-        // Header preferences select a preview, never a subset of the detail scores.
-        item.ratings.sorted { $0.sortRank < $1.sortRank }
+        detailInformationRatings ?? item.ratings.sorted { $0.sortRank < $1.sortRank }
     }
 
     var familyGuidanceSummary: FamilyGuidanceSummary? {
         item.familyGuidanceSummary
     }
 
-    var hasRatings: Bool { !sortedRatings.isEmpty || familyGuidanceSummary != nil }
+    var hasRatings: Bool { scoreCount > 0 || familyGuidanceSummary != nil }
 
-    /// "Details" — the editorial facts about the *title* itself.
     private var detailFacts: [InformationFact] {
         MediaDetailFact.details(for: item, locale: locale, showsContentRatings: showsContentRatings,
                                 includesTags: onSelectTag == nil).map(InformationFact.init)
     }
 
-    /// "Crew" — the people and studios behind the title (the photo cast rail above
-    /// covers the on-screen cast; this carries the crew the rail doesn't).
     private var crewFacts: [InformationFact] {
         MediaDetailFact.crew(for: item).map(InformationFact.init)
     }
@@ -803,13 +775,6 @@ public struct DetailInformationSections: View {
         return facts
     }
 
-    /// Collapsed by SERVICE, not by the source's provider id.
-    ///
-    /// Starz sells through its own app and as an add-on channel on Apple TV, Roku
-    /// and Amazon; each carries a different id, so an id-keyed dedupe listed it four
-    /// times and pushed the genuinely different services off the end of the line.
-    /// One mark per SERVICE, in the source's order, collapsed the same way the
-    /// names are so the logo row and the text fallback can never disagree.
     private func providerLogos(_ offers: [TitleWatchOffer]) -> [WatchProviderLogo] {
         var seen = Set<String>()
         return offers.compactMap { offer in
@@ -826,10 +791,6 @@ public struct DetailInformationSections: View {
             .filter { seen.insert($0).inserted }
     }
 
-    /// "Playback" — everything about *this copy* in one place: where it streams
-    /// from, and the selected version's quality + file facts. Replaces the old
-    /// overlapping Playback/Source/File split (Quality vs Version vs Source, Runtime
-    /// vs Duration, a "Size" that was really the bitrate).
     private var playbackFacts: [InformationFact] {
         var facts: [InformationFact] = []
         if let selectedSource {
@@ -866,20 +827,6 @@ public struct DetailInformationSections: View {
             }
         }
         return facts
-    }
-
-    private func appendVersionFact(
-        id: String,
-        label: LocalizedStringResource,
-        value: String?,
-        alwaysInclude: Bool = false,
-        to facts: inout [InformationFact]
-    ) {
-        guard let value = nonempty(value) else { return }
-        if !alwaysInclude, selectedVersion?.displayLabel?.localizedCaseInsensitiveContains(value) == true {
-            return
-        }
-        facts.append(InformationFact(id: id, label: label, value: value))
     }
 
     private func localityLabel(_ locality: SourceLocality?) -> String? {   // l10n:content — source locality detail from the provider
@@ -925,14 +872,6 @@ public struct DetailInformationSections: View {
         12
         #else
         10
-        #endif
-    }
-
-    private var aboutLineLimit: Int {
-        #if os(tvOS)
-        return 6
-        #else
-        return horizontalSizeClass == .regular ? 6 : 7
         #endif
     }
 
@@ -991,7 +930,6 @@ public struct DetailInformationSections: View {
     private var informationColumnSpacing: CGFloat {
         #if os(tvOS)
         if cardFocusStyle.usesSystemEffect {
-            // Both neighboring native cards can remain enlarged during a focus handoff.
             return DetailInformationLayout.factColumnSpacing
         }
         #endif
@@ -1000,10 +938,6 @@ public struct DetailInformationSections: View {
 
     private var informationRowSpacing: CGFloat {
         DetailInformationLayout.gutter
-    }
-
-    private var informationGroupSpacing: CGFloat {
-        DetailInformationLayout.headingSpacing
     }
 
     private var cardPadding: CGFloat {
@@ -1102,7 +1036,6 @@ private struct DetailCompactFactKey: LayoutValueKey {
     static let defaultValue = false
 }
 
-/// Keep short facts together without squeezing prose or the native focus gutters.
 private struct DetailFactLayout: Layout {
     let pairsShortFacts: Bool
     let minimumColumnWidth: CGFloat
@@ -1171,7 +1104,6 @@ private struct DetailInformationFocus: ViewModifier {
             .environment(\.settingsRowFocusForeground, .black)
             .focused($isFocused)
             .background {
-                // Glass must stay outside text fitting; the gutters reserve its full outset.
                 if isFocused {
                     Color.clear
                         .plozzGlassCard(cornerRadius: DetailInformationLayout.cornerRadius, isFocused: true)
@@ -1184,8 +1116,6 @@ private struct DetailInformationFocus: ViewModifier {
 }
 #endif
 
-/// Whole sections occupy readable columns; subsequent sections use the shortest
-/// column without stretching their neighbors or reserving missing content.
 struct DetailSectionLayout: Layout {
     let preferredColumns: Int
     let minimumColumnWidth: CGFloat
@@ -1228,8 +1158,6 @@ struct DetailSectionLayout: Layout {
     }
 }
 
-/// A narrow lone score matches About's height when beside it. Details uses the spare column, while
-/// lower sections can begin beneath About instead of waiting for a long fact list.
 private struct DetailSingleRatingLayout: Layout {
     let preferredColumns: Int
     let minimumColumnWidth: CGFloat
@@ -1295,7 +1223,6 @@ private struct DetailSingleRatingLayout: Layout {
     }
 }
 
-/// Side-by-side sections share a height; stacked sections retain their intrinsic height.
 private struct DetailSummaryLayout: Layout {
     let minimumColumnWidth: CGFloat
     let preferredColumns: Int
@@ -1365,15 +1292,8 @@ private struct OverviewVisibleHeightKey: PreferenceKey {
     }
 }
 
-/// A wrapping row of service marks.
-///
-/// Wrapping rather than scrolling: this sits inside a static information column
-/// that nothing focuses through, so a horizontal scroller would hide services with
-/// no affordance to reveal them.
 private struct WatchProviderLogoRow: View {
     let logos: [WatchProviderLogo]
-    /// The same services as text, used as the single accessibility label — a
-    /// screen reader should hear "Starz, Philo, YouTube TV", not twelve images.
     let names: String
 
     #if os(tvOS)
@@ -1389,8 +1309,6 @@ private struct WatchProviderLogoRow: View {
                     urls: [logo.url],
                     variant: .serviceLogo
                 ) {
-                    // Never a blank tile: an unreachable logo falls back to the
-                    // service's own name rather than a grey square.
                     Text(logo.name)
                         .font(.system(size: 15, weight: .medium))
                         .lineLimit(2)
@@ -1427,18 +1345,9 @@ struct InformationGroup: Identifiable {
 
 struct InformationFact: Identifiable {
     let id: String
-    /// `LocalizedStringResource`, not `LocalizedStringKey`, so a label that needs
-    /// a translator note can carry one. Several of these are ambiguous out of
-    /// context — "Released" reads as a past-tense verb as easily as a date label,
-    /// and "Rent" is a verb in English and a noun in half the languages we ship.
-    /// Bare string literals still work at the call site.
     let label: LocalizedStringResource
     let value: String
     var listValues: [String]? = nil
-    /// Service artwork for a "where to watch" row. A logo is read at a glance from
-    /// across a room where a list of names has to be parsed, so where these exist
-    /// they replace the text — `value` stays as the accessibility description and
-    /// as the fallback when a logo is missing.
     var logos: [WatchProviderLogo] = []
     var isRequiredAttribution = false
 
@@ -1485,8 +1394,6 @@ private struct InformationFactCell: View {
     @ViewBuilder
     var body: some View {
         #if os(tvOS)
-        // A stable borderless control preserves remote scrolling and inline expansion
-        // without turning metadata into a permanently filled card.
         cardButton
             .accessibilityRemoveTraits(hasMore ? [] : .isButton)
         #else
@@ -1580,8 +1487,6 @@ private struct InformationValuePreview: View {
     }
 }
 
-/// One service's mark. Identified by the collapsed service NAME rather than the
-/// source's provider id, so Starz billed through four storefronts shows one logo.
 struct WatchProviderLogo: Identifiable, Hashable {
     let id: String
     let name: String

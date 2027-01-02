@@ -3,9 +3,9 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Offline evaluation of the logo layers against the provider's real lineup export (`LiveTVLogoMatchEvaluator`).
+/// Offline evaluation of the logo layers against a saved lineup export (`LiveTVLogoMatchEvaluator`).
 ///
-/// Skipped unless `PLOZZ_MATCH_EXPORT` (`channels-ca-us-full.json`) and `PLOZZ_TMDB_NETWORKS` (TMDB's keyless network export) are
+/// Skipped unless `PLOZZ_MATCH_EXPORT` (a JSON lineup export) and `PLOZZ_TMDB_NETWORKS` (TMDB's keyless network export) are
 /// set. Optional: `PLOZZ_TMDB_DETAILS` (origin country and logo of each proposed network), `PLOZZ_FILE_SIZES` (Commons raster pixel sizes), `PLOZZ_SHOW_LOGOS` (which 24/7 show titles
 /// have a TMDB logo), `PLOZZ_WIKIDATA_SNAPSHOT` (country-keyed Wikidata bindings) and `PLOZZ_MATCH_REPORT` (Markdown output).
 /// Run through `tools/run-tests.sh` with the variables exported as `TEST_RUNNER_PLOZZ_…`.

@@ -1,6 +1,5 @@
 import Foundation
 
-/// What one sync did, for Settings and tests.
 public struct SchedulesDirectSyncReport: Equatable, Sendable {
     public var stationCount = 0
     public var stationsCapped = false
@@ -9,9 +8,6 @@ public struct SchedulesDirectSyncReport: Equatable, Sendable {
     public var programsDownloaded = 0
 }
 
-/// status → lineups (only when `modified` changed) → schedule md5s → changed
-/// schedules only → programs whose md5 changed. Phase 1 syncs every station of the
-/// user's lineups, capped; there is no IPTV matching yet and no artwork.
 struct SchedulesDirectSyncEngine: Sendable {
     static let maxIDsPerRequest = 5000
 

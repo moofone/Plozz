@@ -18,6 +18,10 @@ public struct LibraryChannelProviderContext: Sendable {
         self.provider = provider
         self.allowedLibraryIDs = allowedLibraryIDs
     }
+
+    func isLibrarySource(_ library: MediaLibrary) -> Bool {
+        allowedLibraryIDs.contains(library.id) && !library.isServerCollectionDirectory
+    }
 }
 
 public struct LibraryChannelLibraryChoice: Identifiable, Equatable, Sendable {
@@ -37,8 +41,6 @@ public struct LibraryChannelPreview: Equatable, Sendable {
     public var matchingCount: Int { snapshot.items.count }
 }
 
-/// Preparation retains identity, not a resolved URL or a stale schedule copy.
-/// The player re-reads future revisions and revalidates access before each item.
 @MainActor
 public struct LibraryChannelPlaybackContext: Sendable {
     public let channelID: UUID
@@ -60,7 +62,6 @@ public struct LibraryChannelPlaybackContext: Sendable {
         return service.playbackAuthorizationID(channelID: channelID)
     }
 
-    /// Presentation and generation checks only; never a durable playback grant.
     public var eligibilityID: String? {
         guard generation == service.generation else { return nil }
         return service.playbackEligibilityID(channelID: channelID)
@@ -73,7 +74,6 @@ public struct LibraryChannelPlaybackContext: Sendable {
         return result
     }
 
-    /// Used with validateAuthorization at playback execution boundaries.
     public func eligibleSchedule() -> LibraryChannelSchedule? {
         guard eligibilityID != nil else { return nil }
         return service.locallyEligibleSchedule(channelID: channelID)
@@ -95,8 +95,6 @@ public struct LibraryChannelPlaybackContext: Sendable {
     }
 }
 
-/// Profile-scoped owner. Shells replace contexts when the active user, account
-/// set, restrictions or credentials change; in-flight pages cannot cross that fence.
 @MainActor
 @Observable
 public final class LibraryChannelService {
@@ -164,8 +162,6 @@ public final class LibraryChannelService {
         libraryChoices = []
     }
 
-    /// Routine discovery must not revoke a held tune when only provider instances or display metadata changed.
-    /// Explicit setContexts always invalidates, even for equal values.
     public func updateContexts(_ values: [LibraryChannelProviderContext]) {
         let identities = Dictionary(
             values.map { ($0.accountID, ContextIdentity($0)) }, uniquingKeysWith: { _, new in new }
@@ -240,7 +236,7 @@ public final class LibraryChannelService {
         for context in contexts.values.sorted(by: { $0.accountID < $1.accountID }) {
             let libraries = try await context.provider.libraries()
             try check(stamp)
-            choices += libraries.filter { context.allowedLibraryIDs.contains($0.id) }.map {
+            choices += libraries.filter(context.isLibrarySource).map {
                 LibraryChannelLibraryChoice(
                     reference: LibraryChannelLibrary(accountID: context.accountID, libraryID: $0.id),
                     name: $0.title, serverName: context.provider.session.server.name
@@ -250,9 +246,7 @@ public final class LibraryChannelService {
         libraryChoices = choices
     }
 
-    /// Only the profile-level switch changes automatic enablement. Custom definitions are untouched.
     public func setAutomaticChannelsEnabled(_ enabled: Bool) throws {
-        // Fence first-enable preparation even if cancellation or persistence prevents saving the switch.
         automaticGeneration = UUID()
         try check(generation)
         guard isLoaded else { throw LibraryChannelError.storageFailed }
@@ -278,7 +272,7 @@ public final class LibraryChannelService {
         guard isLoaded else { throw LibraryChannelError.storageFailed }
         let previous = definitions
         guard try store.load() == previous else { throw LibraryChannelError.publicationConflict }
-        let providerContexts = Array(contexts.values)
+        let providerContexts = contexts.values.sorted { $0.accountID < $1.accountID }
         let performance = PerformanceDiagnostics.shared.begin(
             .automaticChannels, metrics: .init(accounts: providerContexts.count)
         )
@@ -290,44 +284,11 @@ public final class LibraryChannelService {
         let cachedSchedules = schedules
         let progress = LibraryChannelPreparationReporter(report: reportProgress)
         let catalogTask = Task.detached(priority: .utility) {
-            var catalog = LibraryChannelAutomaticCatalog()
-            var failures: [LibraryChannelSourceFailure] = []
-            for context in providerContexts.sorted(by: { $0.accountID < $1.accountID }) {
-                do {
-                    let source = try await LibraryChannelAutomaticCatalog.fetch(
-                        contexts: [context], reportProgress: { update in
-                            await progress.receive(update, accountID: context.accountID)
-                        }
-                    ) {
-                        try await self.checkAutomatic(stamp: stamp, automaticStamp: automaticStamp)
-                    }
-                    catalog.skippedItemCount += source.skippedItemCount
-                    catalog.queriedItemCount += source.queriedItemCount
-                    guard catalog.queriedItemCount <= LibraryChannelPortableState.maximumItems else {
-                        throw LibraryChannelError.catalogTooLarge
-                    }
-                    // An entirely malformed response is not evidence that saved channels were deleted.
-                    guard !source.entries.isEmpty || source.invalidMetadataItemCount == 0 else {
-                        throw LibraryChannelError.invalidSnapshot
-                    }
-                    catalog.entries += source.entries
-                    catalog.libraries += source.libraries
-                    catalog.accessibleLibraries.formUnion(source.accessibleLibraries)
-                } catch let error as CancellationError {
-                    throw error
-                } catch let error as LibraryChannelError {
-                    try await self.checkAutomatic(stamp: stamp, automaticStamp: automaticStamp)
-                    guard error == .invalidSnapshot || error == .catalogChanged else { throw error }
-                    PlozzLog.app.error("Automatic Plozz channel source rejected: \(error)")
-                    failures.append(LibraryChannelSourceFailure(
-                        accountID: context.accountID, serverName: context.provider.session.server.name, error: error))
-                } catch {
-                    try await self.checkAutomatic(stamp: stamp, automaticStamp: automaticStamp)
-                    failures.append(LibraryChannelSourceFailure(
-                        accountID: context.accountID, serverName: context.provider.session.server.name, error: error))
-                }
+            try await LibraryChannelAutomaticCatalog.scan(
+                contexts: providerContexts, progress: progress
+            ) {
+                try await self.checkAutomatic(stamp: stamp, automaticStamp: automaticStamp)
             }
-            return (catalog, failures)
         }
         let fetched: (LibraryChannelAutomaticCatalog, [LibraryChannelSourceFailure])
         do {
@@ -417,60 +378,51 @@ public final class LibraryChannelService {
             let needsParents = recipe.includesEpisodes && recipe.ordering != .movies
                 && (!recipe.genres.isEmpty || !recipe.allowedRatings.isEmpty || !recipe.includeUnrated
                     || !recipe.includeTitles.isEmpty || !recipe.excludeTitles.isEmpty)
-            let parents = needsParents ? try await seriesMetadata(
-                library: library, context: context, stamp: stamp, limit: 200_000 - queriedCount
-            ) : [:]
-            queriedCount += parents.count
+            var parents: [String: MediaItem] = [:]
             var kinds: [MediaItemKind] = []
+            if needsParents { kinds.append(.series) }
             if recipe.includesMovies { kinds.append(.movie) }
             if recipe.includesEpisodes && recipe.ordering != .movies { kinds.append(.episode) }
-            for kind in kinds {
-                var page = PageRequest(limit: 250)
-                var total: Int?
-                repeat {
-                    try check(stamp)
-                    let result = try await context.provider.libraryChannelItems(
-                        in: library.libraryID, kind: kind, page: page
-                    )
-                    try check(stamp)
-                    guard result.startIndex == page.startIndex, result.totalCount >= 0,
-                          result.items.count <= page.limit,
-                          result.items.count <= result.totalCount - result.startIndex,
-                          total.map({ $0 == result.totalCount }) ?? true else {
-                        throw LibraryChannelError.catalogChanged
+            let reader = LibraryChannelPageReader(
+                provider: context.provider, queries: kinds.map { .init(libraryID: library.libraryID, kind: $0) }
+            )
+            try await reader.read(checkAuthorization: { try check(stamp) }) { query, result in
+                guard result.totalCount - result.startIndex <= LibraryChannelPortableState.maximumItems - queriedCount else {
+                    throw LibraryChannelError.catalogTooLarge
+                }
+                queriedCount += result.items.count
+                for var item in result.items {
+                    try Task.checkCancellation()
+                    if query.kind == .series {
+                        guard item.kind == .series, item.libraryID == library.libraryID,
+                              parents.updateValue(item, forKey: item.id) == nil else {
+                            throw LibraryChannelError.catalogChanged
+                        }
+                        continue
                     }
-                    total = result.totalCount
-                    guard result.items.count > 0 || page.startIndex >= result.totalCount else {
-                        throw LibraryChannelError.catalogChanged
+                    guard item.kind == query.kind, item.libraryID == library.libraryID else {
+                        throw LibraryChannelError.invalidSnapshot
                     }
-                    queriedCount += result.items.count
-                    guard queriedCount <= 200_000 else { throw LibraryChannelError.catalogTooLarge }
-                    for var item in result.items {
-                        guard item.kind == kind, item.libraryID == library.libraryID else {
-                            throw LibraryChannelError.invalidSnapshot
-                        }
-                        let key = "\(library.id):\(item.id)"
-                        guard seen.insert(key).inserted else { throw LibraryChannelError.catalogChanged }
-                        if let seriesID = item.seriesID, let parent = parents[seriesID] {
-                            if item.genres.isEmpty { item.genres = parent.genres }
-                            if item.officialRating == nil { item.officialRating = parent.officialRating }
-                            if item.parentTitle == nil { item.parentTitle = parent.title }
-                        }
-                        guard recipe.includes(item) else { continue }
-                        guard let runtime = item.runtime, runtime.isFinite, runtime >= 1, runtime <= 604_800 else {
-                            invalidDurations += 1
-                            continue
-                        }
-                        items.append(try LibraryChannelItem(
-                            item: item, library: library, serverID: context.provider.session.server.id,
-                            userID: context.provider.session.userID
-                        ))
-                        guard items.count <= LibraryChannelSnapshot.maximumItems else {
-                            throw LibraryChannelError.catalogTooLarge
-                        }
+                    let key = "\(library.id):\(item.id)"
+                    guard seen.insert(key).inserted else { throw LibraryChannelError.catalogChanged }
+                    if let seriesID = item.seriesID, let parent = parents[seriesID] {
+                        if item.genres.isEmpty { item.genres = parent.genres }
+                        if item.officialRating == nil { item.officialRating = parent.officialRating }
+                        if item.parentTitle == nil { item.parentTitle = parent.title }
                     }
-                    page.startIndex += result.items.count
-                } while page.startIndex < (total ?? 0)
+                    guard recipe.includes(item) else { continue }
+                    guard let runtime = item.runtime, runtime.isFinite, runtime >= 1, runtime <= 604_800 else {
+                        invalidDurations += 1
+                        continue
+                    }
+                    items.append(try LibraryChannelItem(
+                        item: item, library: library, serverID: context.provider.session.server.id,
+                        userID: context.provider.session.userID
+                    ))
+                    guard items.count <= LibraryChannelSnapshot.maximumItems else {
+                        throw LibraryChannelError.catalogTooLarge
+                    }
+                }
             }
         }
         let snapshot = try LibraryChannelSnapshot(
@@ -606,7 +558,6 @@ public final class LibraryChannelService {
         return context
     }
 
-    /// Preparing UI identity is I/O-free. The player must validate durable authority before use.
     public func playbackCandidate(catalogID: String) throws -> LibraryChannelPlaybackContext {
         guard let definition = definitions.first(where: { $0.catalogID == catalogID }),
               playbackEligibilityID(channelID: definition.id) != nil else {
@@ -669,7 +620,6 @@ public final class LibraryChannelService {
     }
 
     private func matchesDurableAuthority(_ stored: [LibraryChannelDefinition], channelID: UUID) -> Bool {
-        // A held schedule can outlive its durable authority, but a newer revision is not revocation.
         guard let definition = definitions.first(where: { $0.id == channelID }) else { return false }
         let matches = stored.filter { $0.id == channelID }
         guard matches.count == 1, let current = matches.first else { return false }
@@ -695,7 +645,7 @@ public final class LibraryChannelService {
         return slot
     }
 
-    public var channels: [LiveTVPrototypeChannel] {
+    public var channels: [LiveTVChannel] {
         visibleDefinitions.filter(\.isEnabled).enumerated().compactMap { index, definition in
             guard let recipe = definition.revisions.last?.recipe,
                   recipe.libraries.allSatisfy({
@@ -703,7 +653,7 @@ public final class LibraryChannelService {
                           && (discoveredLibraries?.contains($0) ?? true)
                   }),
                   isActive() else { return nil }
-            return LiveTVPrototypeChannel(
+            return LiveTVChannel(
                 id: definition.catalogID, number: index + 1, name: recipe.name,
                 category: "Plozz", symbol: recipe.symbol, accent: index % 6, source: .plozz,
                 tagline: "", configuredSourceID: definition.sourceID.uuidString,
@@ -712,10 +662,9 @@ public final class LibraryChannelService {
         }
     }
 
-    /// Persist the publication horizon before returning any guide cells.
-    public func programmes(channelIDs: Set<String>, from start: Date, to end: Date) throws -> [LiveTVPrototypeProgram] {
+    public func programmes(channelIDs: Set<String>, from start: Date, to end: Date) throws -> [LiveTVProgram] {
         try check(generation)
-        var result: [LiveTVPrototypeProgram] = []
+        var result: [LiveTVProgram] = []
         var updated = definitions
         for index in updated.indices where channelIDs.contains(updated[index].catalogID) {
             let definition = updated[index]
@@ -737,8 +686,8 @@ public final class LibraryChannelService {
         return result
     }
 
-    nonisolated private static func program(_ slot: LibraryChannelSlot, channelID: String) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    nonisolated private static func program(_ slot: LibraryChannelSlot, channelID: String) -> LiveTVProgram {
+        LiveTVProgram(
             id: slot.id, channelID: channelID, title: slot.item.seriesTitle ?? slot.item.title,
             subtitle: slot.item.seriesTitle == nil ? "" : slot.item.title, start: slot.start, end: slot.end,
             libraryItem: slot.item
@@ -758,7 +707,7 @@ public final class LibraryChannelService {
 
     private func searchPrograms(
         ids: Set<String>, range: DateInterval, matcher: LiveTVProgramSearchMatcher, limit: Int
-    ) async throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVProgram] {
         let stamp = generation
         try check(stamp)
         let selected = definitions.compactMap { definition -> LibraryChannelSchedule? in
@@ -801,7 +750,6 @@ public final class LibraryChannelService {
         selected.allSatisfy { schedule in
             let expected = schedule.definition
             guard let current = definitions.first(where: { $0.id == expected.id }) else { return false }
-            // A guide publication may advance the horizon without changing any search result.
             return current.isEnabled && current.profileID == expected.profileID && current.sourceID == expected.sourceID
                 && current.revisions == expected.revisions
         }
@@ -809,7 +757,6 @@ public final class LibraryChannelService {
 
     private func notifyStoredChange(replacing previous: [LibraryChannelDefinition]) {
         guard definitions != previous else { return }
-        // Observers must see the committed service state, not mistake our own write for an external edit.
         NotificationCenter.default.post(name: .plozzLiveTVPortableStateDidChange, object: profileID)
     }
 
@@ -848,7 +795,8 @@ public final class LibraryChannelService {
             try check(stamp)
             if let automaticStamp { try checkAutomatic(stamp: stamp, automaticStamp: automaticStamp) }
             guard requiredSources.allSatisfy(isSourceAllowed) else { throw LibraryChannelError.authorizationChanged }
-            // Portable sync can commit without updating this service's cached definitions.
+            // Portable sync can change the stored definitions without updating this
+            // service's cache.
             guard definitions == previous, try store.load() == previous else {
                 throw LibraryChannelError.publicationConflict
             }
@@ -863,38 +811,6 @@ public final class LibraryChannelService {
         }
         await staging.release(lease)
         try await retainReferencedSnapshots()
-    }
-
-    private func seriesMetadata(
-        library: LibraryChannelLibrary, context: LibraryChannelProviderContext, stamp: UUID, limit: Int
-    ) async throws -> [String: MediaItem] {
-        var result: [String: MediaItem] = [:]
-        var page = PageRequest(limit: 250)
-        var total: Int?
-        repeat {
-            try check(stamp)
-            let response = try await context.provider.libraryChannelItems(
-                in: library.libraryID, kind: .series, page: page
-            )
-            try check(stamp)
-            guard response.startIndex == page.startIndex, response.totalCount >= 0,
-                  response.items.count <= page.limit,
-                  response.items.count <= response.totalCount - response.startIndex,
-                  total.map({ $0 == response.totalCount }) ?? true,
-                  !response.items.isEmpty || page.startIndex >= response.totalCount else {
-                throw LibraryChannelError.catalogChanged
-            }
-            guard response.totalCount <= limit else { throw LibraryChannelError.catalogTooLarge }
-            total = response.totalCount
-            for item in response.items {
-                guard item.kind == .series, item.libraryID == library.libraryID,
-                      result.updateValue(item, forKey: item.id) == nil else {
-                    throw LibraryChannelError.catalogChanged
-                }
-            }
-            page.startIndex += response.items.count
-        } while page.startIndex < (total ?? 0)
-        return result
     }
 
     private func prune(_ definition: inout LibraryChannelDefinition, at now: Date) {

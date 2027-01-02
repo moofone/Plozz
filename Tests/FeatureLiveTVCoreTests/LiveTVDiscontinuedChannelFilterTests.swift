@@ -80,6 +80,50 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
         XCTAssertTrue(decoded.discontinuedGuideChannelIDs.isEmpty)
     }
 
+    /// Another feed's listings are not kept, only that it airs; guides saved before that answer from their programmes.
+    func testUnretainedFeedsAreRecordedAsAiringWithoutSavingTheirListings() async throws {
+        let xml = Data("""
+        <tv>
+          <channel id="Example.ca@East"><display-name>Example East</display-name></channel>
+          <channel id="Example.ca@West"><display-name>Example West</display-name></channel>
+          <programme channel="Example.ca@East" start="20260101000000 +0000" stop="20260101040000 +0000">
+            <title>Morning News</title>
+          </programme>
+          <programme channel="Example.ca@West" start="20260101000000 +0000" stop="20260101040000 +0000">
+            <title>Morning News</title>
+          </programme>
+        </tv>
+        """.utf8)
+        let channels = [makeChannel(id: "plain", name: "CA: Example", guideID: "Example.ca")]
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let saved = try await fixture.cache.importGuide(
+            data: xml, sourceID: "s", channels: channels, provider: nil, now: now,
+            indexState: LiveTVGuideIndexState(
+                generation: UUID(), projection: "p", digest: "d",
+                lowerBound: now.addingTimeInterval(-86_400), upperBound: now.addingTimeInterval(7 * 86_400),
+                expiresAt: now.addingTimeInterval(86_400)
+            )
+        )
+        XCTAssertEqual(saved.airingGuideChannelIDs, ["Example.ca@East", "Example.ca@West"])
+        let stored = try await fixture.cache.programmeStationIDs(sourceID: "s")
+        XCTAssertEqual(stored, ["Example.ca@East"])
+    }
+
+    func testAnyFeedAirsTheChannelButASimilarNameDoesNot() {
+        let rows = [
+            makeChannel(id: "id", name: "CA: Example", guideID: "Example.ca"),
+            makeChannel(id: "name", name: "CA: Example HD"),
+            makeChannel(id: "junior", name: "CA: Example Junior"),
+            makeChannel(id: "other-country", name: "DE: Example"),
+        ]
+        let stations = ["Example.ca@West": ["Example West"], "ExampleJunior.ca": ["Example Junior"]]
+        let airing = LiveTVGuideMatcher().channelIDs(
+            airingOnAnyFeed: rows, guideChannels: stations, airing: ["Example.ca@West"], trustsGuideIDs: true
+        )
+        XCTAssertEqual(airing, ["id", "name"])
+    }
+
     // MARK: M3U stream line & placeholder filtering
 
     func testM3UParserSkipsUnbracketedDiscontinuedNoticeLines() throws {
@@ -110,19 +154,19 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
         let namedDead = makeChannel(id: "named-dead", name: "CA: Channel No Longer Available", category: "Canada")
         let live = makeChannel(id: "live", name: "CA: CBC Toronto", category: "Canada", guideID: "CBC.ca")
 
-        let model = LiveTVPrototypeModel(now: now, channels: [dead, namedDead, live])
+        let model = LiveTVModel(now: now, channels: [dead, namedDead, live])
         // Channel named "CA: Channel No Longer Available" is dropped at catalog naming time.
         XCTAssertNil(model.channel(id: "named-dead"))
         XCTAssertEqual(Set(model.visibleChannels.map(\.id)), ["dead", "live"])
 
         // When programs arrive with only discontinued notices, the channel disappears from guide, counts, and home.
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p-dead-1", channelID: "dead", title: "Channel No Longer Available", subtitle: "",
                 start: now, end: now.addingTimeInterval(3_600),
                 details: LiveTVProgramDetails(description: "This channel is no longer available.")
             ),
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p-live-1", channelID: "live", title: "The National", subtitle: "",
                 start: now, end: now.addingTimeInterval(3_600)
             ),
@@ -136,11 +180,11 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
 
         // Reversible: if real listings later arrive for the channel, it reappears automatically.
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p-dead-2", channelID: "dead", title: "Bluey", subtitle: "",
                 start: now, end: now.addingTimeInterval(3_600)
             ),
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "p-live-1", channelID: "live", title: "The National", subtitle: "",
                 start: now, end: now.addingTimeInterval(3_600)
             ),
@@ -154,19 +198,36 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
     func testIndexedDiscontinuedChannelsHideBeforeGuideWindowLoadsAndYieldToRealPrograms() throws {
         let offscreenDead = makeChannel(id: "offscreen", name: "CA: Family Channel East", category: "Canada")
         let live = makeChannel(id: "live", name: "CA: TSN 1", category: "Canada")
-        let model = LiveTVPrototypeModel(now: now, channels: [offscreenDead, live])
+        let model = LiveTVModel(now: now, channels: [offscreenDead, live])
 
         model.setIndexedDiscontinuedChannelIDs(["offscreen"])
         XCTAssertEqual(model.visibleChannels.map(\.id), ["live"])
 
         // A real programme loaded later overrides the indexed flag.
         try model.replacePrograms([
-            LiveTVPrototypeProgram(
+            LiveTVProgram(
                 id: "real-1", channelID: "offscreen", title: "Live Broadcast", subtitle: "",
                 start: now, end: now.addingTimeInterval(3_600)
             ),
         ])
         XCTAssertEqual(Set(model.visibleChannels.map(\.id)), ["offscreen", "live"])
+    }
+
+    @MainActor
+    func testRowsAnotherGuideKeepsOpenAreNotHiddenByTheirLoadedNotices() throws {
+        let row = makeChannel(id: "open", name: "CA: Example", category: "Canada")
+        let model = LiveTVModel(now: now, channels: [row])
+        try model.replacePrograms([
+            LiveTVProgram(
+                id: "p", channelID: "open", title: "Channel No Longer Available", subtitle: "",
+                start: now, end: now.addingTimeInterval(3_600)
+            ),
+        ])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+        model.setIndexedDiscontinuedChannelIDs([], open: ["open"])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["open"])
+        model.setIndexedDiscontinuedChannelIDs(["open"])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
     }
 
     @MainActor
@@ -179,7 +240,7 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
             discontinuedIDs: ["live:2"]
         )
         let source = LiveTVServerSource(id: "srv-1", name: "Provider", accountID: "acct-1")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [source]),
             serverProviderResolver: { _ in
                 LiveTVAuthorizedServerProvider(
@@ -187,7 +248,7 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
                 )
             }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
 
         XCTAssertEqual(model.visibleChannels.map(\.name), ["CBC"])
@@ -204,8 +265,8 @@ final class LiveTVDiscontinuedChannelFilterTests: XCTestCase {
 
     private func makeChannel(
         id: String, name: String, category: String = "Canada", guideID: String? = nil
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 1, name: name, category: category, symbol: "tv", accent: 0,
             source: .iptv, tagline: "", guideID: guideID, guideName: name
         )

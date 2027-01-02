@@ -50,7 +50,23 @@ final class EpisodeColumnPresentationTests: XCTestCase {
         XCTAssertEqual(presentation.metadataText, "45m left")
         XCTAssertEqual(presentation.progress, 0.25)
         XCTAssertFalse(presentation.isWatched)
-        XCTAssertTrue(presentation.accessibilityLabel.contains("25 percent watched"))
+        XCTAssertTrue(presentation.accessibilityLabel(locale: Locale(identifier: "en_US")).contains("25% watched"))
+    }
+
+    func testSpokenEpisodeAndProgressUseTheViewerLocaleWithoutRevealingSpoilers() {
+        let item = episode(runtime: 3600, resumePosition: 900, playedPercentage: 0.25)
+        let settings = SpoilerSettings(isEnabled: true, mode: .blur)
+        let presentation = EpisodeColumnPresentation(item: item, spoilerSettings: settings)
+        let locale = Locale(identifier: "fr_FR")
+        var episode = settings.maskedTitle(for: item)
+        episode.locale = locale
+        let percent = 0.25.formatted(.percent.precision(.fractionLength(0)).locale(locale))
+        let label = presentation.accessibilityLabel(locale: locale)
+        XCTAssertTrue(label.hasPrefix(String(localized: episode)))
+        XCTAssertTrue(label.contains(String(localized: LocalizedStringResource("\(percent) watched", locale: locale))))
+        XCTAssertTrue(label.contains(String(localized: LocalizedStringResource("Hidden", locale: locale))))
+        XCTAssertFalse(label.contains(item.title))
+        XCTAssertFalse(label.contains("A secret is revealed."))
     }
 
     func testBriefPlayKeepsFullRuntimeUnwatchedAccessibilityAndSpoilerProtection() {
@@ -60,7 +76,7 @@ final class EpisodeColumnPresentationTests: XCTestCase {
         XCTAssertNil(presentation.progress)
         XCTAssertFalse(presentation.isWatched)
         XCTAssertTrue(presentation.accessibilityLabel.contains("Unwatched"))
-        XCTAssertFalse(presentation.accessibilityLabel.contains("percent watched"))
+        XCTAssertFalse(presentation.accessibilityLabel.contains("%"))
         for mode in [SpoilerSettings.Mode.blur, .placeholder] {
             let protected = EpisodeColumnPresentation(
                 item: item, spoilerSettings: SpoilerSettings(isEnabled: true, mode: mode)
@@ -70,13 +86,6 @@ final class EpisodeColumnPresentationTests: XCTestCase {
         }
     }
 
-    /// A rewatch shows where the viewer is, not where they once finished.
-    ///
-    /// "Already watched" was being read as "no progress" in every presentation
-    /// path, which is why restarting something previously seen drew no bar and no
-    /// remaining time while a title never opened before behaved correctly. A saved
-    /// resume point is the stronger fact: it describes this viewing, whereas the
-    /// watched flag describes a previous one.
     func testWatchedEpisodeWithAResumePointStillShowsItsProgress() {
         let presentation = EpisodeColumnPresentation(
             item: episode(runtime: 2_700, resumePosition: 1_000, playedPercentage: 0.4, isPlayed: true),
@@ -88,7 +97,6 @@ final class EpisodeColumnPresentationTests: XCTestCase {
         XCTAssertFalse(presentation.isWatched, "Progress outranks the watched mark while there is something to resume")
     }
 
-    /// Watched with no resume point left is genuinely finished, and keeps the mark.
     func testWatchedEpisodeWithNoResumePointKeepsTheWatchedMark() {
         let presentation = EpisodeColumnPresentation(
             item: episode(runtime: 2_700, playedPercentage: 1, isPlayed: true),
@@ -109,15 +117,13 @@ final class EpisodeColumnPresentationTests: XCTestCase {
             spoilerSettings: spoilerSettings
         )
 
-        // Built the same way `EpisodeColumnPresentation` builds it, so this
-        // proves the resource (not just its English resolution) matches.
         XCTAssertEqual(presentation.titleLine, Text(spoilerSettings.maskedTitle(for: item)))
         XCTAssertEqual(presentation.artworkTreatment, .blurred)
         XCTAssertEqual(presentation.overviewTreatment, .blurred)
         XCTAssertNil(presentation.visibleOverview)
         XCTAssertTrue(
             presentation.accessibilityLabel.contains(
-                EpisodeColumnPresentation.hiddenOverviewLabel
+                EpisodeColumnPresentation.hiddenOverviewLabel(locale: .current)
             )
         )
         XCTAssertFalse(presentation.accessibilityLabel.contains("The Hidden Room"))
@@ -146,7 +152,7 @@ final class EpisodeColumnPresentationTests: XCTestCase {
             spoilerSettings: .default
         )
 
-        XCTAssertEqual(presentation.titleLine, Text(verbatim: "Episode"))
+        XCTAssertEqual(presentation.titleLine, Text(SpoilerSettings.default.maskedTitle(for: item)))
         XCTAssertNil(presentation.metadataText)
         XCTAssertEqual(presentation.overviewTreatment, .missing)
         XCTAssertNil(presentation.visibleOverview)
@@ -164,7 +170,7 @@ final class EpisodeColumnPresentationTests: XCTestCase {
                 XCTAssertNil(presentation.visibleOverview)
                 XCTAssertFalse(
                     presentation.accessibilityLabel.contains(
-                        EpisodeColumnPresentation.hiddenOverviewLabel
+                        EpisodeColumnPresentation.hiddenOverviewLabel(locale: .current)
                     )
                 )
             }

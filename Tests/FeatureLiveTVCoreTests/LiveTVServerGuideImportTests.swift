@@ -309,7 +309,7 @@ final class LiveTVServerGuideImportTests: XCTestCase {
     }
 
     func testReloadResultAccumulationPreservesFailureAndCancellationPrecedence() {
-        typealias Result = LiveTVPrototypeImportModel.ReloadResult
+        typealias Result = LiveTVImportModel.ReloadResult
         XCTAssertEqual(Result.failed.merging(.completed), .failed)
         XCTAssertEqual(Result.completed.merging(.failed), .failed)
         XCTAssertEqual(Result.cancelled.merging(.failed), .cancelled)
@@ -376,6 +376,121 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         XCTAssertNil(model.currentProgram(for: one))
         XCTAssertNil(model.currentProgram(for: two))
         XCTAssertEqual(imports.serverSources[0].guideFailure, .permissionDenied)
+    }
+
+    func testGuideBatchPublishesListingsAndCoverageInOneRevision() async throws {
+        let provider = WindowGuideProvider(channels: channels, programs: [program("one")], usesPerChannelLiveTVGuide: true)
+        let (imports, model) = makeImport(provider, kind: .iptv)
+        model.guideOnly = true
+        await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+        let one = try globalID("one", in: imports)
+        let revision = model.catalogRevision
+        await imports.reloadServerGuides(
+            channelIDs: model.channels.map(\.id), from: now, to: now.addingTimeInterval(3_600), into: model
+        )
+        XCTAssertEqual(model.currentProgram(for: one)?.title, "one")
+        XCTAssertEqual(model.visibleChannels.map(\.id), [one])
+        XCTAssertEqual(model.catalogRevision, revision + 1)
+    }
+
+    func testSuccessiveGuideBatchesLeaveNothingForAFullPublicationToChange() async throws {
+        let provider = WindowGuideProvider(
+            channels: channels, programs: [program("one"), program("two", channelID: "two")],
+            usesPerChannelLiveTVGuide: true
+        )
+        let (imports, model) = makeImport(provider, kind: .iptv)
+        await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+        let one = try globalID("one", in: imports)
+        let two = try globalID("two", in: imports)
+        func verify(_ step: String) throws {
+            let revision = model.catalogRevision
+            let counts = [imports.programCount, imports.matchedChannelCount, model.guideChannelCount]
+            let coverage = [imports.coverageStart, imports.coverageEnd]
+            try imports.publishPlaylists(into: model)
+            XCTAssertEqual(model.catalogRevision, revision, step)
+            XCTAssertEqual([imports.programCount, imports.matchedChannelCount, model.guideChannelCount], counts, step)
+            XCTAssertEqual([imports.coverageStart, imports.coverageEnd], coverage, step)
+        }
+        func load(_ ids: [String], offset: TimeInterval = 0, _ step: String) async throws {
+            let from = now.addingTimeInterval(offset)
+            await imports.reloadServerGuides(
+                channelIDs: ids, from: from, to: from.addingTimeInterval(3_600), into: model, force: true
+            )
+            try verify(step)
+        }
+        await provider.setPreview([program("preview")])
+        try await load([one], "preview then completion")
+        XCTAssertEqual(model.programs(for: one, from: now).map(\.title), ["one"])
+        try await load([two], "second channel")
+        let revision = model.catalogRevision
+        try await load([one, two], "identical listings")
+        XCTAssertEqual(model.catalogRevision, revision)
+        await provider.replacePrograms([program("later", offset: 3_600)])
+        try await load([one], offset: 3_600, "later window")
+        XCTAssertEqual(model.programs(for: one, from: now).map(\.title), ["one", "later"])
+        await provider.replacePrograms([])
+        try await load([one], "emptied window")
+        XCTAssertEqual(model.programs(for: one, from: now).map(\.title), ["later"])
+        XCTAssertEqual(model.programs(for: two, from: now).map(\.title), ["two"])
+        XCTAssertEqual(imports.programCount, 2)
+    }
+
+    func testAccountChangeOrCancellationAfterAPreviewNeverPublishesTheRestOfTheBatch() async throws {
+        for cancels in [false, true] {
+            let provider = WindowGuideProvider(
+                channels: channels, programs: [program("two", channelID: "two")], usesPerChannelLiveTVGuide: true
+            )
+            let authorization = WindowAuthorization()
+            authorization.context = context(provider, kind: .iptv)
+            let imports = LiveTVImportModel(
+                configuration: .init(servers: [serverSource]), serverProviderResolver: { _ in authorization.context }
+            )
+            let model = LiveTVModel(now: now, channels: [])
+            await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+            let one = try globalID("one", in: imports)
+            let two = try globalID("two", in: imports)
+            let end = now.addingTimeInterval(3_600)
+            await imports.reloadServerGuides(channelIDs: [two], from: now, to: end, into: model)
+            await provider.replacePrograms([program("complete")])
+            await provider.setPreview([program("preview")])
+            let started = expectation(description: "Preview delivered, completion pending")
+            await provider.suspendNextGuide(started)
+            let load = Task { await imports.reloadServerGuides(channelIDs: [one], from: now, to: end, into: model) }
+            await fulfillment(of: [started], timeout: 2)
+            XCTAssertEqual(model.currentProgram(for: one)?.title, "preview")
+            if cancels {
+                load.cancel()
+            } else {
+                authorization.context = context(provider, kind: .iptv, authorizationID: "other-profile")
+            }
+            await provider.resume()
+            await load.value
+            XCTAssertEqual(model.currentProgram(for: one)?.title, cancels ? "preview" : nil)
+            XCTAssertEqual(model.currentProgram(for: two)?.title, cancels ? "two" : nil)
+            XCTAssertEqual(model.channels.isEmpty, !cancels)
+            XCTAssertNil(imports.serverSources[0].guideFailure)
+        }
+    }
+
+    func testLosingAuthorizationWhilePublishingABatchDoesNotRestorePreviousListings() async throws {
+        let provider = WindowGuideProvider(channels: channels, programs: [program("old")], usesPerChannelLiveTVGuide: true)
+        let authorized = context(provider, kind: .iptv)
+        var profileIsCurrent = true
+        let imports = LiveTVImportModel(
+            configuration: .init(servers: [serverSource]), serverProviderResolver: { _ in authorized },
+            catalogIsAuthorized: { profileIsCurrent }
+        )
+        let model = LiveTVModel(now: now, channels: [])
+        await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+        let one = try globalID("one", in: imports)
+        let end = now.addingTimeInterval(3_600)
+        await imports.reloadServerGuides(channelIDs: [one], from: now, to: end, into: model)
+        await provider.replacePrograms([program("new")])
+        imports.beforeCatalogPublication = { _, _ in profileIsCurrent = false }
+        await imports.reloadServerGuides(channelIDs: [one], from: now, to: end, into: model, force: true)
+        XCTAssertTrue(model.channels.isEmpty)
+        XCTAssertEqual(model.guideChannelCount, 0)
+        XCTAssertTrue(imports.cachedServerCatalogs.isEmpty)
     }
 
     func testPartialGuidePublishesNewListingsPreservesMissingChannelsAndRemainsRetryable() async throws {
@@ -558,11 +673,11 @@ final class LiveTVServerGuideImportTests: XCTestCase {
                 accountID: second.accountID, authorizationID: "other-profile", kind: .emby, provider: secondProvider
             )
         ]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [first, second]),
             serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let one = try XCTUnwrap(imports.serverChannelReferences.first {
             $0.value.sourceID == first.id && $0.value.channelID == "one"
@@ -598,10 +713,10 @@ final class LiveTVServerGuideImportTests: XCTestCase {
                 accountID: second.accountID, authorizationID: "other-profile", kind: .iptv, provider: secondProvider
             )
         ]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [first, second]), serverProviderResolver: { contexts[$0] }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         let load = Task { await imports.reload(into: model) }
         await fulfillment(of: [started], timeout: 2)
         do {
@@ -802,11 +917,11 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         let authorization = WindowAuthorization()
         let source = serverSource
         authorization.context = context(provider, authorizationID: "old-profile")
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: LiveTVSourcesConfiguration(servers: [source]),
             serverProviderResolver: { _ in authorization.context }
         )
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model)
         let id = try globalID("one", in: imports)
         let started = expectation(description: "Window suspended")
@@ -926,6 +1041,98 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         XCTAssertFalse(imports.isLoading)
     }
 
+    /// Every batch is merged and published with all listings held, on the main actor: browsing on and on must not make each one
+    /// slower, nor reach the size at which the guide refuses more.
+    func testLongBrowsingKeepsHeldListingsBoundedAndReadsDroppedRowsAgain() async throws {
+        let perChannel = 60, screen = 40, places = 150
+        let lineup = (0..<(screen * places)).map { ServerLiveTVChannel(id: "channel-\($0)", name: "Channel \($0)") }
+        let provider = LongGuideProvider(channels: lineup, perChannel: perChannel, start: now)
+        let time = now
+        let context = LiveTVAuthorizedServerProvider(
+            accountID: serverSource.accountID, authorizationID: "active-profile", kind: .iptv, provider: provider)
+        let imports = LiveTVImportModel(
+            configuration: LiveTVSourcesConfiguration(servers: [serverSource]),
+            serverProviderResolver: { _ in context }, guideClock: { time })
+        let model = LiveTVModel(now: now, channels: [])
+        await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+        let ids = Dictionary(uniqueKeysWithValues: imports.serverChannelReferences.map { ($0.value.channelID, $0.key) })
+        let end = now.addingTimeInterval(6 * 3_600)
+        var durations: [Duration] = []
+        for place in 0..<places {
+            let rows = try (0..<screen).map { try XCTUnwrap(ids["channel-\(place * screen + $0)"]) }
+            durations.append(await ContinuousClock().measure {
+                await imports.reloadServerGuides(channelIDs: rows, from: now, to: end, into: model)
+            })
+            let held = try XCTUnwrap(imports.cachedServerCatalogs[serverSource.id]).programs.count
+            XCTAssertLessThanOrEqual(held, LiveTVImportModel.maximumHeldServerListings)
+            XCTAssertNotNil(model.currentProgram(for: rows[0]), "The rows on screen keep their listings (place \(place)).")
+            XCTAssertEqual(imports.serverGuideState(channelID: rows[0], from: now, to: end), .noListings)
+        }
+        XCTAssertNil(imports.serverSources[0].guideFailure, "360,000 listings were read; the guide never refuses more.")
+        func total(_ part: ArraySlice<Duration>) -> Duration { part.reduce(.zero, +) }
+        print("GUIDE_BROWSE places=\(places) first20=\(total(durations[0..<20])) mid20=\(total(durations[60..<80])) last20=\(total(durations[130..<150]))")
+        XCTAssertLessThan(total(durations[130..<150]), total(durations[60..<80]) * 3, "The last places cost no more than the middle.")
+
+        let first = try XCTUnwrap(ids["channel-0"])
+        XCTAssertNil(model.currentProgram(for: first))
+        XCTAssertEqual(imports.serverGuideState(channelID: first, from: now, to: end), .unrequested)
+        model.guideOnly = true
+        XCTAssertTrue(model.guideRowIDs.contains { $0.channelID == first }, "A dropped row isn't a channel without listings.")
+        let calls = await provider.calls
+        await imports.reloadServerGuides(channelIDs: [first], from: now, to: end, into: model)
+        let after = await provider.calls
+        XCTAssertEqual(after, calls + 1)
+        XCTAssertNotNil(model.currentProgram(for: first), "Scrolling back reads the row again.")
+        let checks = await provider.discontinuedChecks
+        XCTAssertEqual(checks, 1, "The whole saved guide is searched once, not once per batch.")
+    }
+
+    /// The watched channel's listings are read once, when it starts, so browsing far away must not take them from the player.
+    func testLongBrowsingKeepsTheWatchedChannelsListings() async throws {
+        let perChannel = 60, screen = 40, places = 40
+        let lineup = (0..<(screen * places)).map { ServerLiveTVChannel(id: "channel-\($0)", name: "Channel \($0)") }
+        let provider = LongGuideProvider(channels: lineup, perChannel: perChannel, start: now)
+        let time = now
+        let context = LiveTVAuthorizedServerProvider(
+            accountID: serverSource.accountID, authorizationID: "active-profile", kind: .iptv, provider: provider)
+        let imports = LiveTVImportModel(
+            configuration: LiveTVSourcesConfiguration(servers: [serverSource]),
+            serverProviderResolver: { _ in context }, guideClock: { time })
+        let model = LiveTVModel(now: now, channels: [])
+        await imports.reload(into: model, forceServerRefresh: false, warmServerGuides: false)
+        let end = now.addingTimeInterval(6 * 3_600)
+        let watched = try globalID("channel-0", in: imports)
+        let neighbour = try globalID("channel-1", in: imports)
+        await imports.reloadServerGuides(channelIDs: [watched, neighbour], from: now, to: end, into: model)
+        model.tune(watched)
+        XCTAssertEqual(model.playingChannelID, watched)
+        for place in 1..<places {
+            let rows = try (0..<screen).map { try globalID("channel-\(place * screen + $0)", in: imports) }
+            await imports.reloadServerGuides(channelIDs: rows, from: now, to: end, into: model)
+        }
+        XCTAssertNil(model.currentProgram(for: neighbour), "Browsing went far enough to drop listings.")
+        XCTAssertNotNil(model.currentProgram(for: watched))
+        XCTAssertEqual(imports.serverGuideState(channelID: watched, from: now, to: end), .noListings)
+        let held = try XCTUnwrap(imports.cachedServerCatalogs[serverSource.id]).programs
+        XCTAssertEqual(held.filter { $0.channelID == watched }.count, perChannel)
+        XCTAssertLessThanOrEqual(held.count, LiveTVImportModel.maximumHeldServerListings)
+    }
+
+    func testMediaServerChannelsKeepTheirLogoAndIPTVProvidersDoNot() async throws {
+        let image = try XCTUnwrap(URL(string: "https://server.example/logo.png"))
+        for kind in [LiveTVSource.jellyfin, .plex, .emby, .iptv] {
+            let provider = WindowGuideProvider(channels: [ServerLiveTVChannel(id: "one", name: "One", imageURL: image)])
+            let (imports, model) = makeImport(provider, kind: kind)
+            await imports.reload(into: model)
+            let channel = try XCTUnwrap(model.channel(id: globalID("one", in: imports)))
+            #if os(tvOS)
+            XCTAssertEqual(LiveTVChannelLogoService.shared.displayedLogoURL(for: channel), kind == .iptv ? nil : image)
+            #else
+            XCTAssertEqual(LiveTVChannelLogoService.shared.displayedLogoURL(for: channel), image)
+            #endif
+        }
+    }
+
     func testChannelRemovedThenRediscoveredDoesNotReuseCoverageForDiscardedSchedule() async throws {
         let channels = (0..<30).map { ServerLiveTVChannel(id: "channel-\($0)", name: "Channel \($0)") }
         let provider = WindowGuideProvider(
@@ -963,7 +1170,7 @@ final class LiveTVServerGuideImportTests: XCTestCase {
     }
 
     private func context(
-        _ provider: WindowGuideProvider, kind: LiveTVPrototypeSource = .jellyfin,
+        _ provider: WindowGuideProvider, kind: LiveTVSource = .jellyfin,
         authorizationID: String = "active-profile"
     ) -> LiveTVAuthorizedServerProvider {
         LiveTVAuthorizedServerProvider(
@@ -972,16 +1179,16 @@ final class LiveTVServerGuideImportTests: XCTestCase {
     }
 
     private func makeImport(
-        _ provider: WindowGuideProvider, kind: LiveTVPrototypeSource = .jellyfin,
+        _ provider: WindowGuideProvider, kind: LiveTVSource = .jellyfin,
         guideClock: @escaping @MainActor () -> Date = Date.init
-    ) -> (LiveTVPrototypeImportModel, LiveTVPrototypeModel) {
+    ) -> (LiveTVImportModel, LiveTVModel) {
         let authorized = context(provider, kind: kind)
         return (
-            LiveTVPrototypeImportModel(
+            LiveTVImportModel(
                 configuration: LiveTVSourcesConfiguration(servers: [serverSource]),
                 serverProviderResolver: { _ in authorized }, guideClock: guideClock
             ),
-            LiveTVPrototypeModel(now: now, channels: [])
+            LiveTVModel(now: now, channels: [])
         )
     }
 
@@ -1056,7 +1263,7 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         XCTAssertEqual(queries, ["pokemon"], "The dictated request reaches the provider as the name it asks for.")
     }
 
-    private func globalID(_ nativeID: String, in imports: LiveTVPrototypeImportModel) throws -> String {
+    private func globalID(_ nativeID: String, in imports: LiveTVImportModel) throws -> String {
         try XCTUnwrap(imports.serverChannelReferences.first { $0.value.channelID == nativeID }?.key)
     }
 }
@@ -1064,6 +1271,54 @@ final class LiveTVServerGuideImportTests: XCTestCase {
 @MainActor
 private final class WindowAuthorization {
     var context: LiveTVAuthorizedServerProvider?
+}
+
+/// A large lineup whose listings are made on request.
+private actor LongGuideProvider: ServerLiveTVProviding {
+    nonisolated let usesPerChannelLiveTVGuide = true
+    let channels: [ServerLiveTVChannel]
+    let perChannel: Int
+    let start: Date
+    private(set) var calls = 0
+    private(set) var discontinuedChecks = 0
+
+    init(channels: [ServerLiveTVChannel], perChannel: Int, start: Date) {
+        self.channels = channels
+        self.perChannel = perChannel
+        self.start = start
+    }
+
+    func liveTVAvailability() async throws -> ServerLiveTVAvailability {
+        ServerLiveTVAvailability(status: .available, channelCount: channels.count, supportsGuide: true)
+    }
+
+    func liveTVChannels() async throws -> [ServerLiveTVChannel] { channels }
+
+    func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String> {
+        discontinuedChecks += 1
+        return []
+    }
+
+    func liveTVGuide(
+        channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
+    ) async throws -> [ServerLiveTVProgramme] {
+        calls += 1
+        let length = 6 * 3_600 / Double(perChannel)
+        return channelIDs.flatMap { id in
+            (0..<perChannel).map { index in
+                ServerLiveTVProgramme(
+                    id: "\(id)-\(index)", channelID: id, title: "Show \(index)",
+                    startDate: start.addingTimeInterval(Double(index) * length),
+                    endDate: start.addingTimeInterval(Double(index + 1) * length))
+            }
+        }
+    }
+
+    func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
+        try await liveTVGuide(channelIDs: channelIDs, from: from, to: to, onPreview: nil)
+    }
+
+    func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease { throw CancellationError() }
 }
 
 private actor WindowGuideProvider: ServerLiveTVProviding {

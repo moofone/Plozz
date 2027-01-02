@@ -47,11 +47,11 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         _ glass: LiveTVGlassLayout, withProgram: Bool = true, playing: Bool = false, glassBacking: Bool = false,
         background: Color = .black
     ) -> some View {
-        let layout = PrototypePreviewLayout(
+        let layout = LiveTVPreviewLayout(
             size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)
-        let channel = LiveTVPrototypeModel().channels[0]
+        let channel = LiveTVModel().channels[0]
         let now = Date()
-        let program = withProgram ? LiveTVPrototypeProgram(
+        let program = withProgram ? LiveTVProgram(
             id: "p", channelID: channel.id, title: "CBC News: Toronto", subtitle: "News",
             start: now.addingTimeInterval(-600), end: now.addingTimeInterval(1_800)) : nil
         let inputs = PrototypeGlassHeroInputs(
@@ -184,7 +184,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         try checkHero(.uhd4K, Self.mockup4K, "4K")
     }
 
-    /// Mockup `appleHero` without a programme, Plozz-like over a playing picture: one line, "No guide information", over the buttons —
+    /// Mockup hero without a programme, Plozz-like over a playing picture: one line, "No guide information", over the buttons —
     /// no channel-name title and no labels — on the free shade (`.herofree`), not a panel.
     func testAHeroWithoutAGuideIsOneLineOnTheFreeShade() throws {
         for (glass, name) in [(LiveTVGlassLayout.hd1080, "1080"), (.uhd4K, "4K")] {
@@ -227,18 +227,18 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             (.uhd4K, "4K", [322.5 + LiveTVGlassLayout.uhdBlockDrop, 387 + LiveTVGlassLayout.uhdBlockDrop, 69, 79.5, 157.5, 61.5, 244.5])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
-            let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)
-            let rulerTop = layout.contentFrame.minY - layout.bounds.minY + layout.heroHeight + PrototypeLayout.sectionGap
-            let firstRow = rulerTop + PrototypeLayout.rulerHeight + PrototypeLayout.rulerGap + PrototypeLayout.guideLead
+            let layout = LiveTVPreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)
+            let rulerTop = layout.contentFrame.minY - layout.bounds.minY + layout.heroHeight + LiveTVLayout.sectionGap
+            let firstRow = rulerTop + LiveTVLayout.rulerHeight + LiveTVLayout.rulerGap + LiveTVLayout.guideLead
             let plateX = layout.contentFrame.minX - layout.bounds.minX
             row("\(name) ruler top", mockup: mockup[0], app: rulerTop)
             row("\(name) first row top", mockup: mockup[1], app: firstRow)
-            row("\(name) row pitch", mockup: mockup[2], app: PrototypeLayout.rowHeight + PrototypeLayout.rowGap)
+            row("\(name) row pitch", mockup: mockup[2], app: LiveTVLayout.rowHeight + LiveTVLayout.rowGap)
             row("\(name) plate x", mockup: mockup[3], app: plateX)
-            row("\(name) plate width", mockup: mockup[4], app: PrototypeLayout.stationColumnWidth)
-            row("\(name) row height", mockup: mockup[5], app: PrototypeLayout.rowHeight)
-            row("\(name) first cell x", mockup: mockup[6], app: plateX + PrototypeLayout.stationColumnWidth + PrototypeLayout.columnGap)
-            row("\(name) window minutes", mockup: CGFloat(glass.windowMinutes), app: PrototypeLayout.viewportSeconds(for: 1_696) / 60)
+            row("\(name) plate width", mockup: mockup[4], app: LiveTVLayout.stationColumnWidth)
+            row("\(name) row height", mockup: mockup[5], app: LiveTVLayout.rowHeight)
+            row("\(name) first cell x", mockup: mockup[6], app: plateX + LiveTVLayout.stationColumnWidth + LiveTVLayout.columnGap)
+            row("\(name) window minutes", mockup: CGFloat(glass.windowMinutes), app: LiveTVLayout.viewportSeconds(for: 1_696) / 60)
             writeTable("guide-\(name)")
             table = []
         }
@@ -256,11 +256,15 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             })
     }
 
-    private func hostedPanel(_ glass: LiveTVGlassLayout, content: LiveTVGlassChannelPanelContent) -> some View {
+    private func hostedPanel(
+        _ glass: LiveTVGlassLayout, content: LiveTVGlassChannelPanelContent, hasRecordings: Bool = false
+    ) -> some View {
         ZStack(alignment: .topTrailing) {
             Color.black
             LiveTVGlassChannelPanel(
-                content: content, canvasHeight: canvas.height, onWatch: {}, onMultiview: {}, onToggleFavorite: {}, onClose: {})
+                content: content, canvasHeight: canvas.height, onWatch: {}, onMultiview: {}, onToggleFavorite: {},
+                onChangeLogo: hasRecordings ? {} : nil, onWatchFromStart: hasRecordings ? {} : nil,
+                onGuideTime: hasRecordings ? {} : nil, onClose: {})
                 .padding(.trailing, glass.panelMargin)
                 .padding(.top, glass.panelMargin)
         }
@@ -286,10 +290,14 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     }
 
     func testPanelRendersAtBothSizesWithoutClipping() throws {
-        for (glass, name) in [(LiveTVGlassLayout.hd1080, "1080"), (.uhd4K, "4K")] {
+        for (glass, name, hasRecordings) in [
+            (LiveTVGlassLayout.hd1080, "1080", false), (.uhd4K, "4K", false),
+            (.hd1080, "1080-recordings", true), (.uhd4K, "4K-recordings", true)
+        ] {
             LiveTVGlassLayout.override = glass
             let pixels = try render(
-                hostedPanel(glass, content: content(upcoming: 6, description: "A long description of the programme that wraps.")),
+                hostedPanel(glass, content: content(upcoming: 6, description: "A long description of the programme that wraps."),
+                            hasRecordings: hasRecordings),
                 name: "panel-\(name)")
             let ink = try XCTUnwrap(pixels.ink(in: CGRect(x: 0, y: 0, width: 1_920, height: 1_080), above: 120), "\(name) panel ink")
             XCTAssertGreaterThanOrEqual(ink.minX, canvas.width - glass.panelMargin - glass.panelWidth - 2, "\(name) left")

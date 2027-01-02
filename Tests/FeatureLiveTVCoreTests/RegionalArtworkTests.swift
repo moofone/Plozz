@@ -77,7 +77,7 @@ final class RegionalArtworkTests: XCTestCase {
     func testRegionalArtworkDoesNotAssignProgrammes() throws {
         let names = ["CBLTDT.ca": ["CBC (CBLT) Toronto, ON"], "CBOTDT.ca": ["CBC (CBOT) Ottawa, ON"]]
         let rows = ["CA: CBC Winnipeg", "US: CBC Winnipeg", "CA: CBC News Winnipeg"].map {
-            LiveTVPrototypeChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "")
+            LiveTVChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "")
         }
         let matcher = LiveTVGuideMatcher()
         let icons = try matcher.channelIcons(channels: rows, names: names, icons: names.mapValues { _ in first }, trustsGuideIDs: false)

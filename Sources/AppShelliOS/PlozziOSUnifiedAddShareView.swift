@@ -14,17 +14,6 @@ extension PlozziOSAppModel.AccountErrorMessage {
     }
 }
 
-/// iOS/iPadOS "Add a Media Share" — a native port of the tvOS unified flow. Reuses
-/// the shared `UnifiedAddShareModel` (all discovery / connect / verify / location
-/// logic) for SMB, WebDAV, NFS, SFTP and FTP/FTPS with native iOS idioms:
-///
-///  1. Choose device — "Detected automatically" list + "Enter an address manually"
-///  2. Connect — Protocol → Address+Port → credentials → nickname
-///  3. Verify — TOFU fingerprint approval (WebDAV/FTPS TLS / SFTP host key)
-///  4. Pick location — SMB shares, NFS exports, or drillable WebDAV/SFTP/FTP folders
-/// A separate coming-soon state is reserved for future unimplemented transports.
-///
-/// Its three output callbacks are wired to the iOS app model's add* handlers.
 @MainActor
 struct PlozziOSUnifiedAddShareView: View {
     @Environment(\.dismiss) private var dismiss
@@ -156,7 +145,6 @@ struct PlozziOSUnifiedAddShareView: View {
             case .connect: connectStep
             case .verifyTrust(let sha256): verifyStep(sha256)
             case .pickLocation: locationStep
-            case .comingSoon(let kind): comingSoonStep(kind)
             }
         }
         .navigationTitle(stepTitle)
@@ -179,7 +167,6 @@ struct PlozziOSUnifiedAddShareView: View {
         case .connect: return "Connect"
         case .verifyTrust: return viewModel.selectedTransport == .sftp ? "Verify Host Key" : "Verify Certificate"
         case .pickLocation: return locationTitle
-        case .comingSoon: return "Coming Soon"
         }
     }
 
@@ -189,7 +176,6 @@ struct PlozziOSUnifiedAddShareView: View {
         case .connect: viewModel.backToDevices()
         case .verifyTrust: viewModel.rejectTrust()
         case .pickLocation: viewModel.backToConnect()
-        case .comingSoon: viewModel.backToConnect()
         }
     }
 
@@ -342,8 +328,6 @@ struct PlozziOSUnifiedAddShareView: View {
 
     private var detectedPorts: [Int] { viewModel.detectedPorts(for: viewModel.selectedTransport) }
 
-    /// The protocol name itself is a brand (SMB, NFS…) so it stays verbatim; only
-    /// the "(detected)" annotation is translatable.
     private func protocolLabel(_ kind: MediaShareTransportKind) -> Text {
         viewModel.detectedDoors.contains { $0.transport == kind }
             ? Text("\(kind.badgeLabel) (detected)") : Text(verbatim: kind.badgeLabel)
@@ -533,18 +517,6 @@ struct PlozziOSUnifiedAddShareView: View {
 
     private func formatFingerprint(_ data: Data) -> String {
         data.map { String(format: "%02X", $0) }.joined(separator: ":")
-    }
-
-    // MARK: - Step 5: coming soon
-
-    private func comingSoonStep(_ kind: MediaShareTransportKind) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "hammer.fill").font(.system(size: 48)).foregroundStyle(palette.secondaryText)
-            Text("\(kind.badgeLabel) support is coming soon").font(.headline)
-            Button("Back") { viewModel.backToConnect() }.buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
     }
 }
 #endif

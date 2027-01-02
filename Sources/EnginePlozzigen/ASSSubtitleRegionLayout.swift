@@ -1,8 +1,6 @@
 import CoreGraphics
 import CoreModels
 
-/// Only clearly separated edge artwork is movable. Layer order is preserved
-/// within each region; a center/crossing layer keeps the entire frame authored.
 struct ASSSubtitleRegionLayout {
     struct Region {
         let indices: [Int]
@@ -26,14 +24,13 @@ struct ASSSubtitleRegionLayout {
         let clearGap = top.isEmpty || bottomBounds.minY - topBounds.maxY >= canvas.height * 0.12
         guard !bottom.isEmpty, top.count + bottom.count == rectangles.count, clearGap else {
             self = .init()
+            if let bands = sparseBands(rectangles, bounds: all) { return bands }
             return [.init(indices: Array(rectangles.indices), bounds: all, avoidance: .fixed)]
         }
 
         separated = true
         let canvasRect = CGRect(origin: .zero, size: canvas)
         let padding = canvas.height * 0.02
-        // Small animated glyph/blur changes stay inside the same clearance box.
-        // A disjoint replacement or blank frame starts a fresh envelope.
         if !lowerEnvelope.isNull, !lowerEnvelope.intersects(bottomBounds) {
             lowerEnvelope = .null
             upperEnvelope = .null
@@ -56,5 +53,29 @@ struct ASSSubtitleRegionLayout {
             avoidance: .lowerRegion(envelope: normalizedEnvelope, minimumY: minimumY)
         ))
         return result
+    }
+
+    private func sparseBands(_ rectangles: [CGRect], bounds: CGRect) -> [Region]? {
+        let area = bounds.width * bounds.height
+        guard rectangles.count >= 8, area >= 512 * 512 else { return nil }
+        var rows = Array(repeating: CGRect.null, count: 8)
+        for rect in rectangles {
+            let row = min(7, Int((rect.minY - bounds.minY) * 8 / bounds.height))
+            rows[row] = rows[row].union(rect)
+        }
+        var bands: [CGRect] = []
+        var current = CGRect.null
+        for rect in rows where !rect.isNull {
+            if !current.isNull, rect.minY - current.maxY >= 8 {
+                bands.append(current)
+                current = .null
+            }
+            current = current.union(rect)
+        }
+        bands.append(current)
+        guard bands.count > 1, bands.reduce(0, { $0 + $1.width * $1.height }) <= area / 2 else { return nil }
+        return bands.map { band in
+            Region(indices: rectangles.indices.filter { band.contains(rectangles[$0]) }, bounds: band, avoidance: .fixed)
+        }
     }
 }

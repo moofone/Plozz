@@ -4,7 +4,7 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-struct PrototypePreviewLayout {
+struct LiveTVPreviewLayout {
     let bounds: CGRect
     let contentFrame: CGRect
     let browseFrame: CGRect
@@ -13,14 +13,8 @@ struct PrototypePreviewLayout {
     let fadeEnd: CGFloat
     let metadataWidth: CGFloat
     let compact: Bool
-    /// A phone on its side: wide enough for the TV's side-by-side info bar,
-    /// but with so little height that the bar has to be one short strip and
-    /// the gaps tighten, or the guide below it shows barely a row.
     let short: Bool
     let hidesSidebar: Bool
-    /// How far the phone's guide reaches past the content margins on each
-    /// side, halving the dead space beside the logos and the trailing fade.
-    /// Nothing where the edge is a notch or rounded-corner inset.
     let guideSideBleed: CGFloat
     private let isSearching: Bool
 
@@ -48,11 +42,10 @@ struct PrototypePreviewLayout {
         return min(videoFrame.height, max(0, bounds.maxX - videoFrame.maxX))
     }
 
-    /// The gap between the info bar, the toolbar and the guide.
-    var sectionGap: CGFloat { short || isSearching ? PrototypeLayout.smallGap : PrototypeLayout.sectionGap }
+    var sectionGap: CGFloat { short || isSearching ? LiveTVLayout.smallGap : LiveTVLayout.sectionGap }
 
     var heroArtworkSize: CGSize {
-        let height = max(0, min(heroHeight - PrototypeLayout.smallGap, compact ? 92 : 220))
+        let height = max(0, min(heroHeight - LiveTVLayout.smallGap, compact ? 92 : 220))
         return CGSize(width: (height * 16 / 9).rounded(), height: height.rounded())
     }
 
@@ -86,10 +79,10 @@ struct PrototypePreviewLayout {
     var availableSidebarWidth: CGFloat {
         #if os(tvOS)
         guard contentFrame.width >= 960,
-              contentFrame.height - heroHeight - PrototypeLayout.sectionGap >= 420 else { return 0 }
+              contentFrame.height - heroHeight - LiveTVLayout.sectionGap >= 420 else { return 0 }
         let preferred: CGFloat = contentFrame.width >= 1_400 ? 384 : 320
-        return min(preferred, contentFrame.width - PrototypeLayout.sectionGap
-            - PrototypeLayout.guideInset * 2 - PrototypeLayout.compactWidth)
+        return min(preferred, contentFrame.width - LiveTVLayout.sectionGap
+            - LiveTVLayout.guideInset * 2 - LiveTVLayout.compactWidth)
         #else
         return Self.categorySidebarWidth(contentFrame.size)
         #endif
@@ -111,10 +104,9 @@ struct PrototypePreviewLayout {
     var columnGap: CGFloat {
         guard sidebarWidth > 0 else { return 0 }
         #if os(tvOS)
-        // Inside the shared panel, the guide already supplies the gutter before its stations.
         if !isSearching { return 0 }
         #endif
-        return PrototypeLayout.sectionGap
+        return LiveTVLayout.sectionGap
     }
 
     var guideWidth: CGFloat {
@@ -163,12 +155,8 @@ struct PrototypePreviewLayout {
         compact = bounds.width < 650
         #if os(tvOS)
         let side: CGFloat = topNavigationInsets.top > 0 ? topNavigationInsets.trailing : 32
-        // The rail and guide share physical-screen coordinates. Title-safe insets
-        // can change during mounting and must not move or resize the pinned guide.
         let leading = (topNavigationInsets.top > 0 ? topNavigationInsets.leading : 32)
-            + (navigationInset > 0 ? PrototypeLayout.inset : 0)
-        // The retained fullscreen host may report zero safe area even under the
-        // native sidebar's collapsed tab. Reserve its header, as Library does.
+            + (navigationInset > 0 ? LiveTVLayout.inset : 0)
         let nativeTop = nativeNavigation && topNavigationInsets.top == 0
             ? max(120, safeAreaInsets.top) : safeAreaInsets.top
         let top = max(32, topNavigationInsets.top > 0 ? topNavigationInsets.top : nativeTop)
@@ -199,25 +187,19 @@ struct PrototypePreviewLayout {
         #endif
         let browsingHeroHeight = short ? 100 : min(
             contentFrame.height * (largeText ? 0.48 : 0.30),
-            // Just the info bar: the art and its gap on a TV (no dead band above
-            // it), and on a phone the art row plus three lines of text.
-            // (184 on a phone is its bar's content exactly: art row, title,
-            // timing and two lines of summary, with no dead band above.)
             largeText ? 440 : (compact ? 184 : 236)
         )
         #if os(tvOS)
         let videoLeading = bounds.minX
         let videoWidth = bounds.width
-        // Budget one title and four caption lines, including their leading,
-        // independently of how much metadata the focused channel supplies.
         let caption = ceil(UIFont.preferredFont(forTextStyle: .caption1).lineHeight)
         let title = ceil(UIFont.preferredFont(forTextStyle: .title3).lineHeight)
-        let detailsHeight = title + 4 * (caption + PrototypeLayout.smallGap)
+        let detailsHeight = title + 4 * (caption + LiveTVLayout.smallGap)
         heroHeight = min(browsingHeroHeight, largeText ? 330 : (isSearching ? 150 : detailsHeight))
         #else
         let categoryWidth = Self.categorySidebarWidth(contentFrame.size)
         let videoLeading = categoryWidth > 0
-            ? contentFrame.minX + categoryWidth + PrototypeLayout.sectionGap - guideSideBleed
+            ? contentFrame.minX + categoryWidth + LiveTVLayout.sectionGap - guideSideBleed
             : bounds.minX + safeAreaInsets.leading
         let videoWidth = max(1, bounds.maxX - safeAreaInsets.trailing - videoLeading)
         let previewTop = (toolbarControlsBottom ?? contentFrame.minY) + 8
@@ -242,9 +224,7 @@ struct PrototypePreviewLayout {
     }
 }
 
-/// Interpolate layout proposals so embedded video surfaces resize on every frame,
-/// rather than jumping to their final bounds underneath an animated SwiftUI frame.
-struct PrototypeVideoPlacement: ViewModifier, Animatable {
+struct LiveTVVideoPlacement: ViewModifier, Animatable {
     var frame: CGRect
     var focus: VideoCardFocus?
 
@@ -268,7 +248,7 @@ struct PrototypeVideoPlacement: ViewModifier, Animatable {
     }
 }
 
-struct PrototypeVideoClip: Shape {
+struct LiveTVVideoClip: Shape {
     var reflectionHeight: CGFloat
     var topReflectionHeight: CGFloat = 0
     var leftReflectionWidth: CGFloat = 0
@@ -296,7 +276,7 @@ struct PrototypeVideoClip: Shape {
     }
 }
 
-struct PrototypeGuideHitRegion: Shape {
+struct LiveTVGuideHitRegion: Shape {
     var top: CGFloat
     var sidebarWidth: CGFloat = 0
     var sidebarOnTrailing = false
@@ -312,8 +292,8 @@ struct PrototypeGuideHitRegion: Shape {
     }
 }
 
-struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
-    let layout: PrototypePreviewLayout
+struct LiveTVBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
+    let layout: LiveTVPreviewLayout
     var extendsGuideToEdges = true
     @ViewBuilder let header: () -> Header
     @ViewBuilder let sidebar: () -> Sidebar
@@ -330,7 +310,6 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
                 guideSlot
                     .frame(width: layout.guideWidth)
             }
-            // The content and its stationary glass share one extended outline at the screen bottom.
             .padding(.bottom, LiveTVGuidePanel.radius)
             .clipShape(.rect(cornerRadius: LiveTVGuidePanel.radius))
             .background {
@@ -339,12 +318,12 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
                     .accessibilityHidden(true)
             }
             .padding(.bottom, -LiveTVGuidePanel.radius)
-            .animation(reduceMotion ? nil : PrototypeLayout.sidebarAnimation, value: layout.hidesSidebar)
+            .animation(reduceMotion ? nil : LiveTVLayout.sidebarAnimation, value: layout.hidesSidebar)
         }
         #else
         HStack(alignment: .top, spacing: layout.columnGap) {
             sidebarSlot
-            VStack(spacing: PrototypeLayout.smallGap) {
+            VStack(spacing: LiveTVLayout.smallGap) {
                 header()
                     .zIndex(1)
                 guideSlot
@@ -359,9 +338,8 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
         if layout.availableSidebarWidth > 0 {
             ZStack(alignment: .topLeading) {
                 #if os(tvOS)
-                // Keep the native scroll view and its viewport intact while the pane is hidden.
                 sidebar()
-                    .padding([.leading, .top], PrototypeLayout.sectionGap)
+                    .padding([.leading, .top], LiveTVLayout.sectionGap)
                     .frame(width: layout.availableSidebarWidth)
                     .geometryGroup()
                     .offset(x: layout.hidesSidebar
@@ -397,27 +375,25 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
 }
 
 #if os(iOS)
-private struct PrototypeScrollTopBoundaryKey: EnvironmentKey {
+private struct LiveTVScrollTopBoundaryKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
 
 extension EnvironmentValues {
-    var prototypeScrollTopBoundary: CGFloat? {
-        get { self[PrototypeScrollTopBoundaryKey.self] }
-        set { self[PrototypeScrollTopBoundaryKey.self] = newValue }
+    var liveTVScrollTopBoundary: CGFloat? {
+        get { self[LiveTVScrollTopBoundaryKey.self] }
+        set { self[LiveTVScrollTopBoundaryKey.self] = newValue }
     }
 }
 
-struct PrototypeScrollUnderlap: ViewModifier {
-    @Environment(\.prototypeScrollTopBoundary) private var topBoundary
+struct LiveTVScrollUnderlap: ViewModifier {
+    @Environment(\.liveTVScrollTopBoundary) private var topBoundary
     @State private var topInset: CGFloat = 0
 
     func body(content: Content) -> some View {
         Group {
             if #available(iOS 26.0, *) {
                 content
-                    // Keep the search row in the preview layout while preserving
-                    // its resting clearance inside the expanded scroll viewport.
                     .safeAreaBar(edge: .top, spacing: 0) {
                         Color.clear.frame(height: topInset)
                             .allowsHitTesting(false)
@@ -443,7 +419,7 @@ struct PrototypeScrollUnderlap: ViewModifier {
 
 #endif
 
-struct PrototypeGuidePlacement<Content: View>: View {
+struct LiveTVGuidePlacement<Content: View>: View {
     let frame: CGRect
     let canvasWidth: CGFloat
     @ViewBuilder let content: () -> Content
@@ -453,7 +429,6 @@ struct PrototypeGuidePlacement<Content: View>: View {
         content()
             .frame(width: frame.width, height: frame.height)
             #if os(tvOS)
-            // The layout reserves the rail on the logical leading edge; position mirrors it in RTL.
             .position(x: frame.midX, y: frame.midY)
             #else
             .position(
@@ -464,9 +439,8 @@ struct PrototypeGuidePlacement<Content: View>: View {
     }
 }
 
-/// The player stays mounted beneath this scrim; watching only removes the guide.
 struct PrototypePreviewScrim: View {
-    let layout: PrototypePreviewLayout
+    let layout: LiveTVPreviewLayout
     let reduceTransparency: Bool
     @Environment(\.themePalette) private var palette
     @Environment(\.gradientBackgroundsEnabled) private var gradientEnabled
@@ -511,13 +485,10 @@ struct PrototypePreviewScrim: View {
     }
 }
 
-/// The guide's info bar: the programme's art (the channel's logo when the guide
-/// has none) with the channel, title, a progress bar between the start and end
-/// times, and "subtitle – description" beside it.
-struct PrototypePreviewHero: View {
-    let channel: LiveTVPrototypeChannel?
-    let program: LiveTVPrototypeProgram?
-    let layout: PrototypePreviewLayout
+struct LiveTVPreviewHero: View {
+    let channel: LiveTVChannel?
+    let program: LiveTVProgram?
+    let layout: LiveTVPreviewLayout
     let watch: () -> Void
     var watchTitle: LocalizedStringResource?
     var isLoading = false
@@ -532,24 +503,21 @@ struct PrototypePreviewHero: View {
     var body: some View {
         Group {
             if isLoading {
-                PrototypePreviewHeroSkeleton(layout: layout)
+                LiveTVPreviewHeroSkeleton(layout: layout)
             } else if let channel {
                 #if os(tvOS)
                 details(channel)
                     .frame(maxWidth: min(layout.metadataWidth, max(0, layout.heroWidth
                         - (reservesPhysicalRightCorner ? layout.cornerWidthLimit : layout.guideMediaFrame.width)
-                        - PrototypeLayout.sectionGap)), alignment: .topLeading)
+                        - LiveTVLayout.sectionGap)), alignment: .topLeading)
                 #else
                 if layout.compact {
                     compactBar(channel)
                 } else if layout.short {
                     shortBar(channel)
                 } else {
-                    // Top-aligned in a box the art's height, so the art and the
-                    // first line of text sit in the same place whatever the text
-                    // or the image's own proportions turn out to be.
-                    VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
-                        HStack(alignment: .top, spacing: PrototypeLayout.sectionGap) {
+                    VStack(alignment: .leading, spacing: LiveTVLayout.smallGap) {
+                        HStack(alignment: .top, spacing: LiveTVLayout.sectionGap) {
                             artwork(channel)
                             details(channel)
                                 .frame(maxWidth: .infinity, maxHeight: artSize.height, alignment: .topLeading)
@@ -564,7 +532,7 @@ struct PrototypePreviewHero: View {
                 }
                 #endif
             } else {
-                VStack(alignment: .leading, spacing: PrototypeLayout.rowGap) {
+                VStack(alignment: .leading, spacing: LiveTVLayout.rowGap) {
                     Text("Find your next channel")
                         .font(.title.weight(.semibold))
                     Text("Browse by channel, genre or what's on.")
@@ -589,7 +557,7 @@ struct PrototypePreviewHero: View {
                 }
             }
             .frame(width: layout.guideMediaFrame.width, height: layout.guideMediaFrame.height)
-            .clipShape(.rect(cornerRadius: PrototypeLayout.logoRadius))
+            .clipShape(.rect(cornerRadius: LiveTVLayout.logoRadius))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: url)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -599,15 +567,12 @@ struct PrototypePreviewHero: View {
         .clipped()
         #endif
         #if DEBUG
-        .modifier(PrototypeHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
+        .modifier(LiveTVHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
         #endif
     }
 
-    /// The TV's info bar squeezed into a phone's landscape strip: art, then
-    /// the details, then Watch, all on one line so none of it needs a row of
-    /// its own.
-    private func shortBar(_ channel: LiveTVPrototypeChannel) -> some View {
-        HStack(alignment: .center, spacing: PrototypeLayout.gap) {
+    private func shortBar(_ channel: LiveTVChannel) -> some View {
+        HStack(alignment: .center, spacing: LiveTVLayout.gap) {
             artwork(channel)
             details(channel)
                 .frame(maxWidth: layout.metadataWidth, maxHeight: artSize.height, alignment: .leading)
@@ -642,15 +607,11 @@ struct PrototypePreviewHero: View {
         .accessibilityIdentifier("live-tv-info-watch")
     }
 
-    /// The phone's info bar, top to bottom: the art beside its channel and the
-    /// Watch button, then the title, the progress bar between its times, and
-    /// "subtitle – description". Every line keeps its place whether or not the
-    /// guide has it, so tapping from programme to programme never reflows.
-    private func compactBar(_ channel: LiveTVPrototypeChannel) -> some View {
+    private func compactBar(_ channel: LiveTVChannel) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: PrototypeLayout.gap) {
+            HStack(alignment: .center, spacing: LiveTVLayout.gap) {
                 artwork(channel)
-                VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+                VStack(alignment: .leading, spacing: LiveTVLayout.smallGap) {
                     Text(channel.name)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.secondaryText)
@@ -679,9 +640,7 @@ struct PrototypePreviewHero: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    /// A fixed 16:9 plate with the art fitted inside it, never cropped or
-    /// resized to the image: a poster and a wide still occupy the same box.
-    private func artwork(_ channel: LiveTVPrototypeChannel) -> some View {
+    private func artwork(_ channel: LiveTVChannel) -> some View {
         let size = artSize
         return ZStack {
             palette.primaryText.opacity(0.06)
@@ -696,19 +655,19 @@ struct PrototypePreviewHero: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: PrototypeLayout.logoRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: LiveTVLayout.logoRadius, style: .continuous))
         #if DEBUG
-        .modifier(PrototypeBrowseLayoutObservation(element: "artwork"))
+        .modifier(LiveTVBrowseLayoutObservation(element: "artwork"))
         #endif
         .accessibilityHidden(true)
     }
 
-    private func logo(_ channel: LiveTVPrototypeChannel, size: CGSize) -> some View {
-        PrototypeStationMark(channel: channel, plateSize: size)
+    private func logo(_ channel: LiveTVChannel, size: CGSize) -> some View {
+        LiveTVStationMark(channel: channel, plateSize: size)
     }
 
-    private func details(_ channel: LiveTVPrototypeChannel) -> some View {
-        VStack(alignment: .leading, spacing: layout.compact ? 2 : PrototypeLayout.smallGap) {
+    private func details(_ channel: LiveTVChannel) -> some View {
+        VStack(alignment: .leading, spacing: layout.compact ? 2 : LiveTVLayout.smallGap) {
             Text(program == nil ? channel.category : channel.name)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.secondaryText)
@@ -743,10 +702,9 @@ struct PrototypePreviewHero: View {
         }
     }
 
-    /// Start time, how far through the programme we are, end time.
-    private func timing(_ program: LiveTVPrototypeProgram) -> some View {
+    private func timing(_ program: LiveTVProgram) -> some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: PrototypeLayout.gap) {
+            HStack(spacing: LiveTVLayout.gap) {
                 Text(verbatim: program.start.formatted(.dateTime.hour().minute().locale(locale)))
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
@@ -768,13 +726,13 @@ struct PrototypePreviewHero: View {
     }
 }
 
-struct PrototypeSearchSummary: View {
+struct LiveTVSearchSummary: View {
     let channelCount: Int
     let category: String?
     @Environment(\.themePalette) private var palette
 
     var body: some View {
-        HStack(spacing: PrototypeLayout.smallGap) {
+        HStack(spacing: LiveTVLayout.smallGap) {
             Text("\(channelCount) channels")
             if let category {
                 Text("in \(category)", comment: "Search summary: channels in the named category or genre. %@ is a category, not a time duration.")

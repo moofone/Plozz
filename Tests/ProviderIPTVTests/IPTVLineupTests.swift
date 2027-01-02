@@ -29,6 +29,7 @@ final class IPTVLineupTests: XCTestCase {
         full.guideName = "Nyheter"
         full.guideCountry = "SE"
         full.guideLanguage = "SV"
+        full.replay = .xtream(LiveTVReplayAvailability(retentionDays: 2, xtreamTimeZoneID: "Europe/Stockholm")!, hls: false)
         return [IPTVLineupEntry(full), IPTVLineupEntry(live("live:2", title: ""))]
     }
 
@@ -126,13 +127,50 @@ final class IPTVLineupTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(IPTVRecord.self, from: oldRecord).guideLanguage)
     }
 
+    func testLegacyLineupRestoresWithoutInventingArchiveSupport() throws {
+        let entry = IPTVLineupEntry(live("live:1"))
+        // Construct a genuine v1 blob (no tag table, string channelNumber, no guideLanguage, no replay).
+        var legacy = Data([1, 1, 0, 0, 0])
+        for value in [entry.id, entry.title] {
+            var length = UInt32(value.utf8.count).littleEndian
+            withUnsafeBytes(of: &length) { legacy.append(contentsOf: $0) }
+            legacy.append(contentsOf: value.utf8)
+        }
+        // Five absent optional strings: channelNumber, posterURL, guideID, guideName, guideCountry.
+        for _ in 0..<5 { legacy.append(contentsOf: [255, 255, 255, 255]) }
+        // Zero tags.
+        legacy.append(contentsOf: [0, 0, 0, 0])
+        let saved = try XCTUnwrap(IPTVLineupEntry.decode(legacy))
+        XCTAssertEqual(saved, [entry])
+        XCTAssertNil(saved.first?.replayAvailability)
+    }
+
+    func testXtreamArchiveRequiresUsablePanelTimeAndHonorsHLSOnlyOutput() throws {
+        let object: IPTVObject = ["stream_id": .number(8), "tv_archive": .number(1), "tv_archive_duration": .text("5")]
+        XCTAssertNil(try IPTVMapping.listEntry(object, library: "live").replay)
+        XCTAssertNil(try IPTVMapping.listEntry(object, library: "live", archiveTimeZone: "not-a-zone").replay)
+        let record = try IPTVMapping.listEntry(object, library: "live", archiveTimeZone: "UTC", outputFormats: ["m3u8"])
+        guard case .xtream(let policy, true) = record.replay else { return XCTFail("Expected HLS-only archive.") }
+        XCTAssertEqual(policy.retentionDays, 5)
+        XCTAssertNil(try IPTVMapping.listEntry(object, library: "movies", archiveTimeZone: "UTC").replay)
+        var malformed = object
+        malformed["tv_archive_duration"] = .boolean(true)
+        XCTAssertNil(try IPTVMapping.listEntry(malformed, library: "live", archiveTimeZone: "UTC").replay)
+    }
+
+    func testVersionTwoLineupIsRebuiltBecauseItsLayoutIsAmbiguous() throws {
+        var data = try XCTUnwrap(IPTVLineupEntry.encode([IPTVLineupEntry(live("live:1"))]))
+        data[data.startIndex] = 2
+        XCTAssertNil(IPTVLineupEntry.decode(data))
+    }
+
     func testDamagedLineupIsRejectedRatherThanPartlyRead() throws {
         let data = try XCTUnwrap(IPTVLineupEntry.encode(entries()))
         XCTAssertNil(IPTVLineupEntry.decode(Data()))
         XCTAssertNil(IPTVLineupEntry.decode(data.dropLast()))
         XCTAssertNil(IPTVLineupEntry.decode(data + [0]))
         var otherVersion = data
-        otherVersion[otherVersion.startIndex] = 3
+        otherVersion[otherVersion.startIndex] = 0xff
         XCTAssertNil(IPTVLineupEntry.decode(otherVersion))
         var inflatedCount = data
         inflatedCount.replaceSubrange(1..<5, with: [0xFE, 0xFF, 0xFF, 0xFF])
@@ -314,5 +352,60 @@ final class IPTVLineupTests: XCTestCase {
         let other = try IPTVCatalog(url: url, key: key)
         try other.insert(live("live:2"))
         XCTAssertNotEqual(try catalog.dataVersion(), before)
+    }
+
+    func testXtreamIsAdultFlagPropagatesThroughLineupAndCatalog() throws {
+        let payload: IPTVObject = [
+            "stream_id": .text("555"),
+            "name": .text("Playboy TV"),
+            "category_id": .text("10"),
+            "is_adult": .number(1)
+        ]
+        let record = try IPTVMapping.listEntry(payload, library: "live", categories: ["10": "Entertainment"])
+        XCTAssertEqual(record.item.officialRating, "18+")
+
+        let adultEntry = IPTVLineupEntry(record)
+        let normalEntry = IPTVLineupEntry(live("live:556", title: "News One"))
+        XCTAssertTrue(adultEntry.isAdult)
+        XCTAssertFalse(normalEntry.isAdult)
+
+        let encoded = try XCTUnwrap(IPTVLineupEntry.encode([adultEntry, normalEntry]))
+        let decoded = try XCTUnwrap(IPTVLineupEntry.decode(encoded))
+        XCTAssertEqual(decoded, [adultEntry, normalEntry])
+        XCTAssertTrue(decoded[0].isAdult)
+        XCTAssertFalse(decoded[1].isAdult)
+
+        let built = IPTVCatalogReader.buildLiveChannels(decoded)
+        XCTAssertEqual(built.count, 2)
+        XCTAssertEqual(built[0].name, "Playboy TV")
+        XCTAssertEqual(built[0].groups, ["Entertainment"])
+        XCTAssertTrue(built[0].isAdult)
+        XCTAssertFalse(built[1].isAdult)
+
+        var v4 = Data([4])
+        func appendU32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { v4.append(contentsOf: $0) } }
+        func appendText(_ text: String?) {
+            guard let text else { appendU32(UInt32.max); return }
+            appendU32(UInt32(text.utf8.count))
+            v4.append(contentsOf: text.utf8)
+        }
+        appendU32(1)
+        appendText("Entertainment")
+        appendU32(1)
+        appendText("live:555")
+        appendText("Playboy TV")
+        appendU32(UInt32.max)
+        appendText(nil)
+        appendText(nil)
+        appendText(nil)
+        appendText(nil)
+        appendText(nil)
+        appendU32(1)
+        appendU32(0)
+        appendU32(UInt32.max)
+        appendText(nil)
+        let decodedV4 = try XCTUnwrap(IPTVLineupEntry.decode(v4))
+        XCTAssertEqual(decodedV4.count, 1)
+        XCTAssertFalse(decodedV4[0].isAdult)
     }
 }

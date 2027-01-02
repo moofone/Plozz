@@ -6,8 +6,6 @@ struct HomeDisplayPreferencesDto: Decodable {
     let CustomPrefs: [String: String?]?
 }
 
-/// The native Emby ContentService contract. Only verified SectionType values
-/// are interpreted; unknown sections retain their server-owned presentation.
 struct EmbyHomeSectionDto: Decodable {
     let Id: String
     let Name: String? // l10n:content — server-authored section heading
@@ -85,13 +83,11 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
             guard HomeRecommendationScope.current?.isActive != false else { throw CancellationError() }
             guard latest.count <= limit else { throw AppError.invalidResponse }
             if latest.count < limit {
-                return latest.compactMap { item in
-                    guard !isWebSection || Self.isHomeVideo(item) else { return nil }
-                    return map(item: item).taggingLibrary(parent)
-                }
+                return try await mapCards(latest.filter { !isWebSection || Self.isHomeVideo($0) })
+                    .map { $0.taggingLibrary(parent) }
             }
-            // A wider native prefix can regroup a lone episode into its series.
-            // Keep only the terminal response, never slices from different widths.
+            // Emby can regroup an episode under its series when the requested prefix
+            // grows, so slices from different widths cannot be combined.
             guard limit < maxLimit else { throw AppError.invalidResponse }
             limit = min(limit * (videoOnly ? 4 : 2), maxLimit)
         }
@@ -104,11 +100,10 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
             return try await catalogRecentlyAddedPage(in: libraryID, kind: kind, startIndex: startIndex, limit: limit)
         }
         guard startIndex >= 0, limit > 0, startIndex < Int.max - limit else { throw AppError.invalidResponse }
-        // The server ranks grouped shows by new episodes, not by the series' DateCreated.
         let items = try await client.latestItems(
             userID: session.userID, limit: startIndex + limit + 1, parentID: libraryID, videoOnly: true
         )
-        return .prefix(items.map { map(item: $0).taggingLibrary(libraryID) }, startIndex: startIndex, limit: limit)
+        return .prefix(try await mapCards(items).map { $0.taggingLibrary(libraryID) }, startIndex: startIndex, limit: limit)
     }
 
     public func homeRowPage(_ feed: HomeRowFeed, startIndex: Int, limit: Int) async throws -> HomeRowPage {
@@ -122,7 +117,7 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
                 let latest = try await client.latestItems(
                     userID: session.userID, limit: startIndex + limit + 1, parentID: library
                 )
-                items += latest.filter { seen.insert($0.Id).inserted }.map { map(item: $0).taggingLibrary(library) }
+                items += try await mapCards(latest.filter { seen.insert($0.Id).inserted }).map { $0.taggingLibrary(library) }
             }
             return .prefix(items, startIndex: startIndex, limit: limit)
         }
@@ -142,7 +137,6 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
             do {
                 native = try await client.nativeHomeSections(userID: session.userID)
             } catch AppError.notFound {
-                // Only a missing ContentService endpoint permits legacy fallback.
                 native = nil
             }
             if let native {
@@ -183,8 +177,6 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
                     do {
                         allowedParents = .success(try await homeVisibleParents(excluding: excludingLibraryIDs))
                     } catch {
-                        // Retain a failed lookup too: dependent rows share the
-                        // failure, while library-scoped rows can still succeed.
                         allowedParents = .failure(Self.homeRequestError(error))
                     }
                 }
@@ -211,8 +203,8 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
         let isNative = kind == .emby && section.id.hasPrefix("emby:")
         guard isNative || section.id.hasPrefix("web:") else { throw AppError.invalidResponse }
         if !isNative, section.kind == .recordings {
-            // Recordings has no library filter or reliable root-library attribution.
-            // Do not let this unscoped endpoint bypass a hidden library.
+            // Recordings cannot be filtered by library or reliably attributed to one,
+            // so the endpoint can expose hidden libraries.
             guard excludingLibraryIDs.isEmpty else { return [] }
             let items = try await client.activeHomeRecordings(
                 userID: session.userID, limit: boundedLimit
@@ -248,13 +240,13 @@ extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInvent
             } else {
                 throw AppError.invalidResponse
             }
-            for dto in items where Self.isHomeVideo(dto) && dismissals.admits(dto) {
-                var item = map(item: dto).taggingLibrary(parent)
+            for card in try await mapCards(items.filter { Self.isHomeVideo($0) && dismissals.admits($0) }) {
+                var item = card.taggingLibrary(parent)
                 if section.kind.isWatchHistory {
                     item.isServerWatchHistoryMember = true
                     guard ContinueWatchingPolicy.admits(item) else { continue }
                 }
-                guard seen.insert(dto.Id).inserted else { continue }
+                guard seen.insert(item.id).inserted else { continue }
                 result.append(item)
             }
         }

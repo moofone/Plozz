@@ -3,19 +3,13 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// What TMDB knows about one TV network, and the logo chosen for it.
 public struct TMDbNetworkLogo: Codable, Equatable, Sendable {
     public let networkID: Int
     public let name: String
-    /// ISO 3166-1 country, `nil` when TMDB does not know it.
     public let originCountry: String?
-    /// TMDB image path such as `/abc.png`, `nil` when the network has no logo.
     public let filePath: String?
-    /// Pixel size of the chosen image as TMDB lists it, `nil` when not known (stored before sizes were kept).
     public let pixelWidth: Int?
     public let pixelHeight: Int?
-    /// The best few logo files TMDB lists for the network (see ``TMDbNetworkLogoClient/maximumVariants``), the chosen one first.
-    /// `nil` when stored before variants were kept; the logo service then asks TMDB once more.
     public let variantPaths: [String]?
 
     public init(
@@ -33,7 +27,6 @@ public struct TMDbNetworkLogo: Codable, Equatable, Sendable {
 
     public var logoURL: URL? { filePath.flatMap(TMDbNetworkLogoClient.imageURL(filePath:)) }
 
-    /// The URLs of ``variantPaths``, the chosen logo first.
     public var variantURLs: [URL] {
         ([filePath].compactMap { $0 } + (variantPaths ?? [])).compactMap(TMDbNetworkLogoClient.imageURL(filePath:)).reduce(into: []) {
             if !$0.contains($1) { $0.append($1) }
@@ -41,16 +34,9 @@ public struct TMDbNetworkLogo: Codable, Equatable, Sendable {
     }
 }
 
-/// Reads TV network details and logos through the app's existing TMDB access.
-///
-/// The request URL and auth header builders are the ones the TMDB metadata provider uses,
-/// so a bundled token, a user's own key and a proxy all work as they do elsewhere. Calls
-/// share a rate limiter and a circuit breaker, and nothing is requested while access is
-/// disabled. Image bytes come straight from TMDB's CDN and are never fetched here.
 public struct TMDbNetworkLogoClient: Sendable {
     public enum Failure: Error, Equatable, Sendable {
         case disabled
-        /// The breaker is open after repeated failures, or the key was rejected.
         case unavailable
         case invalidResponse
     }
@@ -81,7 +67,6 @@ public struct TMDbNetworkLogoClient: Sendable {
         return URL(string: imageBase + filePath)
     }
 
-    /// Name, country and chosen logo for one network; `nil` when TMDB has no such network.
     public func logo(forNetworkID id: Int) async throws -> TMDbNetworkLogo? {
         guard let details = try await get(DetailsResponse.self, path: "/3/network/\(id)") else { return nil }
         let images = try await get(ImagesResponse.self, path: "/3/network/\(id)/images")
@@ -94,8 +79,6 @@ public struct TMDbNetworkLogoClient: Sendable {
             variantPaths: Self.rankedLogos(images?.logos ?? []).prefix(Self.maximumVariants).compactMap(\.file_path)
         )
     }
-
-    // MARK: Selection
 
     struct DetailsResponse: Decodable, Sendable {
         let name: String?
@@ -119,21 +102,16 @@ public struct TMDbNetworkLogoClient: Sendable {
         return type == ".svg" || type == "svg"
     }
 
-    /// Sharp at the largest size a logo is drawn (the 351 × 124 pt channel panel at 4K, 702 × 248 px): one axis reaches the box.
     static let panelWidth = 702, panelHeight = 248
 
     static func isLargeEnough(_ image: Image) -> Bool {
         (image.width ?? 0) >= panelWidth || (image.height ?? 0) >= panelHeight
     }
 
-    /// Prefers an image large enough for the panel, then an `.svg` original (TMDB serves it as a PNG), then the highest vote
-    /// average, then the widest image; the path breaks any remaining tie.
     static func bestLogo(_ logos: [Image]) -> Image? { rankedLogos(logos).first }
 
-    /// How many of a network's listed logos are kept as variants for the per-theme pick (the `/images` call returns them all anyway).
     public static let maximumVariants = 5
 
-    /// Every usable logo, best first by the key of ``bestLogo(_:)``.
     static func rankedLogos(_ logos: [Image]) -> [Image] {
         logos.filter { $0.file_path.map { $0.hasPrefix("/") } ?? false }.sorted { lhs, rhs in
             func key(_ image: Image) -> (Int, Int, Double, Int) {
@@ -145,8 +123,6 @@ public struct TMDbNetworkLogoClient: Sendable {
             return (lhs.file_path ?? "") < (rhs.file_path ?? "")
         }
     }
-
-    // MARK: Transport
 
     func get<Value: Decodable & Sendable>(_ type: Value.Type, path: String) async throws -> Value? {
         guard access.isEnabled else { throw Failure.disabled }

@@ -5,7 +5,6 @@ import CoreNetworking
 import Network
 #endif
 
-/// Everything Settings needs to draw the Schedules Direct screen.
 public struct SchedulesDirectState: Equatable, Sendable {
     public enum SyncBlock: Equatable, Sendable {
         case notBefore(Date)
@@ -44,14 +43,9 @@ public struct SchedulesDirectState: Equatable, Sendable {
     static let disabled = SchedulesDirectState(isEnabled: false, lastSyncFailed: false)
 }
 
-/// Facade over the Schedules Direct account: sign-in, lineups and sync, for one
-/// profile namespace. Mirrors `SeerService`: shared logic here, thin app shells.
-///
-/// Gated by `RuntimeFeatureFlag.schedulesDirect`: with the flag off every call
-/// returns or throws ``SchedulesDirectError/featureDisabled`` before any network,
-/// Keychain or file access.
 public final class SchedulesDirectService: @unchecked Sendable {
     private let namespace: String?
+    private let secureStore: any SecureStoring
     private let featureFlags: RuntimeFeatureFlags
     private let storage: SchedulesDirectStorage
     private let credentialStore: SchedulesDirectCredentialStore
@@ -78,6 +72,7 @@ public final class SchedulesDirectService: @unchecked Sendable {
         isNetworkAllowed: @escaping @Sendable () async -> Bool = SchedulesDirectNetworkPolicy.allowsSync
     ) {
         self.namespace = namespace
+        self.secureStore = secureStore
         self.featureFlags = featureFlags
         self.storage = storage
         self.credentialStore = SchedulesDirectCredentialStore(secureStore: secureStore, namespace: namespace)
@@ -92,8 +87,6 @@ public final class SchedulesDirectService: @unchecked Sendable {
     }
 
     public var isEnabled: Bool { featureFlags.isEnabled(.schedulesDirect) }
-
-    // MARK: State
 
     public func state() async -> SchedulesDirectState {
         guard isEnabled else { return .disabled }
@@ -120,42 +113,59 @@ public final class SchedulesDirectService: @unchecked Sendable {
         )
     }
 
-    // MARK: Account
-
-    /// Validates the login with one token request and one status call, then saves
-    /// only the username and password hash. Nothing is stored when validation fails.
     public func signIn(username: String, password: String) async throws {
         try requireEnabled()
         let credentials = SchedulesDirectCredentials(username: username, password: password)
         guard !credentials.username.isEmpty, !password.isEmpty else {
             throw SchedulesDirectError.needsAttention(.init(reason: .invalidCredentials, message: "Enter a username and password."))
         }
-        if let previous = credentialStore.load(), previous.accountKey != credentials.accountKey {
-            purgeAccount(previous)
-        }
-        let session = await session(for: credentials)
-        await session.update(credentials: credentials)
+        let previous = credentialStore.load()
+        let session = sharedSession(for: credentials)
+        let previousAttention = await session.governor.snapshot.attention
         await session.governor.clearAttention()
-        _ = try await session.token()
-        let status = try await session.json(SchedulesDirectStatus.self, .init(method: .get, path: "/status"))
+        let status: SchedulesDirectStatus
+        do {
+            try await session.signIn(credentials)
+            status = try await session.json(SchedulesDirectStatus.self, .init(method: .get, path: "/status"))
+        } catch {
+            if let previousAttention {
+                await session.governor.recordAttention(previousAttention)
+            } else {
+                await session.governor.clearAttention()
+            }
+            throw error
+        }
         var account = cacheStore.loadAccount(accountKey: credentials.accountKey) ?? SchedulesDirectAccountSnapshot()
         account.expires = status.accountExpiry
         account.maxLineups = status.account?.maxLineups
         cacheStore.saveAccount(account, accountKey: credentials.accountKey)
-        do { try credentialStore.save(credentials) } catch { throw SchedulesDirectError.storage }
+        do {
+            try credentialStore.save(credentials)
+            registerProfile(accountKey: credentials.accountKey)
+        } catch {
+            if let previousAttention {
+                await session.governor.recordAttention(previousAttention)
+            } else {
+                await session.governor.clearAttention()
+            }
+            throw SchedulesDirectError.storage
+        }
+        if let previous, previous.accountKey != credentials.accountKey {
+            if !unregisterProfile(accountKey: previous.accountKey) {
+                purgeAccount(previous)
+            }
+        }
     }
 
-    /// Removes the credentials, the token and the cached guide. The request ledger
-    /// stays so signing out and in again cannot dodge the limits.
     public func signOut() async throws {
         try requireEnabled()
         guard let credentials = credentialStore.load() else { return }
         try? credentialStore.clear()
+        guard !unregisterProfile(accountKey: credentials.accountKey) else { return }
         purgeAccount(credentials)
         await session(for: credentials).governor.resetForSignOut()
     }
 
-    /// Explicit "Reconnect": clears the stop and asks for a brand-new token.
     public func reconnect() async throws {
         try requireEnabled()
         let credentials = try requireCredentials()
@@ -164,15 +174,14 @@ public final class SchedulesDirectService: @unchecked Sendable {
         _ = try await session.token(forceNew: true)
     }
 
-    /// Profile deletion: drops this profile's credentials and, because the cache
-    /// belongs to the account, the cached guide as well.
     public func purgeProfile() async {
-        guard isEnabled, let credentials = credentialStore.load() else { return }
+        guard let credentials = credentialStore.load() else { return }
         try? credentialStore.clear()
+        guard !unregisterProfile(accountKey: credentials.accountKey) else { return }
         purgeAccount(credentials)
+        SchedulesDirectAccounts.shared.remove(root: storage.root, accountKey: credentials.accountKey)
+        storage.removeAll(accountKey: credentials.accountKey)
     }
-
-    // MARK: Lineups
 
     public func headends(country: String, postalCode: String) async throws -> [SchedulesDirectHeadend] {
         try requireEnabled()
@@ -232,10 +241,6 @@ public final class SchedulesDirectService: @unchecked Sendable {
         return account
     }
 
-    // MARK: Sync
-
-    /// "Sync Now". Respects the governor: refuses (with the reason) when a stop,
-    /// back-off, the hourly sync interval or the request budget forbids it.
     @discardableResult
     public func syncNow() async throws -> SchedulesDirectSyncReport {
         try requireEnabled()
@@ -256,8 +261,6 @@ public final class SchedulesDirectService: @unchecked Sendable {
         }
     }
 
-    /// The scheduled path: syncs only when ``SchedulesDirectGovernor/automaticSyncDue()``
-    /// says so (daily, per-install minute, never on a cold start with a fresh cache).
     @discardableResult
     public func syncIfDue() async throws -> SchedulesDirectSyncReport? {
         try requireEnabled()
@@ -265,8 +268,6 @@ public final class SchedulesDirectService: @unchecked Sendable {
         guard await session(for: credentials).governor.automaticSyncDue() else { return nil }
         return try await syncNow()
     }
-
-    // MARK: Plumbing
 
     private func requireEnabled() throws {
         guard isEnabled else { throw SchedulesDirectError.featureDisabled }
@@ -282,7 +283,13 @@ public final class SchedulesDirectService: @unchecked Sendable {
     }
 
     private func session(for credentials: SchedulesDirectCredentials) async -> SchedulesDirectSession {
-        let session = SchedulesDirectAccounts.shared.session(
+        let session = sharedSession(for: credentials)
+        await session.update(credentials: credentials)
+        return session
+    }
+
+    private func sharedSession(for credentials: SchedulesDirectCredentials) -> SchedulesDirectSession {
+        SchedulesDirectAccounts.shared.session(
             root: storage.root, credentials: credentials
         ) {
             SchedulesDirectSession(
@@ -290,8 +297,34 @@ public final class SchedulesDirectService: @unchecked Sendable {
                 clock: self.clock, limits: self.limits, userAgent: self.userAgent, jitter: self.jitter
             )
         }
-        await session.update(credentials: credentials)
-        return session
+    }
+
+    private var profileNamespaceKey: String { namespace ?? "" }
+    private static let profilesFile = "profiles.json"
+
+    private func registerProfile(accountKey: String) {
+        SchedulesDirectAccounts.shared.withProfileLock {
+            var profiles = Set(storage.read([String].self, name: Self.profilesFile, accountKey: accountKey) ?? [])
+            profiles.insert(profileNamespaceKey)
+            _ = try? storage.write(profiles.sorted(), name: Self.profilesFile, accountKey: accountKey)
+        }
+    }
+
+    private func unregisterProfile(accountKey: String) -> Bool {
+        SchedulesDirectAccounts.shared.withProfileLock {
+            let recorded = storage.read([String].self, name: Self.profilesFile, accountKey: accountKey) ?? []
+            let remaining = recorded.filter { other in
+                other != profileNamespaceKey && SchedulesDirectCredentialStore(
+                    secureStore: secureStore, namespace: other.isEmpty ? nil : other
+                ).load()?.accountKey == accountKey
+            }
+            if remaining.isEmpty {
+                storage.remove(name: Self.profilesFile, accountKey: accountKey)
+                return false
+            }
+            _ = try? storage.write(remaining, name: Self.profilesFile, accountKey: accountKey)
+            return true
+        }
     }
 
     private func purgeAccount(_ credentials: SchedulesDirectCredentials) {
@@ -300,12 +333,16 @@ public final class SchedulesDirectService: @unchecked Sendable {
     }
 }
 
-/// One session (token, governor, limiter) per account per process, shared by every
-/// profile that uses the account.
 final class SchedulesDirectAccounts: @unchecked Sendable {
     static let shared = SchedulesDirectAccounts()
     private let lock = NSLock()
+    private let profileLock = NSLock()
     private var sessions: [String: SchedulesDirectSession] = [:]
+
+    func withProfileLock<T>(_ body: () -> T) -> T {
+        profileLock.lock(); defer { profileLock.unlock() }
+        return body()
+    }
 
     func session(
         root: URL, credentials: SchedulesDirectCredentials, make: () -> SchedulesDirectSession
@@ -318,14 +355,18 @@ final class SchedulesDirectAccounts: @unchecked Sendable {
         return created
     }
 
-    /// Simulates a relaunch in tests: the persisted governor state is reloaded from disk.
+    func remove(root: URL, accountKey: String) {
+        let key = root.path + "|" + accountKey
+        lock.lock(); defer { lock.unlock() }
+        sessions.removeValue(forKey: key)
+    }
+
     func removeAll() {
         lock.lock(); defer { lock.unlock() }
         sessions.removeAll()
     }
 }
 
-/// iOS syncs only on Wi-Fi or Ethernet; tvOS is always allowed.
 public enum SchedulesDirectNetworkPolicy {
     public static func allowsSync() async -> Bool {
         #if os(iOS) && canImport(Network)

@@ -1,9 +1,6 @@
 import CoreModels
 import Foundation
 
-/// Turns the player's per-tick buffering state into the two signals the adaptive live buffer learns
-/// from: a qualifying stall (once per episode) and batches of stable playback seconds.
-/// Startup waits, user pauses and seeks must be filtered out by the caller before they reach `isStalling`.
 struct LiveBufferAdaptationSignals {
     struct Output: Equatable {
         var stalled = false
@@ -11,7 +8,6 @@ struct LiveBufferAdaptationSignals {
     }
 
     static let stableBatchSeconds: TimeInterval = 60
-    /// A sleep or suspend gap must not count as watched time.
     static let maximumTickSeconds: TimeInterval = 2
 
     private var stallStartedAt: TimeInterval?
@@ -49,7 +45,6 @@ struct LiveBufferAdaptationSignals {
         return output
     }
 
-    /// The watched seconds not yet reported, for the end of a session.
     mutating func flush() -> TimeInterval {
         defer { self = LiveBufferAdaptationSignals() }
         return pendingStableSeconds

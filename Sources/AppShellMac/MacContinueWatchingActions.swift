@@ -50,7 +50,7 @@ struct MacContinueWatchingActions: View {
             let actions = target.actions
             ForEach(actions.filter { !$0.isSetApartInMenu }) { actionButton($0, on: target) }
             MacDownloadMenuAction(item: item, request: $download)
-            MacProviderActions(item: item)
+            MacProviderActions(item: item, context: .init(isWatchHistoryRow: true))
             ForEach(actions.filter(\.isSetApartInMenu)) { action in
                 Divider()
                 actionButton(action, on: target)
@@ -107,8 +107,8 @@ struct MacContinueWatchingTarget {
     init?(item: MediaItem, root: MacLibrary, isCurrent: @escaping @MainActor () -> Bool) {
         guard isCurrent(), let id = item.sourceAccountID, !id.isEmpty, !item.id.isEmpty,
               let owner = root.source(id), owner.profileID == root.profileID else { return nil }
-        // Merged Home cards combine progress and favorite flags across accounts.
-        // The menu edits only the provider backing this particular card.
+        // Home merges flags across servers, but the menu edits only this backing copy. Read
+        // its own progress and favorite state.
         if let source = item.sources.first(where: { $0.accountID == id && $0.itemID == item.id }),
            item.locallyValidatedPlayableSource, !item.opensExternalSource {
             self.item = item.selectingSource(source)
@@ -137,16 +137,17 @@ struct MacContinueWatchingTarget {
     var actions: [MediaItemAction] {
         guard playable else { return [] }
         return MediaItemActionCatalog.actions(
-            for: item, supportsWatchState: owner.provider is any WatchStateProviding,
+            for: item, supportsWatchState: owner.provider is any WatchStateProviding || owner.playback.trackerWatchHistory.enabled,
             supportsWatchlist: owner.canToggleFavorite(item), isWatchlisted: owner.universal?.universalWatchlistMembership(item),
             context: .init(isWatchHistoryRow: true)
         ).filter { action in
-            guard !owner.playback.trackerWatchHistory.enabled || MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item)
+            let history = owner.playback.trackerWatchHistory
+            guard !history.enabled || MediaItemActionCatalog.supportsTrackerOnlyAction(action, item: item, history: history)
             else { return false }
             return switch action {
             case .markWatched, .markUnwatched, .addToWatchlist, .removeFromWatchlist: true
             case .removeFromContinueWatching:
-                owner.provider is any ContinueWatchingRemovable && (item.kind != .episode || owner.supportsEpisodeDismissal)
+                history.enabled || (owner.provider is any ContinueWatchingRemovable && (item.kind != .episode || owner.supportsEpisodeDismissal))
             default: false
             }
         }
@@ -155,7 +156,7 @@ struct MacContinueWatchingTarget {
     var needsWatchlistLookup: Bool {
         guard playable, owner.supportsFavorites else { return false }
         if show != nil { return true }
-        return item.kind == .movie && item.providerIDs["PlexGuid"] != nil && !owner.canToggleFavorite(item)
+        return item.kind == .movie && item.providerID(.plexGuid) != nil && !owner.canToggleFavorite(item)
     }
 
     private func validate() throws {
@@ -182,6 +183,12 @@ struct MacContinueWatchingTarget {
                 case .markWatched, .markUnwatched:
                     try await owner.setPlayed(action == .markWatched, for: item)
                 case .removeFromContinueWatching:
+                    if owner.playback.trackerWatchHistory.enabled {
+                        try await owner.playback.trackerWatchHistory.dismiss(item)
+                        try validate()
+                        owner.revision = UUID()
+                        break
+                    }
                     guard let remover = owner.provider as? any ContinueWatchingRemovable else { throw AppError.accessRestricted }
                     if owner.provider.kind == .jellyfin {
                         guard await confirm(action, item) else { return }

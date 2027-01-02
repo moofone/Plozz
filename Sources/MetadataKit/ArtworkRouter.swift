@@ -1,20 +1,7 @@
 import Foundation
 import CoreModels
+import CoreSecureStore
 
-/// The single front door for resolving external artwork — the piece that makes the
-/// provider set *scalable and content-aware*.
-///
-/// Given a ``MediaItem`` and an ``ArtworkKind``, the router:
-///   1. classifies the item's ``ContentType`` (anime / movie / tvShow / music),
-///   2. runs an ordered, content-type-specific fallback chain of providers
-///      (keyless per-IP APIs first, the optional TMDb tier as backup),
-///   3. memoizes the resolved URL in the persistent ``MetadataDiskCache`` so the
-///      whole library is enriched with a small one-time burst of calls, then
-///      effectively none — which is what lets the keyless backbone serve any
-///      number of users without ever straining a shared quota.
-///
-/// It self-configures from the app bundle, so call sites just use
-/// ``ArtworkRouter/shared`` without any app wiring.
 public actor ArtworkRouter {
     public static let shared = ArtworkRouter()
 
@@ -27,25 +14,12 @@ public actor ArtworkRouter {
     private let musicBrainz = MusicBrainzArtworkProvider()
     private var tmdb: TMDbMetadataProvider
     private var tmdbCredentialID: String?
-    /// Bundled TheTVDB backdrop tier (hero art only). Nil-safe when unconfigured.
     private let tvdb = TVDBArtworkProvider(client: TVDBClient(config: .resolved()))
     private let cache: MetadataDiskCache
     private let enrichmentBaseline: MetadataEnrichmentConfig
     private let settingsStore: any MetadataProviderSettingsStoring
-    private let artworkSourceSettings: any ArtworkSourceSettingsStoring
-    /// Original language is show/movie-level metadata, so every episode in a
-    /// series shares one answer. Keep positive and negative results separately:
-    /// a plain `[String: String?]` cannot retain nil (assigning nil removes the
-    /// entry), which would repeat the network lookup on every episode.
     private var originalLanguages: [String: String] = [:]
     private var missingOriginalLanguages = Set<String>()
-    /// Candidate lists, memoised for the process.
-    ///
-    /// Not the persistent cache: that stores one URL per key and a list has no
-    /// representation in it. A title's candidates are cheap to recompute once per
-    /// run, and holding them here is what makes returning to a page free. Capped
-    /// because a large library would otherwise grow this without bound; dropping
-    /// the lot costs one recomputation, which is far better than leaking.
     private var heroCandidates: [String: [SourcedValue<URL>]] = [:]
     private static let heroCandidatesCap = 600
 
@@ -53,18 +27,15 @@ public actor ArtworkRouter {
         config: MetadataProviderConfig = .resolved(),
         cache: MetadataDiskCache = .shared,
         enrichmentBaseline: MetadataEnrichmentConfig = .resolved(),
-        settingsStore: any MetadataProviderSettingsStoring = MetadataProviderSettingsStore(),
-        artworkSourceSettings: any ArtworkSourceSettingsStoring = ArtworkSourceSettingsStore()
+        settingsStore: any MetadataProviderSettingsStoring = MetadataProviderSettingsStore()
     ) {
         self.tmdb = TMDbMetadataProvider(access: config.tmdb)
         self.tmdbCredentialID = config.tmdb.credentialID
         self.cache = cache
         self.enrichmentBaseline = enrichmentBaseline
         self.settingsStore = settingsStore
-        self.artworkSourceSettings = artworkSourceSettings
     }
 
-    /// Reconfigures the TMDb tier at runtime (e.g. after the user sets a proxy).
     public func reconfigure(_ config: MetadataProviderConfig) {
         self.tmdb = TMDbMetadataProvider(access: config.tmdb)
         tmdbCredentialID = config.tmdb.credentialID
@@ -77,14 +48,8 @@ public actor ArtworkRouter {
         missingOriginalLanguages.removeAll()
     }
 
-    /// `true` when the optional TMDb tier is configured (proxy or local token).
     public var isTMDbEnabled: Bool { tmdb.isEnabled }
 
-    /// Best available original spoken language for playback policy.
-    ///
-    /// Anime has a local, stronger answer (`ja`) and never needs a network call.
-    /// Other video asks TMDb once per title; a miss stays a miss for this router
-    /// session so episode hand-offs never add repeated metadata latency.
     public func originalAudioLanguage(for item: MediaItem) async -> String? {
         if let classified = ContentClassifier.originalAudioLanguage(for: item) {
             return classified
@@ -127,9 +92,6 @@ public actor ArtworkRouter {
 
     // MARK: - Video artwork
 
-    /// External artwork for an ordered presentation ladder. Library bytes remain
-    /// the first-paint resolver's responsibility. Only `.episodeThumbnail` may
-    /// consult episode artwork; other episode placements resolve the owning show.
     public func artworkURL(for item: MediaItem, placements: [ArtworkPlacement],
                            language: String = Locale.current.identifier) async -> URL? {
         await sourcedArtworkURL(for: item, placements: placements, language: language)?.value
@@ -174,8 +136,6 @@ public actor ArtworkRouter {
         return nil
     }
 
-    /// A query-only show subject. Never reinterpret child IDs or episode stills
-    /// as series identity/artwork, and never mutate the playable original.
     public nonisolated static func seriesArtworkItem(for item: MediaItem) -> MediaItem {
         let episode = item.artworkLookupItem
         guard episode.kind == .episode || episode.kind == .season else { return episode }
@@ -213,8 +173,6 @@ public actor ArtworkRouter {
         return series
     }
 
-    /// Resolves a `kind` artwork URL for `item`, trying the content-type-specific
-    /// provider chain and caching the (positive or negative) result. Never throws.
     public func artworkURL(
         _ kind: ArtworkKind, for item: MediaItem, language: String = Locale.current.identifier
     ) async -> URL? {
@@ -235,6 +193,14 @@ public actor ArtworkRouter {
         guard !Task.isCancelled, settingsStore.load().artworkPolicyIdentity == policy else { return nil }
         if let artwork { return artwork.value }
         return await artworkURL(for: item, placements: [.poster], language: language)
+    }
+
+    /// A poster without lettering, when TMDb supplies this title's backdrop and has none without
+    /// lettering. For screens that would otherwise print the title over itself.
+    public func textlessPosterURL(insteadOfBackdropFor item: MediaItem) async -> URL? {
+        guard item.supportsExternalArtworkLookup,
+              await sourcedArtworkURL(.hero, for: item)?.source == .tmdb, !Task.isCancelled else { return nil }
+        return await tmdb.textlessPosterURL(insteadOfBackdropFor: MetadataQuery(Self.seriesArtworkItem(for: item)))
     }
 
     public func landscapeCardArtworkURL(
@@ -258,6 +224,9 @@ public actor ArtworkRouter {
         for item: MediaItem,
         language: String = Locale.current.identifier
     ) async -> SourcedValue<URL>? {
+        if kind == .logo || kind == .hero {
+            return await sourcedArtworkURL(for: item, placements: [Self.placement(for: kind)], language: language)
+        }
         guard item.supportsExternalArtworkLookup else { return nil }
         let subject = item.artworkLookupItem
         return await sourcedArtworkURL(
@@ -266,12 +235,10 @@ public actor ArtworkRouter {
         )
     }
 
-    /// Lower-level entry point taking a prebuilt ``MetadataQuery``.
     public func artworkURL(_ kind: ArtworkKind, for query: MetadataQuery) async -> URL? {
         await sourcedArtworkURL(kind, for: query)?.value
     }
 
-    /// Resolves artwork together with the provider that supplied it.
     public func sourcedArtworkURL(
         _ kind: ArtworkKind,
         for query: MetadataQuery
@@ -286,35 +253,9 @@ public actor ArtworkRouter {
         prefersPortraitHero: Bool = false,
         prefersLandscapeCard: Bool = false
     ) async -> SourcedValue<URL>? {
-        // A picture the media provider listed but the Artwork Sources order puts behind online sources: try those
-        // sources in that order, and fall back to the listed picture only when none has artwork.
-        guard let listing = catalogCandidates.first(where: { $0.source == .providerListing }) else {
-            return await sourcedArtworkURL(
-                kind, for: query, catalogCandidates: catalogCandidates, scope: nil,
-                prefersPortraitHero: prefersPortraitHero, prefersLandscapeCard: prefersLandscapeCard
-            )
-        }
-        for source in artworkSourceSettings.load().enabledSources {
-            guard !Task.isCancelled else { return nil }
-            if source == .provider { return listing }
-            if let answer = await sourcedArtworkURL(
-                kind, for: query, catalogCandidates: catalogCandidates, scope: source,
-                prefersPortraitHero: prefersPortraitHero, prefersLandscapeCard: prefersLandscapeCard
-            ) { return answer }
-        }
-        return nil
-    }
-
-    private func sourcedArtworkURL(
-        _ kind: ArtworkKind,
-        for query: MetadataQuery,
-        catalogCandidates: [SourcedValue<URL>],
-        scope: ArtworkSource?,
-        prefersPortraitHero: Bool,
-        prefersLandscapeCard: Bool
-    ) async -> SourcedValue<URL>? {
-        let providers = configuredProviders(for: query, kind: kind, scope: scope)
+        let providers = configuredProviders(for: query, kind: kind)
         guard !providers.isEmpty else { return nil }
+        let deferred = providers.last?.source == .fanart
         let cache = self.cache
         let credentialID = tmdbCredentialID
 
@@ -322,7 +263,7 @@ public actor ArtworkRouter {
             of: (Int, SourcedValue<URL>?).self,
             returning: [(Int, SourcedValue<URL>?)].self
         ) { group in
-            for (index, entry) in providers.enumerated() {
+            for (index, entry) in providers.dropLast(deferred ? 1 : 0).enumerated() {
                 group.addTask {
                     let saved = catalogCandidates.first(where: { $0.source == entry.source })
                     let key = Self.providerCacheKey(
@@ -347,7 +288,7 @@ public actor ArtworkRouter {
                     } else {
                         url = await entry.provider.artworkURL(kind, for: query)
                     }
-                    await cache.storeForLookup(url, for: key)
+                    if entry.source != .fanart { await cache.storeForLookup(url, for: key) }
                     return (
                         index,
                         url.map { SourcedValue(value: $0, source: entry.source) } ?? saved
@@ -373,12 +314,13 @@ public actor ArtworkRouter {
             return []
         }
         guard !Task.isCancelled, credentialID == tmdbCredentialID,
-              configuredProviders(for: query, kind: kind, scope: scope).map(\.source) == providers.map(\.source)
+              configuredProviders(for: query, kind: kind).map(\.source) == providers.map(\.source)
         else { return nil }
-        return answers.sorted { $0.0 < $1.0 }.compactMap(\.1).first
+        if let answer = answers.first?.1 { return answer }
+        guard deferred, !prefersLandscapeCard else { return nil }
+        return await fanartFallback(kind, query: query, cache: cache)
     }
 
-    /// Ordered artwork candidates for `item`. See the ``MetadataQuery`` overload.
     public func sourcedArtworkURLs(
         _ kind: ArtworkKind,
         for item: MediaItem,
@@ -392,19 +334,6 @@ public actor ArtworkRouter {
         )
     }
 
-    /// Ordered artwork candidates for `kind`, best first, across the provider chain.
-    ///
-    /// Deliberately a **separate** entry point rather than a change to
-    /// ``sourcedArtworkURL(_:for:)``. That one stops at the first provider which
-    /// answers, and Home depends on it doing exactly that — widening it to gather
-    /// candidates would ask providers that would never otherwise have been called,
-    /// on the browse path, which is precisely the wrong place to spend a request.
-    ///
-    /// This one also supplies the deterministic Home/detail pair. Enabled providers
-    /// race concurrently; results are put back into configured priority order before
-    /// selection, so a slow high-priority source cannot serialize the whole chain.
-    ///
-    /// Results are memoised for the process, so returning to a title is free.
     public func sourcedArtworkURLs(
         _ kind: ArtworkKind,
         for query: MetadataQuery,
@@ -419,37 +348,15 @@ public actor ArtworkRouter {
         limit: Int,
         catalogCandidates: [SourcedValue<URL>]
     ) async -> [SourcedValue<URL>] {
-        guard let listing = catalogCandidates.first(where: { $0.source == .providerListing }) else {
-            return await sourcedArtworkURLs(
-                kind, for: query, limit: limit, catalogCandidates: catalogCandidates, scope: nil
-            )
-        }
-        // The Artwork Sources order, as for a single picture: the first source with artwork supplies the candidates.
-        for source in artworkSourceSettings.load().enabledSources {
-            guard !Task.isCancelled else { return [] }
-            if source == .provider { return limit > 0 ? [listing] : [] }
-            let found = await sourcedArtworkURLs(
-                kind, for: query, limit: limit, catalogCandidates: catalogCandidates, scope: source
-            )
-            if !found.isEmpty { return found }
-        }
-        return []
-    }
-
-    private func sourcedArtworkURLs(
-        _ kind: ArtworkKind,
-        for query: MetadataQuery,
-        limit: Int,
-        catalogCandidates: [SourcedValue<URL>],
-        scope: ArtworkSource?
-    ) async -> [SourcedValue<URL>] {
         guard limit > 0 else { return [] }
-        let providers = configuredProviders(for: query, kind: kind, scope: scope)
+        let providers = configuredProviders(for: query, kind: kind)
         let sourceFingerprint = providers.map(\.source.rawValue).joined(separator: ",")
         let catalogFingerprint = catalogCandidates.map {
             "\($0.source.rawValue):\(ArtworkReference.remote($0.value).privacySafeIdentity)"
         }.joined(separator: ",")
-        let key = "\(query.cacheKey(for: kind))|candidates|\(sourceFingerprint)|\(catalogFingerprint)"
+        let deferred = providers.last?.source == .fanart
+        let fanartScope = providers.contains { $0.source == .fanart } ? FanartKeys.cacheScope : ""
+        let key = "\(query.cacheKey(for: kind))|candidates|\(sourceFingerprint)|\(catalogFingerprint)|\(fanartScope)"
         if let hit = heroCandidates[key] { return hit }
         let cache = self.cache
         let credentialID = tmdbCredentialID
@@ -458,7 +365,7 @@ public actor ArtworkRouter {
             of: (Int, MetadataSource, [URL]).self,
             returning: [(Int, MetadataSource, [URL])].self
         ) { group in
-            for (index, entry) in providers.enumerated() {
+            for (index, entry) in providers.dropLast(deferred ? 1 : 0).enumerated() {
                 group.addTask {
                     let saved = catalogCandidates.filter { $0.source == entry.source }.map(\.value)
                     let cached = await cache.cached(Self.providerCacheKey(
@@ -491,7 +398,7 @@ public actor ArtworkRouter {
         }
 
         guard !Task.isCancelled, credentialID == tmdbCredentialID,
-              configuredProviders(for: query, kind: kind, scope: scope).map(\.source) == providers.map(\.source)
+              configuredProviders(for: query, kind: kind).map(\.source) == providers.map(\.source)
         else { return [] }
         var found: [SourcedValue<URL>] = []
         var asked: [String] = []
@@ -504,6 +411,10 @@ public actor ArtworkRouter {
             }
             if found.count >= limit { break }
         }
+        if found.isEmpty, deferred {
+            guard let answer = await fanartFallback(kind, query: query, cache: cache) else { return [] }
+            found.append(answer)
+        }
         HeroArtDiagnostics.emit(
             "router candidates kind=\(kind) title=\(query.title) type=\(query.contentType) "
             + "asked=[\(asked.joined(separator: " "))] got=\(found.count) "
@@ -514,9 +425,6 @@ public actor ArtworkRouter {
         return found
     }
 
-    /// Deterministic Home/detail picks from one online candidate pool. Detail uses
-    /// the runner-up when available. A poster-only title retains its permitted
-    /// external poster as a last resort.
     public func heroArtworkURL(
         for item: MediaItem,
         placement: ArtworkPlacement, language: String = Locale.current.identifier
@@ -535,22 +443,12 @@ public actor ArtworkRouter {
         return candidates.dropFirst().first?.value ?? candidates.first?.value
     }
 
-    /// The enabled providers for `kind`, in the Metadata Providers order. A `scope` from the Artwork Sources order
-    /// narrows them to TMDB, or to every provider except TMDB.
     private func configuredProviders(
         for query: MetadataQuery,
-        kind: ArtworkKind,
-        scope: ArtworkSource? = nil
+        kind: ArtworkKind
     ) -> [(source: MetadataSource, provider: any ArtworkProvider)] {
         let config = enrichmentBaseline.merged(withUserOverrides: settingsStore.load())
-        return config.orderedSources(for: Self.field(for: kind), query: query).filter { source in
-            switch scope {
-            case nil: true
-            case .tmdb: source == .tmdb
-            case .metadataProviders: source != .tmdb
-            case .provider: false
-            }
-        }.compactMap { source in
+        return config.orderedSources(for: Self.field(for: kind), query: query).compactMap { source in
             provider(for: source).map { (source, $0) }
         }
     }
@@ -590,13 +488,27 @@ public actor ArtworkRouter {
         } else if kind == .poster && source == .tmdb {
             variant = "|poster-language:\(query.artworkLanguage)"
         } else { variant = "" }
-        // Keep a rejected user key's negative lookup out of the application's cache.
         let credential = source == .tmdb ? tmdbCredentialID.map { "@\($0)" } ?? "" : ""
         return "\(query.cacheKey(for: kind))\(variant)|provider:\(source.rawValue)\(credential)"
     }
 
+    private func fanartFallback(_ kind: ArtworkKind, query: MetadataQuery, cache: MetadataDiskCache) async -> SourcedValue<URL>? {
+        guard let path = FanartArtworkProvider.path(query), kind != .thumbnail else { return nil }
+        let key = "fanart|\(path)|\(kind.rawValue)|\(query.artworkLanguage)|\(FanartKeys.cacheScope)"
+        let url: URL?
+        if let cached = await cache.cached(key) {
+            url = cached
+        } else {
+            url = await FanartArtworkProvider.shared.artworkURL(kind, for: query)
+            if let url { await cache.storeForLookup(url, for: key) }
+        }
+        guard !Task.isCancelled, let url, configuredProviders(for: query, kind: kind).last?.source == .fanart else { return nil }
+        return SourcedValue(value: url, source: .fanart)
+    }
+
     private func provider(for source: MetadataSource) -> (any ArtworkProvider)? {
         switch source {
+        case .fanart: FanartKeys.project == nil ? nil : FanartArtworkProvider.shared
         case .anilist: anilist
         case .kitsu: kitsu
         case .tvmaze: tvmaze
@@ -610,7 +522,6 @@ public actor ArtworkRouter {
 
     // MARK: - Music artwork (separate model path)
 
-    /// A large artist image for a music hero/background. Keyless (Deezer).
     public func artistImageURL(artist: String) async -> URL? {
         guard configuredMusicSources.contains(.deezer) else { return nil }
         let key = "music|artist|\(artist.lowercased())|provider:deezer"
@@ -620,7 +531,6 @@ public actor ArtworkRouter {
         return url
     }
 
-    /// A large album cover, trying Deezer then MusicBrainz/Cover Art Archive.
     public func albumCoverURL(artist: String?, album: String) async -> URL? {
         for source in configuredMusicSources {
             let key = "music|album|\((artist ?? "").lowercased())|\(album.lowercased())|provider:\(source.rawValue)"

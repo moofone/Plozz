@@ -7,9 +7,6 @@ import UIKit
 
 @testable import FeaturePlayback
 
-/// tvOS delivers the Siri Remote's Play/Pause as a Now Playing command while video
-/// plays and as a press while paused. Both are the viewer's input, and one press
-/// must never be acted on twice.
 @MainActor
 final class RemotePlayPauseInputTests: XCTestCase {
 
@@ -43,8 +40,6 @@ final class RemotePlayPauseInputTests: XCTestCase {
     }
 
     func testOtherPathAfterTheEchoWindowIsAFreshPress() {
-        // On device a pause arrives by command and the resume by press about a
-        // second later; that follow-up is the viewer's, not an echo.
         let clock = ManualUptime()
         let input = RemotePlayPauseInput(now: { clock.now })
         XCTAssertTrue(input.admit(.systemCommand))
@@ -68,6 +63,33 @@ final class RemotePlayPauseInputTests: XCTestCase {
 
     #if canImport(UIKit)
     #if os(tvOS)
+    func testRemoteButtonResumesWithoutAUIKitPressAndDropsBothEchoes() {
+        let (controller, model, toggles) = makeInput()
+        defer { controller.viewDidDisappear(false) }
+        model.intendsPause = true
+        model.isPaused = true
+        controller.handleRemoteButton()
+        XCTAssertFalse(model.isPaused)
+        XCTAssertTrue(model.controlsVisible)
+        XCTAssertFalse(model.remotePlayPause.admit(.systemCommand))
+        controller.handlePlayPause()
+        XCTAssertEqual(toggles.count, 1)
+    }
+
+    func testRemoteButtonDoesNotUndoSystemPauseOrResumeDuringScrubbing() {
+        let (controller, model, toggles) = makeInput()
+        defer { controller.viewDidDisappear(false) }
+        model.isPaused = true
+        controller.handleRemoteButton()
+        model.intendsPause = true
+        model.isScrubbing = true
+        controller.handleRemoteButton()
+        model.isScrubbing = false
+        XCTAssertTrue(model.remotePlayPause.admit(.systemCommand))
+        controller.handleRemoteButton()
+        XCTAssertEqual(toggles.count, 0)
+    }
+
     func testPlaybackFocusSurfaceIsNotAnAncestorOfControlArtwork() throws {
         let (controller, _, _) = makeInput()
         defer { controller.viewDidDisappear(false) }
@@ -133,8 +155,8 @@ final class RemotePlayPauseInputTests: XCTestCase {
     }
 
     func testContainerWithoutSharedTransportLeavesSystemPlayPauseToItsOverlay() {
-        // iOS mounts the container without the shared transport and draws its
-        // own overlay, which follows the paused intent directly.
+        // iOS uses its own overlay, which reads pause intent directly rather than mounting
+        // the shared transport.
         let model = PlayerControlsModel()
         let controller = PlayerInputViewController(
             engine: RemoteInputSpyEngine(), model: model, actions: PlayerActions()

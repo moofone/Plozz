@@ -8,7 +8,7 @@ import XCTest
 
 /// The quick menu's focus wiring, hosted with the real menu, heading pill and transition function: focus enters the menu and
 /// stays in it, and returns to the heading when it closes without ever landing in the sidebar. The guide is a stand-in with the same
-/// scope, disabling and presentation layer as `LiveTVPrototypeView`; the sidebar is a focusable stand-in at the left edge, held out of
+/// scope, disabling and presentation layer as `LiveTVView`; the sidebar is a focusable stand-in at the left edge, held out of
 /// the focus chain (as the shell does with `pageHoldsFocus`) while the menu is open and until focus is back in the page.
 @MainActor
 final class LiveTVGlassQuickMenuHostedTests: XCTestCase {
@@ -163,7 +163,7 @@ private struct QuickMenuFixture: View {
             .focusSection()
             .focusScope(scope)
             .disabled(model.presentation.trapsFocus)
-            LiveTVPrototypeGlassScrim(dimming: model.presentation.dimming, reduceTransparency: false)
+            LiveTVPrototypeGlassScrim(dimming: model.presentation.dimming(), reduceTransparency: false)
             if model.presentation == .quickMenu {
                 LiveTVGlassQuickMenu(
                     entries: [

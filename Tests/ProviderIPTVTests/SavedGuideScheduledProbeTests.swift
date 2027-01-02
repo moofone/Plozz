@@ -59,7 +59,7 @@ final class SavedGuideScheduledProbeTests: XCTestCase {
         func invalidate() async { await index.invalidate() }
         func cancel() async { await index.cancel() }
 
-        private static func programme(_ program: LiveTVPrototypeProgram) -> ServerLiveTVProgramme {
+        private static func programme(_ program: LiveTVProgram) -> ServerLiveTVProgramme {
             ServerLiveTVProgramme(
                 id: program.id, channelID: program.channelID, title: program.title, subtitle: program.subtitle,
                 overview: program.details?.description, startDate: program.start, endDate: program.end,
@@ -67,8 +67,8 @@ final class SavedGuideScheduledProbeTests: XCTestCase {
             )
         }
 
-        private static func channel(_ channel: IPTVProvider.IPTVGuideChannel) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        private static func channel(_ channel: IPTVProvider.IPTVGuideChannel) -> LiveTVChannel {
+            LiveTVChannel(
                 id: channel.id, number: 0, name: channel.name, category: "Live TV", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", guideID: channel.guideID,
                 guideName: channel.guideName, country: channel.country,

@@ -51,8 +51,8 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
     public private(set) var connectionID: UUID?
     private(set) var trackingClient: PublicMetaDBClient?
     @ObservationIgnored private(set) var historyPages: PublicMetaDBHistoryPages?
-    /// The account tools can browse and mutate arbitrary records. A tracking
-    /// connection must not hand their client to a presenter or restore their grants.
+    /// Account tools can alter arbitrary records. A tracking connection must not expose their
+    /// client or restore their grants.
     public var client: PublicMetaDBClient? { accountToolsEnabled ? trackingClient : nil }
     private let accountToolsEnabled: Bool
     public private(set) var hasSavedKey = false
@@ -144,8 +144,6 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
                   defaults: defaults, watchlistReceiptStore: watchlistReceiptStore)
     }
 
-    // The deferred account-tool contracts remain independently testable, but
-    // app modules can only create tracking connections.
     init(
         accountToolsEnabled: Bool, credentials: any PublicMetaDBCredentialStoring,
         http: (any HTTPClient)? = nil, namespace: String? = nil,
@@ -209,7 +207,6 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
         } catch {
             guard captured.isCurrent else { return }
             if error is CancellationError || (error as? AppError) == .cancelled {
-                // The cancelled task cannot verify a saved connection itself.
                 let restoration = Task {
                     guard captured.isCurrent else { return }
                     await refreshStatus()
@@ -310,7 +307,6 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
     public func consumeCatalogNavigation() -> MediaItem? {
         guard hasPendingCatalogNavigation, let catalogNavigation,
               catalogNavigation.connectionID == connectionID, phase == .connected else { return nil }
-        // Keep the request visible until its presenters observe the dismissal.
         deliveredCatalogNavigationID = catalogNavigation.id
         return catalogNavigation.item
     }
@@ -348,6 +344,26 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
         playbackReporter = nil
         playbackConsent = nil
         playbackStore.clear()
+    }
+
+    package func watchedEdit(item: MediaItem, at date: Date) -> TrackerHistoryEdit? {
+        guard let grant = playbackConnectionID, !item.isPersonalVideo, !item.isExtra, !item.isTrailer,
+              !item.isYouTubeTrailer, !item.opensExternalSource,
+              item.kind == .movie ? PublicMetaDB.Content.matching(item) != nil :
+                PublicMetaDB.Content.episodeCandidate(item) != nil else { return nil }
+        let intent = TraktScrobbleIntent(
+            kind: item.kind, title: nil, year: nil, seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber,
+            episodeNumberEnd: item.episodeNumberEnd, episodeOrdering: item.episodeOrdering,
+            providerIDs: item.providerIDs, progress: 100
+        )
+        return TrackerHistoryEdit(trackerID: historySyncTrackerID, admission: grant, watched: true,
+                                  capturedAt: date, item: intent, receiptID: UUID())
+    }
+
+    package func applyHistoryEdit(_ edit: TrackerHistoryEdit, profileID: String) async throws {
+        guard edit.trackerID == historySyncTrackerID, edit.watched, edit.admission == playbackConnectionID,
+              let reporter = playbackReporter else { throw TrackerPlaybackDeliveryError.connectionChanged }
+        try await reporter.markWatched(edit, profileID: profileID)
     }
 
     public func reportPlayback(_ delivery: TrackerPlaybackDelivery) async throws {
@@ -494,8 +510,6 @@ public final class PublicMetaDBService: TrackerHistorySyncReading {
                 watchlistSelection = selection
             }
             if saving && !accountToolsEnabled {
-                // A new tracking connection starts enabled. Refreshing an existing
-                // key must never turn reporting back on or reuse an old delivery scope.
                 let consent = PublicMetaDBPlaybackConsent(connectionID: saved.connectionID)
                 try configurePlayback(saved, consent: consent)
                 try playbackStore.save(consent)

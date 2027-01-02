@@ -3,18 +3,18 @@ import XCTest
 
 final class LiveTVPrototypeGlassStateTests: XCTestCase {
     func testDimmingFollowsThePresentation() {
-        XCTAssertEqual(LiveTVPrototypeGlassPresentation.none.dimming, .none)
-        XCTAssertEqual(LiveTVPrototypeGlassPresentation.rail.dimming, .recede)
-        XCTAssertEqual(LiveTVPrototypeGlassPresentation.rightPanel(channelID: "a").dimming, .recede)
-        XCTAssertEqual(LiveTVPrototypeGlassPresentation.quickMenu.dimming, .none)
-        XCTAssertEqual(LiveTVPrototypeGlassPresentation.context(channelID: "a", programID: nil).dimming, .none)
+        XCTAssertEqual(LiveTVPrototypeGlassPresentation.none.dimming(), .none)
+        XCTAssertEqual(LiveTVPrototypeGlassPresentation.rail.dimming(), .recede)
+        XCTAssertEqual(LiveTVPrototypeGlassPresentation.rightPanel(channelID: "a").dimming(), .recede)
+        XCTAssertEqual(LiveTVPrototypeGlassPresentation.quickMenu.dimming(), .deep)
+        XCTAssertEqual(LiveTVPrototypeGlassPresentation.quickMenu.dimming(isPlaying: true), .none, "the list stands on the lit picture")
     }
 
     func testBackClosesOnlyOurPresentations() {
         XCTAssertFalse(LiveTVPrototypeGlassPresentation.none.handlesBack)
         XCTAssertFalse(LiveTVPrototypeGlassPresentation.rail.handlesBack)
         for presentation: LiveTVPrototypeGlassPresentation in [
-            .quickMenu, .rightPanel(channelID: "a"), .context(channelID: "a", programID: "p")
+            .quickMenu, .rightPanel(channelID: "a")
         ] {
             XCTAssertTrue(presentation.handlesBack)
             XCTAssertEqual(presentation.backResult, .none)
@@ -26,9 +26,6 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertNil(LiveTVPrototypeGlassPresentation.rail.focusReturn)
         XCTAssertEqual(LiveTVPrototypeGlassPresentation.quickMenu.focusReturn, .heading)
         XCTAssertEqual(LiveTVPrototypeGlassPresentation.rightPanel(channelID: "a").focusReturn, .plate(channelID: "a"))
-        XCTAssertEqual(
-            LiveTVPrototypeGlassPresentation.context(channelID: "a", programID: "p").focusReturn,
-            .cell(channelID: "a", programID: "p"))
     }
 
     // MARK: - Transition table
@@ -37,7 +34,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
     private typealias Event = LiveTVPrototypeGlassEvent
 
     private let allStates: [Presentation] = [
-        .none, .rail, .quickMenu, .rightPanel(channelID: "a"), .context(channelID: "a", programID: "p")
+        .none, .rail, .quickMenu, .rightPanel(channelID: "a")
     ]
 
     func testEveryStateAndEventHasTheDocumentedResult() {
@@ -58,8 +55,6 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
                            state == .none ? .quickMenu : (state == .quickMenu ? Presentation.none : nil))
             XCTAssertEqual(state.applying(.openRightPanel(channelID: "b"), canPresent: true),
                            state == .none ? .rightPanel(channelID: "b") : nil)
-            XCTAssertEqual(state.applying(.openContext(channelID: "b", programID: nil), canPresent: true),
-                           state == .none ? .context(channelID: "b", programID: nil) : nil)
             XCTAssertEqual(state.trapsFocus, presented)
         }
     }
@@ -103,7 +98,6 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
             }
             XCTAssertEqual(state.applying(.railOpened, canPresent: true), Presentation.rail)
             XCTAssertNil(state.applying(.openRightPanel(channelID: "a"), canPresent: true))
-            XCTAssertNil(state.applying(.openContext(channelID: "a", programID: nil), canPresent: true))
             XCTAssertEqual(BackAction.resolve(presentation: state, isFullScreen: false), .closePresentation)
         }
     }
@@ -153,23 +147,22 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         for closing in [Event.close, .closeForSheet, .reset, .contentUnavailable] {
             XCTAssertEqual(run([.toggleQuickMenu, .openLineup, closing]), Presentation.none)
         }
-        XCTAssertEqual(Presentation.lineup.dimming, .recede)
+        XCTAssertEqual(Presentation.lineup.dimming(), .recede)
         XCTAssertTrue(Presentation.lineup.trapsFocus)
         XCTAssertTrue(Presentation.lineup.handlesBack)
         XCTAssertEqual(Presentation.lineup.focusReturn, .heading)
         XCTAssertEqual(Presentation.lineup.backResult, .quickMenu)
     }
 
-    func testTheMenuAndItsFilterPageLeaveTheGuideLitButThePickerRecedesIt() {
-        XCTAssertEqual(filtersPage.dimming, .none)
-        XCTAssertEqual(pickerFromTray.dimming, .recede)
+    func testTheFilterPageLeavesTheGuideLitButThePickerRecedesIt() {
+        XCTAssertEqual(filtersPage.dimming(), .none)
+        XCTAssertEqual(pickerFromTray.dimming(), .recede)
     }
 
     func testOpeningIsRefusedWhenTheScreenCannotPresent() {
         let none = Presentation.none
         XCTAssertNil(none.applying(.toggleQuickMenu, canPresent: false))
         XCTAssertNil(none.applying(.openRightPanel(channelID: "a"), canPresent: false))
-        XCTAssertNil(none.applying(.openContext(channelID: "a", programID: nil), canPresent: false))
         // Closing is always allowed.
         XCTAssertEqual(Presentation.quickMenu.applying(.toggleQuickMenu, canPresent: false), Presentation.none)
         XCTAssertEqual(Presentation.quickMenu.applying(.reset, canPresent: false), Presentation.none)
@@ -226,7 +219,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(browseBack(multiview: true), .finishMultiviewSelection)
     }
 
-    /// Guards the owner's report: Back in the guide over a playing picture took the picture full-screen. It now steps to
+    /// Guards a reported bug: Back in the guide over a playing picture took the picture full-screen. It now steps to
     /// the heading, and from the heading to the rail, without touching playback.
     func testBackInTheGuideStepsToTheHeadingAndFromTheHeadingToTheRail() {
         XCTAssertEqual(BackAction.resolve(presentation: .none, isFullScreen: false, headingAvailable: true), .focusHeading)
@@ -259,7 +252,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
     /// focus to the heading that opened it. The sidebar is the shell's, reached only by a later press (`TVBackConsumption`).
     func testOneBackClosesOnlyTheTopPanelForEveryPanel() {
         let panels: [Presentation] = [
-            .quickMenu, .favouriteFilters, .lineup, .rightPanel(channelID: "a"), .context(channelID: "a", programID: nil),
+            .quickMenu, .favouriteFilters, .lineup, .rightPanel(channelID: "a"),
             .tagPicker(editing: nil, origin: .tray), .tagPicker(editing: "f", origin: .filtersPage),
         ]
         for panel in panels {
@@ -317,12 +310,12 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         var state = Presentation.none
         state = state.applying(.railOpened, canPresent: true) ?? state
         XCTAssertEqual(state, .rail)
-        XCTAssertEqual(state.dimming, .recede)
+        XCTAssertEqual(state.dimming(), .recede)
         XCTAssertFalse(state.trapsFocus, "Focus is in the rail, so the page must not trap it")
         // →, selecting Live TV again or focus entering content all collapse the rail.
         state = state.applying(.railClosed, canPresent: true) ?? state
         XCTAssertEqual(state, .none)
-        XCTAssertEqual(state.dimming, .none)
+        XCTAssertEqual(state.dimming(), .none)
     }
 
     func testBackFromTheRailIsTheShellsAndGoesHome() {
@@ -483,12 +476,12 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertTrue(options.showsFilterList)
         XCTAssertTrue(options.trapsFocus)
         XCTAssertEqual(options.focusReturn, .heading)
-        XCTAssertEqual(options.dimming, .none)
+        XCTAssertEqual(options.dimming(), .deep)
     }
 
     func testOptionsOpenOnlyFromTheList() {
         for state in [Presentation.none, .rail, .favouriteFilters, .lineup, .rightPanel(channelID: "a"),
-                      .context(channelID: "a", programID: nil), .tagPicker(editing: nil, origin: .tray),
+                      .tagPicker(editing: nil, origin: .tray),
                       .filterOptions(rowID: "filter:f1"), .filterMove(rowID: "filter:f1")] {
             XCTAssertNil(state.applying(.openFilterOptions(rowID: "filter:f1"), canPresent: true), "\(state)")
         }
@@ -532,12 +525,10 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(state, Presentation.none, "list, options, move, then Back to the list, then Back to the guide")
     }
 
-    /// Over a playing picture the tray and the context menu leave only the picture and the popup; the guide's own pages are below.
-    func testGuideChromeHidesOnlyForTrayAndContextOverPlayback() {
+    /// Over a playing picture the tray leaves only the picture and the popup; the guide's own pages are below.
+    func testGuideChromeHidesOnlyForTrayAndPanelOverPlayback() {
         XCTAssertFalse(Presentation.quickMenu.showsGuideChrome(isPlaying: true))
-        XCTAssertFalse(Presentation.context(channelID: "a", programID: nil).showsGuideChrome(isPlaying: true))
         XCTAssertTrue(Presentation.quickMenu.showsGuideChrome(isPlaying: false))
-        XCTAssertTrue(Presentation.context(channelID: "a", programID: nil).showsGuideChrome(isPlaying: false))
         XCTAssertFalse(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: true))
         XCTAssertTrue(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: false))
         XCTAssertTrue(Presentation.none.showsGuideChrome(isPlaying: true))
@@ -548,7 +539,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
 
     /// The shell sidebar hides exactly when the guide chrome does (popup over playback), and never otherwise.
     func testSidebarHidesExactlyWhenGuideChromeDoes() {
-        let all: [Presentation] = [.none, .rail, .quickMenu, .context(channelID: "a", programID: nil), .rightPanel(channelID: "a"),
+        let all: [Presentation] = [.none, .rail, .quickMenu, .rightPanel(channelID: "a"),
                                    .lineup, .favouriteFilters, .tagPicker(editing: nil, origin: .tray)]
         for presentation in all {
             for playing in [true, false] {
@@ -586,7 +577,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(holds(multiview: true))
     }
 
-    /// The owner's rule for the guide's own pages: the Smart Guides page, the filter editor (new and edit, from the tray or the
+    /// The rule for the guide's own pages: the Smart Guides page, the filter editor (new and edit, from the tray or the
     /// page) and Set Up My Channels leave only themselves and the playing picture, or the plain background when nothing plays. No
     /// guide, hero, heading or app menu, whether or not something is playing.
     func testFilterPagesEditorAndLineupShowOnlyThemselves() {

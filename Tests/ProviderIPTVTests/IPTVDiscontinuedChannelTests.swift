@@ -132,6 +132,13 @@ private struct StubDiscontinuedGuideIndex: IPTVGuideIndexLoading {
         })
     }
 
+    func cachedAiringChannelIDs(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], trustsGuideIDs: Bool
+    ) async throws -> Set<String>? {
+        let airing = Set((programmesByURL[url] ?? []).map(\.channelID))
+        return Set(channels.filter { $0.guideID.map(airing.contains) == true }.map(\.id))
+    }
+
     func invalidate() async {}
     func cancel() async {}
 }

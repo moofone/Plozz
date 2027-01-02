@@ -107,7 +107,7 @@ browsing test both failed at their first Down (`Expected Current 1`). Those two
 tests ran on the original fixture configuration; there was no separate clean
 checkout run or retry to attribute their failures.
 
-Artifacts are local to `.build/guide-long-scroll/Run-hDxIknt7/`: `test.log`,
+Artifacts are local to `.build/guide-long-scroll/Run-<id>/`: `test.log`,
 `summary.json`, `Test.xcresult` (including the step trace and existing focus
 failure hierarchies), `Build.xcresult`, and `guide.mp4`. Extract recorder frame
 intervals (PTS, milliseconds) without resampling:

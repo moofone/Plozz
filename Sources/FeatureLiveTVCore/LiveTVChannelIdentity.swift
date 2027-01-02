@@ -16,8 +16,6 @@ public struct LiveTVIdentityResolution: Sendable {
     public let reviews: [LiveTVIdentityReview]
 }
 
-/// Small identity records are durable, separate from evictable downloaded catalogs.
-/// All locator evidence is keyed, never a URL, an unkeyed URL hash, or a display-name identity.
 struct LiveTVChannelIdentityRecord: Codable, Sendable {
     var id: String
     var nativeKey: String?
@@ -49,7 +47,7 @@ struct LiveTVChannelIdentityRecord: Codable, Sendable {
 struct LiveTVChannelIdentity {
     let key: SymmetricKey
 
-    static func portableNativeID(for channel: LiveTVPrototypeChannel) -> String? {
+    static func portableNativeID(for channel: LiveTVChannel) -> String? {
         let identity = LiveTVStreamIdentity(url: channel.streamURL)
         if let native = identity.nativeID, let provider = identity.provider {
             return "provider:" + provider.rawValue + ":" + native
@@ -136,7 +134,7 @@ struct LiveTVChannelIdentity {
             }
         }
         var used = Set<String>()
-        var channels: [LiveTVPrototypeChannel] = []
+        var channels: [LiveTVChannel] = []
         var originalIDs: [String] = []
         var migrated: [String: String] = [:]
         var reviews: [LiveTVIdentityReview] = []
@@ -162,8 +160,6 @@ struct LiveTVChannelIdentity {
             } else if value.native == nil, let endpoint = value.endpoint,
                       endpointCounts[endpoint] == 1, endpoints.count == 1,
                       records[endpoints[0]].nativeKey == nil {
-                // A path-only rotation is deliberately NOT guessed. Only query token rotation
-                // on a unique, previously known endpoint can retain a no-ID channel.
                 selected = endpoints.first
             }
             if let selectedIndex = selected, used.contains(records[selectedIndex].id) { selected = nil }
@@ -244,7 +240,7 @@ enum LiveTVIdentityDigest {
     }
 }
 
-extension LiveTVPrototypeChannel {
+extension LiveTVChannel {
     func replacingIdentity(id: String, sourceID: String?) -> Self {
         Self(
             id: id, number: number, name: name, category: category, symbol: symbol, accent: accent,

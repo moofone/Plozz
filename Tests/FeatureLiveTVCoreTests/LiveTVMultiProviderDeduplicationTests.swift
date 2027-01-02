@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import FeatureLiveTVCore
 
-/// Synthetic specification tests defining the exact multi-provider and within-provider
+/// Synthetic specification tests defining the exact multi-provider
 /// deduplication contract: matching, false-merge guards, winner ranking, failover ordering,
 /// cross-source EPG sharing, metadata unioning, and on/off setting behavior.
 @MainActor
@@ -14,7 +14,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         id: String,
         name: String,
         sourceID: String,
-        source: LiveTVPrototypeSource = .iptv,
+        source: LiveTVSource = .iptv,
         groups: [String] = ["CA| Sports"],
         guideID: String? = nil,
         guideName: String? = nil,
@@ -23,8 +23,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         logoURL: URL? = nil,
         symbol: String = "tv",
         number: Int = 1
-    ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    ) -> LiveTVChannel {
+        LiveTVChannel(
             id: id,
             number: number,
             name: name,
@@ -49,8 +49,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         title: String,
         offsetHours: Double = 0,
         durationHours: Double = 1
-    ) -> LiveTVPrototypeProgram {
-        LiveTVPrototypeProgram(
+    ) -> LiveTVProgram {
+        LiveTVProgram(
             id: id,
             channelID: channelID,
             title: title,
@@ -87,17 +87,18 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     }
 
     func testExplicitLanguagesContradictEvenWhenCountriesComeOnlyFromStationIDs() {
+        // Not a town: `Aurora` is one in the US, which sets the US row apart by place.
         let channels = [
-            makeChannel(id: "a", name: "Aurora News", sourceID: "a", groups: [], guideID: "aurora.us", language: "EN"),
-            makeChannel(id: "b", name: "Aurora News", sourceID: "b", groups: [], guideID: "aurora.fr", language: "FR")
+            makeChannel(id: "a", name: "Zenvora News", sourceID: "a", groups: [], guideID: "aurora.us", language: "EN"),
+            makeChannel(id: "b", name: "Zenvora News", sourceID: "b", groups: [], guideID: "aurora.fr", language: "FR")
         ]
         XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
-        let sameLanguage = [channels[0], makeChannel(id: "c", name: "Aurora News", sourceID: "c", groups: [],
-                                                    guideID: "aurora.fr", language: "EN")]
+        let sameLanguage = [channels[0], makeChannel(id: "c", name: "Zenvora News", sourceID: "c", groups: [],
+                                                    guideID: "aurora.us", language: "EN")]
         XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: sameLanguage, now: now).logicalChannels.count, 1)
     }
 
-    func testSpellingToleranceCountsCharactersAndDoesNotCorrectIdeographs() {
+    func testSpellingIsNeverCorrected() {
         for names in [["星湖南卫视", "星湖北卫视"],
                       ["星光晨间地方文化湖南卫视", "星光晨间地方文化湖北卫视"]] {
             let channels = names.enumerated().map {
@@ -106,16 +107,17 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
             XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
         }
         let typo = [
-            makeChannel(id: "a", name: "Aurora Adventure", sourceID: "a", groups: []),
-            makeChannel(id: "b", name: "Aurora Adveture", sourceID: "b", groups: [])
+            makeChannel(id: "a", name: "Aurora Adventure", sourceID: "a"),
+            makeChannel(id: "b", name: "Aurora Adveture", sourceID: "b")
         ]
-        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: typo, now: now).logicalChannels.count, 1)
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: typo, now: now).logicalChannels.count, 2)
     }
 
     func testGuideDonorMustOverlapRequestedWindowIncludingPastAndFuture() throws {
-        let model = LiveTVPrototypeModel(now: now, channels: [
+        let model = LiveTVModel(now: now, channels: [
             makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
             makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
+        model.deduplicateChannels = true
         model.providerPriority = ["a", "b"]
         try model.replacePrograms([
             makeProgram(id: "evening", channelID: "a", title: "Evening", offsetHours: 6),
@@ -131,7 +133,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     func testDiscontinuedPrimaryDoesNotHideWorkingBackingAndHealthNeverOverridesUserHiddenState() throws {
         let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
                     makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
-        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        let model = LiveTVModel(now: now, channels: rows)
+        model.deduplicateChannels = true
         model.providerPriority = ["a", "b"]
         try model.replacePrograms([makeProgram(id: "closed", channelID: "a", title: "Channel closed"),
                                    makeProgram(id: "open", channelID: "b", title: "Morning bulletin")])
@@ -157,7 +160,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     func testSourceFilterMatchesBackingMembershipInGuideSearchAndAccountPage() async throws {
         let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
                     makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
-        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        let model = LiveTVModel(now: now, channels: rows)
+        model.deduplicateChannels = true
         model.providerPriority = ["a", "b"]
         model.configuredSourceID = "b"
         XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
@@ -167,11 +171,80 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(accountIDs, ["a"])
     }
 
+    private func singleProviderRows(_ source: String = "a", copies: Int = 1) -> [LiveTVChannel] {
+        let names = ["SPORTSNET EAST", "SPORTSNET EAST HD", "SPORTSNET EAST 4K", "SPORTSNET EAST (BK) RAW", "SPORTSNET WEST HD", "TSN 1", "TSN 1 (BK) RAW", "TSN 2 HD"]
+        return (0..<copies).flatMap { copy in
+            names.enumerated().map { index, name in
+                makeChannel(id: "\(source)-\(copy)-\(index)", name: "CA: \(name)", sourceID: source, groups: ["CA| SPORTS"],
+                            guideID: index < 4 ? "SportsnetEast.ca" : nil, number: copy * names.count + index + 1)
+            }
+        }
+    }
+
+    func testOneProviderIsNeverCombined() async throws {
+        let rows = singleProviderRows()
+        let model = LiveTVModel(now: now, channels: rows)
+        model.deduplicateChannels = true
+        XCTAssertEqual(Set(model.channels.map(\.id)), Set(rows.map(\.id)), "Every row the provider lists is its own channel.")
+        XCTAssertEqual(model.visibleChannels.count, rows.count)
+        for row in rows { XCTAssertEqual(model.listedChannelID(for: row.id), row.id) }
+
+        // Plozz's own channels are not a second provider.
+        let own = (1...2).map {
+            LiveTVChannel(id: "own-\($0)", number: 900 + $0, name: "Sportsnet East", category: "Plozz", symbol: "tv", accent: 0,
+                                   source: .plozz, tagline: "", configuredSourceID: "library")
+        }
+        XCTAssertFalse(LiveTVModel.hasSeveralProviders(rows + own))
+        XCTAssertFalse(LiveTVModel.hasSeveralProviders(own))
+        XCTAssertFalse(LiveTVModel.hasSeveralProviders([]))
+        XCTAssertTrue(LiveTVModel.hasSeveralProviders(own + rows + singleProviderRows("b")))
+        try model.replaceChannels(rows + own)
+        XCTAssertEqual(model.channels.count, rows.count + own.count)
+    }
+
+    func testALargeLineupFromOneProviderIsNotEvenMatched() async throws {
+        let rows = singleProviderRows(copies: 100)
+        XCTAssertGreaterThan(rows.count, LiveTVModel.synchronousDeduplicationLimit)
+        let passes = await LiveTVModel.deduplicationPassCount
+        let prepared = LiveTVModel(now: now, channels: [])
+        prepared.deduplicateChannels = true
+        await prepared.prepareCatalog(channels: rows)
+        try prepared.replaceChannels(rows)
+        let direct = LiveTVModel(now: now, channels: rows)
+        direct.deduplicateChannels = true
+        for model in [prepared, direct] {
+            await model.waitForDeduplication()
+            XCTAssertEqual(model.channels.count, rows.count)
+        }
+        let passesAfter = await LiveTVModel.deduplicationPassCount
+        XCTAssertEqual(passesAfter, passes)
+    }
+
+    func testAddingAndRemovingASecondProviderSwitchesCombiningAndKeepsFavourites() throws {
+        let first = singleProviderRows(), second = singleProviderRows("b")
+        let model = LiveTVModel(now: now, channels: first)
+        model.deduplicateChannels = true
+        model.toggleFavorite("a-0-3")
+        model.tune("a-0-6")
+        XCTAssertTrue(model.recordWatched("a-0-6"))
+
+        try model.replaceChannels(first + second)
+        XCTAssertEqual(model.channels.count, first.count, "Each row pairs with the same row of the other provider, never with one of its own.")
+        XCTAssertTrue(model.favoriteIDs.contains(model.listedChannelID(for: "a-0-3")))
+        XCTAssertTrue(model.unavailableFavorites.isEmpty)
+
+        try model.replaceChannels(first)
+        XCTAssertEqual(model.channels.count, first.count)
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["a-0-3"])
+        XCTAssertEqual(model.recentChannelIDs, ["a-0-6"])
+    }
+
     func testFavoriteOrderAndRecentsFollowNewShownSourceWithoutRewritingIDs() throws {
         let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
                     makeChannel(id: "b", name: "Aurora News", sourceID: "b"),
                     makeChannel(id: "c", name: "Boreal Weather", sourceID: "a", number: 2)]
-        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        let model = LiveTVModel(now: now, channels: rows)
+        model.deduplicateChannels = true
         model.providerPriority = ["a", "b"]
         model.toggleFavorite("a")
         model.toggleFavorite("c")
@@ -190,7 +263,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     }
 
     func testMultipleBackingFavoritesAndRecentsOnlyAppearOnce() {
-        let model = LiveTVPrototypeModel(now: now, channels: [
+        let model = LiveTVModel(now: now, channels: [
             makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
             makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
         model.deduplicateChannels = false
@@ -210,7 +283,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
 
     func testGroupOnlyLoopHintsNeverReplaceRealListingsButExplicitNameDoes() throws {
         for group in ["24/7 News", "CINEMA TV SHOWS", "NETFLIX ON AIR", "LUXPLAY"] {
-            let model = LiveTVPrototypeModel(now: now, channels: [
+            let model = LiveTVModel(now: now, channels: [
                 makeChannel(id: "implicit", name: "Aurora News", sourceID: "a", groups: [group]),
                 makeChannel(id: "explicit", name: "24/7: Boreal Stories", sourceID: "a", groups: [group])])
             try model.replacePrograms([
@@ -226,7 +299,6 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {
         let settings = LiveTVDedupSpec.Settings()
         XCTAssertTrue(settings.deduplicateChannels, "De-duplicate must be ON by default.")
-        XCTAssertTrue(settings.collapseWithinProvider, "Within-provider quality variants collapse by default.")
 
         let channels = [
             makeChannel(id: "west-1", name: "CA EN: TSN 1 4K", sourceID: "westtv"),
@@ -235,8 +307,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]
 
         let onResult = LiveTVDedupSpec.deduplicate(channels: channels, settings: settings, now: now)
-        XCTAssertEqual(onResult.logicalChannels.count, 1)
-        XCTAssertEqual(onResult.logicalChannels[0].backingChannels.count, 3)
+        XCTAssertEqual(Set(onResult.logicalChannels.map(\.allChannelIDs)), [["west-1", "north-1"], ["west-2"]])
 
         let offResult = LiveTVDedupSpec.deduplicate(
             channels: channels,
@@ -252,7 +323,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(reEnabled.logicalChannels, onResult.logicalChannels)
     }
 
-    // MARK: - Positive Merges (Cross-Provider & Within-Provider)
+    // MARK: - Positive Merges
 
     func testCrossProviderMergesNorthTVWestTVAndPlexIntoOneLogicalChannel() {
         let channels = [
@@ -271,8 +342,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
 
     func testPackagePrefixChannelMatchesStandardCountryPrefixedChannel() {
         let channels = [
-            makeChannel(id: "west-prime", name: "PRIME: GLOBAL MARITIMES ᴿᴬᵂ", sourceID: "westtv", groups: ["CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]),
-            makeChannel(id: "north-hd", name: "CA EN: GLOBAL MARITIMES HD", sourceID: "northtv", groups: ["CA| NEWS EN"])
+            makeChannel(id: "west-prime", name: "PRIME: GLOBAL MARITIMES ᶠᴴᴰ", sourceID: "westtv", groups: ["CA| PRIME ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]),
+            makeChannel(id: "north-hd", name: "CA EN: GLOBAL MARITIMES HD", sourceID: "northtv", groups: ["CA| NEWS TV EN"])
         ]
 
         let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
@@ -280,7 +351,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(result.logicalChannels[0].backingChannels.count, 2)
     }
 
-    func testSharedXMLTVStationIDMergesAcrossAlternateDisplayNames() {
+    func testASharedGuideIDDoesNotCombineTwoNames() {
         let channels = [
             makeChannel(id: "west-bbc1", name: "UK: BBC 1 FHD", sourceID: "westtv", groups: ["UK| ENTERTAINMENT"], guideID: "BBCOne.uk"),
             makeChannel(id: "north-bbc1", name: "BBC One HD", sourceID: "northtv", groups: ["UK| General"], guideID: "BBCOne.uk@HD"),
@@ -289,17 +360,18 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]
 
         let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
-        XCTAssertEqual(result.logicalChannels.count, 2)
-        XCTAssertTrue(result.logicalChannels.allSatisfy { $0.backingChannels.count == 2 && $0.matchReason == .sharedStationID })
+        // `CTV NewsNet` and `CTV News Channel` may be one channel renamed, or a wrong ID on one of two.
+        XCTAssertEqual(Set(result.logicalChannels.map(\.allChannelIDs)), [["west-bbc1", "north-bbc1"], ["west-ctvnc"], ["north-ctvnc"]])
+        XCTAssertEqual(result.logicalChannels.first(where: \.isCollapsed)?.matchReason, .sharedStationID)
     }
 
-    func testWithinProviderQualityAndBackupVariantsCollapseAndUnionCategories() {
+    func testQualityAndBackupVariantsRankAndUnionCategories() {
         let channels = [
-            makeChannel(id: "west-sd", name: "CA: SPORTSNET ONE SD", sourceID: "westtv", groups: ["CA| SPORTS"]),
-            makeChannel(id: "west-bk", name: "CA: SPORTSNET ONE HD BK", sourceID: "westtv", groups: ["CA| BACKUP"]),
-            makeChannel(id: "west-hd", name: "CA: SPORTSNET ONE HD", sourceID: "westtv", groups: ["CA| SPORTS"]),
-            makeChannel(id: "west-fhd", name: "CA: SPORTSNET ONE FHD", sourceID: "westtv", groups: ["CA| SPORTS"]),
-            makeChannel(id: "west-4k", name: "CA: SPORTSNET ONE 4K HDR 60FPS", sourceID: "westtv", groups: ["CA| 4K UHD"])
+            makeChannel(id: "west-sd", name: "CA: SPORTSNET ONE SD", sourceID: "list1", groups: ["CA| SPORTS"]),
+            makeChannel(id: "west-bk", name: "CA: SPORTSNET ONE HD BK", sourceID: "list2", groups: ["CA| BACKUP"]),
+            makeChannel(id: "west-hd", name: "CA: SPORTSNET ONE HD", sourceID: "list3", groups: ["CA| SPORTS"]),
+            makeChannel(id: "west-fhd", name: "CA: SPORTSNET ONE FHD", sourceID: "list4", groups: ["CA| SPORTS"]),
+            makeChannel(id: "west-4k", name: "CA: SPORTSNET ONE 4K HDR 60FPS", sourceID: "list5", groups: ["CA| 4K UHD"])
         ]
 
         let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
@@ -408,8 +480,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
 
     func testLiveEventsRadioLibraryChannelsAndShowLoopsRespectKindBoundaries() {
         let channels = [
-            makeChannel(id: "ev-1", name: "US: NBA 01: Lakers vs Celtics 19:00", sourceID: "westtv", groups: ["US| NBA PPV"]),
-            makeChannel(id: "ev-2", name: "US: NBA 01: Lakers vs Celtics 19:00", sourceID: "northtv", groups: ["US| NBA PPV"]),
+            makeChannel(id: "ev-1", name: "US: NBA 01: Lakers vs Celtics 19:00", sourceID: "westtv", groups: ["US| NBA EVENTS PPV"]),
+            makeChannel(id: "ev-2", name: "US: NBA 01: Lakers vs Celtics 19:00", sourceID: "northtv", groups: ["US| NBA EVENTS PPV"]),
             makeChannel(id: "radio-1", name: "UK: BBC Radio 1", sourceID: "westtv", groups: ["UK| Radio"], symbol: "radio"),
             makeChannel(id: "radio-2", name: "UK: BBC Radio 1", sourceID: "northtv", groups: ["UK| Radio"], symbol: "radio"),
             makeChannel(id: "plozz-1", name: "CA: TSN 1", sourceID: "library-1", source: .plozz, groups: ["CA| Sports"], country: "CA"),
@@ -450,7 +522,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     }
 
     /// Merged IDs per logical channel, for compact expectations.
-    private func clusters(_ channels: [LiveTVPrototypeChannel]) -> Set<Set<String>> {
+    private func clusters(_ channels: [LiveTVChannel]) -> Set<Set<String>> {
         Set(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.map { Set($0.allChannelIDs) })
     }
 
@@ -474,11 +546,63 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         return clusters(rows)
     }
 
+    /// Rows as (name, group, guide ID), each from a list of its own. Returns the names that share a row.
+    private func listed(_ rows: [(String, String, String?)]) -> Set<Set<String>> {
+        clusters(rows.enumerated().map { makeChannel(id: $0.element.0, name: $0.element.0, sourceID: "list\($0.offset)", groups: [$0.element.1], guideID: $0.element.2) })
+    }
+
+    func testBrandsFiledUnderDifferentRegionsStayApart() {
+        XCTAssertEqual(listed([
+            ("PRIME: HBO RAW", "US| PRIME", nil), ("ENGLISH: HBO FHD", "ASIA| ENGLISH TV", nil),
+            ("UK: ANIMAL PLANET 4K", "UK| DOCUMENTARY", "AnimalPlanet.uk"), ("ENGLISH: ANIMAL PLANET FHD", "ASIA| ENGLISH TV", "AnimalPlanet.uk"),
+            ("DSTV: COMEDY CENTRAL HD", "AFR| DSTV", nil), ("SUN: COMEDY CENTRAL", "CR| CARIBBEAN SUN", nil),
+            ("BE: OSN CARTOON NETWORK HD", "AR| OSN", nil), ("BE: CARTOON NETWORK", "BE| KIDS", nil),
+            ("4K: ESPN UHD", "4K| UHD", nil), ("SUN: ESPN", "CR| CARIBBEAN SUN", nil)
+        ]).count, 10)
+        // Without a country a region leaves it open; two rows of one country are one channel.
+        XCTAssertEqual(listed([
+            ("SPORTS: ALPINE CRICKET HD", "ASIA| SPORTS TV", nil), ("SPORTS: ALPINE CRICKET", "ASIA| ENGLISH TV", nil),
+            ("PK: GEO SUPER", "ASIA| PAKISTAN TV", nil), ("PK: GEO SUPER HD", "WT| WORLD CRICKET TV", nil)
+        ]).count, 3)
+    }
+
+    func testLanguageMarkedAfterTheNameIsItsOwnChannel() {
+        XCTAssertEqual(listed([
+            ("MEO: FRANCE 24 (I) RAW", "PT| MEO", nil), ("MEO: FRANCE 24 (F) RAW", "PT| MEO", nil),
+            ("MEO: EURONEWS (I) RAW", "PT| MEO", nil), ("PT: EURONEWS", "PT| NEWS", nil), ("PT: EURONEWS HD", "PT| NEWS", nil)
+        ]), [["MEO: FRANCE 24 (I) RAW"], ["MEO: FRANCE 24 (F) RAW"], ["MEO: EURONEWS (I) RAW"], ["PT: EURONEWS", "PT: EURONEWS HD"]])
+        XCTAssertEqual(listed([
+            ("CH: MY SPORTS 1 4K", "CH| SWITZERLAND", "MySports1.ch"), ("CH: MY SPORTS 1 RAW", "CH| MYSPORTS", nil),
+            ("CH: MY SPORTS 1 FHD (FR)", "CH| SWITZERLAND", nil)
+        ]), [["CH: MY SPORTS 1 4K", "CH: MY SPORTS 1 RAW"], ["CH: MY SPORTS 1 FHD (FR)"]])
+        // US lists mark the supplier with a letter; it is one station.
+        XCTAssertEqual(listed([
+            ("US: NBC 5 (WMAQ) CHICAGO (H)", "US| NBC", nil), ("US: NBC 5 (WMAQ) CHICAGO (D)", "US| NBC", nil)
+        ]).count, 1)
+    }
+
+    func testFeedMadeForAnotherCountryIsItsOwnChannel() {
+        XCTAssertEqual(listed([
+            ("HINDI: ZOOM CINEMA", "ASIA| HINDI TV", "ZoomCinema.in"), ("HINDI: ZOOM CINEMA HD", "ASIA| HINDI TV", "ZoomCinema.in"),
+            ("HINDI: ZOOM CINEMA USA", "ASIA| HINDI TV", "ZoomCinema.in")
+        ]), [["HINDI: ZOOM CINEMA", "HINDI: ZOOM CINEMA HD"], ["HINDI: ZOOM CINEMA USA"]])
+        XCTAssertEqual(listed([("US: ESPN USA HD", "US| SPORT", "ESPN.us"), ("US: ESPN HD", "US| SPORT", "ESPN.us")]).count, 1)
+    }
+
+    func testOneWordNameIsNotAnAbbreviationOfALongerOne() {
+        XCTAssertEqual(listed([
+            ("ARG: CARTOON NETWORK", "AR| ARGENTINA", "Cartoonito.ar"), ("ARG: CARTOONITO", "AR| ARGENTINA", "Cartoonito.ar")
+        ]).count, 2)
+        XCTAssertEqual(listed([
+            ("US: NAT GEO WILD", "US| DOCUMENTARY", "NatGeoWild.us"), ("US: NATIONAL GEOGRAPHIC WILD", "US| DOCUMENTARY", "NatGeoWild.us")
+        ]).count, 2, "one ID does not prove that two names are one channel")
+    }
+
     func testGeographyInAGuideIDIsNotAFeed() {
         XCTAssertEqual(grouped(
-            [("US: CBS 31 (WMBD) PEORIA HD", nil)],
+            [("US: CBS 31 (WMBD) PEORIA FHD", nil)],
             [("US| CBS 31 PEORIA IL (WMBD)", "loc.CBS (WMBD) Central Illinois, IL")]
-        ), [["w:US: CBS 31 (WMBD) PEORIA HD", "n:US| CBS 31 PEORIA IL (WMBD)"]])
+        ), [["w:US: CBS 31 (WMBD) PEORIA FHD", "n:US| CBS 31 PEORIA IL (WMBD)"]])
         // A West feed whose name omits it is still told apart by its guide ID.
         XCTAssertEqual(grouped([("US: HBO SIGNATURE", "HBOSignature.us")], [("US| HBO SIGNATURE", "HBOSignatureWest.us")]).count, 2)
     }
@@ -489,19 +613,19 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(grouped([("US: ALPINE SPORTS+ 4K", nil)], [("US| ALPINE SPORTS 4K", nil)]).count, 2, "`+` on the name is a different channel")
     }
 
-    func testUnlabelledFeedBesideItsWestFeedIsTheEastFeed() {
+    func testAnUnlabelledFeedIsNotTakenForTheEastFeed() {
         let west = [("US: ALPINE KIDS HD", nil as String?), ("US: ALPINE KIDS WEST HD", nil)]
         XCTAssertEqual(grouped(west, [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS WEST HD", nil)]), [
-            ["w:US: ALPINE KIDS HD", "n:US| ALPINE KIDS EAST HD"], ["w:US: ALPINE KIDS WEST HD", "n:US| ALPINE KIDS WEST HD"]
+            ["w:US: ALPINE KIDS HD"], ["n:US| ALPINE KIDS EAST HD"], ["w:US: ALPINE KIDS WEST HD", "n:US| ALPINE KIDS WEST HD"]
         ])
-        // Without a West feed in that list, the unlabelled row could be either.
         XCTAssertEqual(grouped([west[0]], [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS WEST HD", nil)]).count, 3)
         // A list that carries both an unlabelled and an East row means two channels.
         XCTAssertEqual(grouped(west, [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS HD", nil)]).count, 3)
     }
 
-    func testNestedFillerWordsDoNotConflict() {
-        XCTAssertEqual(grouped([("UK: ALPINE! TV +1", nil)], [("UK| ALPINE TV CHANNEL +1", nil)], group: "UK| GENERAL").count, 1)
+    func testAFillerWordOnOnlyOneRowKeepsThemApart() {
+        XCTAssertEqual(grouped([("UK: ALPINE! TV +1", nil)], [("UK| ALPINE TV CHANNEL +1", nil)], group: "UK| GENERAL").count, 2)
+        XCTAssertEqual(grouped([("UK: ALPINE! TV +1", nil)], [("UK| ALPINE TV + 1", nil)], group: "UK| GENERAL").count, 1)
         XCTAssertEqual(grouped([("US: ALPINE NETWORK", nil)], [("US| ALPINE CHANNEL", nil)]).count, 2)
         XCTAssertEqual(grouped([("US: ALPINE TV", nil)], [("US| ALPINE CHANNEL", nil)]).count, 2)
     }
@@ -515,17 +639,15 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
 
     func testAffiliateMergesHoweverItsCityAndCallSignAreOrdered() {
         XCTAssertEqual(clusters([
-            makeChannel(id: "k1", name: "US: CBS 2 (KDKA) PITTSBURGH HD", sourceID: "a", groups: ["US| CBS"]),
+            makeChannel(id: "k1", name: "US: CBS 2 (KDKA) PITTSBURGH FHD", sourceID: "a", groups: ["US| CBS"]),
             makeChannel(id: "k2", name: "US| CBS 2 PITTSBURGH PA (KDKA)", sourceID: "b", groups: ["ENGLISH US | CBS"]),
-            makeChannel(id: "k3", name: "US: CBS 2 (WCBS) NEW YORK HD", sourceID: "a", groups: ["US| CBS"])
+            makeChannel(id: "k3", name: "US: CBS 2 (WCBS) NEW YORK FHD", sourceID: "a", groups: ["US| CBS"])
         ]), [["k1", "k2"], ["k3"]])
     }
 
     func testSpacingAndPunctuationDoNotSplitAChannel() {
         for (left, right) in [
-            ("UK: SKYMIX DOCS", "UK| SKY MIX DOCS"), ("UK: DRAMA +1", "UK| DRAMA + 1"), ("UK: ITV GRANADA", "UK| ITV 1 GRANADA"),
-            ("US: MIKE & MOLLY LIVE", "US| MIKE MOLLY LIVE"), ("CA: GLOBAL VANCOUVER", "CA| GLOBAL VANCOUVER/BC"),
-            ("US: NEWS 12 NEW JERSEY", "US| NEW JERSEY 12 NEWS")
+            ("UK: SKYMIX DOCS", "UK| SKY MIX DOCS"), ("UK: DRAMA +1", "UK| DRAMA + 1"), ("US: MIKE & MOLLY LIVE", "US| MIKE AND MOLLY LIVE"), ("CA: GLOBAL VANCOUVER", "CA| GLOBAL VANCOUVER/BC")
         ] {
             let groups = [String(left.prefix(2)) + "| General"]
             XCTAssertEqual(clusters([
@@ -535,11 +657,11 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         }
     }
 
-    func testMistaggedGuideIDDoesNotSplitAnIdenticalName() {
+    func testGuideIDsThatDisagreeKeepAnIdenticalNameApart() {
         XCTAssertEqual(clusters([
             makeChannel(id: "a", name: "US: AMC PLUS", sourceID: "a", groups: ["US| Entertainment"], guideID: "AMC.us"),
             makeChannel(id: "b", name: "US| AMC PLUS", sourceID: "b", groups: ["US| Entertainment"], guideID: "AMCPlus.us")
-        ]), [["a", "b"]])
+        ]), [["a"], ["b"]])
         // A bare network name is shared by many stations; there the ID is the only thing telling them apart.
         XCTAssertEqual(clusters([
             makeChannel(id: "a", name: "US: FOX 29", sourceID: "a", groups: ["US| FOX"], guideID: "WUTV.us"),
@@ -547,9 +669,13 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]), [["a"], ["b"]])
     }
 
-    func testShowLoopsMatchAcrossCountrySectionsButNotNationalVersionsOrChannels() {
+    func testShowLoopsMatchOnlyInsideOneCountryAndNeverAChannel() {
         XCTAssertEqual(clusters([
-            makeChannel(id: "a", name: "UK: 24/7 GUNSMOKE 4K", sourceID: "a", groups: ["UK| 24/7"]),
+            makeChannel(id: "a", name: "UK: 24/7 GUNSMOKE FHD", sourceID: "a", groups: ["UK| 24/7"]),
+            makeChannel(id: "b", name: "24/7 GUNSMOKE", sourceID: "b", groups: ["US | 24/7 SHOWS"])
+        ]), [["a"], ["b"]])
+        XCTAssertEqual(clusters([
+            makeChannel(id: "a", name: "US: 24/7 GUNSMOKE 4K", sourceID: "a", groups: ["US| 24/7"]),
             makeChannel(id: "b", name: "24/7 GUNSMOKE", sourceID: "b", groups: ["US | 24/7 SHOWS"])
         ]), [["a", "b"]])
         XCTAssertEqual(clusters([
@@ -562,37 +688,40 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]), [["a"], ["b"]])
     }
 
-    func testAffiliateWithoutCallSignMatchesByNetworkNumberAndCity() {
+    func testAnAffiliateWithoutItsCallSignStaysApart() {
         XCTAssertEqual(clusters([
-            makeChannel(id: "a", name: "US: FOX 24 HD [FORT SMITH]", sourceID: "a", groups: ["US| FOX"]),
+            makeChannel(id: "a", name: "US: FOX 24 FHD [FORT SMITH]", sourceID: "a", groups: ["US| FOX"]),
             makeChannel(id: "b", name: "US| FOX 24 FORT SMITH AR (KFTA)", sourceID: "b", groups: ["US| FOX"]),
             makeChannel(id: "c", name: "US| CBS 5 FORT SMITH AR (KFSM)", sourceID: "b", groups: ["US| CBS"])
-        ]), [["a", "b"], ["c"]])
+        ]), [["a"], ["b"], ["c"]])
     }
 
-    func testStationNamedOnlyByCallSignJoinsItsNumberedRows() {
+    func testAStationWithoutItsDialNumberStaysApart() {
         XCTAssertEqual(clusters([
-            makeChannel(id: "a", name: "US: ABC (WLS)", sourceID: "a", groups: ["US| ABC"]),
+            makeChannel(id: "a", name: "US: ABC (WLS-TV)", sourceID: "a", groups: ["US| ABC"]),
             makeChannel(id: "b", name: "US| ABC 7 CHICAGO IL (WLS)", sourceID: "b", groups: ["US| ABC"]),
-            makeChannel(id: "c", name: "US: ABC 7 (WLS) CHICAGO HD", sourceID: "a", groups: ["US| ABC"]),
+            makeChannel(id: "c", name: "US: ABC 7 (WLS) CHICAGO FHD", sourceID: "a", groups: ["US| ABC"]),
             makeChannel(id: "d", name: "US: ABC 7 (KABC) LOS ANGELES", sourceID: "a", groups: ["US| ABC"])
-        ]), [["a", "b", "c"], ["d"]])
+        ]), [["a"], ["b", "c"], ["d"]])
     }
 
-    func testSpellingVariantsOfOneNameMerge() {
+    func testOnlyOneAndTheSameNameMerges() {
         func pair(_ a: String, _ b: String, _ groupA: String = "US| GENERAL", _ groupB: String = "USA | GENERAL") -> Bool {
             clusters([
                 makeChannel(id: "a", name: a, sourceID: "a", groups: [groupA]),
                 makeChannel(id: "b", name: b, sourceID: "b", groups: [groupB])
             ]).count == 1
         }
-        XCTAssertTrue(pair("US: REAL AMERICA'S VOICE HD", "US| REAL AMERICAN VOICE"))
-        XCTAssertTrue(pair("US: THE FIRST HD", "US| THE FIRST TV"))
-        XCTAssertTrue(pair("UK: 4SEVEN", "UK| CHANNEL 4SEVEN", "UK| GENERAL", "UK | GENERAL"))
-        XCTAssertTrue(pair("UK: ITV WESTCOUNTRY WEST", "UK| ITV 1 WEST COUNTRY WEST FHD", "UK| GENERAL", "UK | GENERAL"))
-        XCTAssertTrue(pair("CA: HOLLYWOOD SUITE 2000S", "CA| HOLLYWOOD SUITE 00' HD", "CA| MOVIES", "CANADA | MOVIES"))
-        XCTAssertTrue(pair("US: 24/7 MARTIN", "US| 24/7 MARTIN 1992-1997"))
-        XCTAssertTrue(pair("US: 24/7 MASTERCHEF", "24/7 MASTERCHEF USA"))
+        XCTAssertFalse(pair("US: REAL AMERICA'S VOICE FHD", "US| REAL AMERICAN VOICE"))
+        XCTAssertFalse(pair("US: THE FIRST HD", "US| THE FIRST TV"))
+        XCTAssertFalse(pair("UK: 4SEVEN", "UK| CHANNEL 4SEVEN", "UK| GENERAL", "UK | GENERAL"))
+        XCTAssertFalse(pair("UK: ITV WESTCOUNTRY WEST", "UK| ITV 1 WEST COUNTRY WEST FHD", "UK| GENERAL", "UK | GENERAL"))
+        XCTAssertFalse(pair("CA: HOLLYWOOD SUITE 2000S", "CA| HOLLYWOOD SUITE 00' HD", "CA| MOVIES", "CANADA | MOVIES"))
+        XCTAssertFalse(pair("UK: ITV GRANADA", "UK| ITV 1 GRANADA", "UK| GENERAL", "UK | GENERAL"))
+        XCTAssertFalse(pair("US: NEWS 12 NEW JERSEY", "US| NEW JERSEY 12 NEWS"))
+        XCTAssertFalse(pair("US: 24/7 TAXI", "US| 24/7 TAXI 1978-1983"))
+        XCTAssertFalse(pair("US: 24/7 MASTERCHEF", "24/7 MASTERCHEF USA"))
+        XCTAssertTrue(pair("US: 24/7 MASTERCHEF HD", "24/7 MASTERCHEF"))
 
         XCTAssertFalse(pair("US: 24/7 MASTERCHEF", "24/7 MASTERCHEF UK"))
         XCTAssertFalse(pair("US: MOVIES", "US| THE MOVIE CHANNEL"))
@@ -609,17 +738,17 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]), [["a"], ["b", "c"]])
     }
 
-    func testCallSignOnlyRowJoinsWhenOtherListsWriteCityAndState() {
+    func testOnlyRowsThatWriteCallSignAndNumberJoinHoweverTheCityIsWritten() {
         XCTAssertEqual(clusters([
-            makeChannel(id: "a", name: "US: FOX 10 (KSAZ) PHOENIX HD", sourceID: "a", groups: ["US| FOX ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"], guideID: "KSAZ.us"),
-            makeChannel(id: "b", name: "US: FOX (KSAZ)", sourceID: "a", groups: ["US| FOX ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]),
+            makeChannel(id: "a", name: "US: FOX 10 (KSAZ) PHOENIX FHD", sourceID: "a", groups: ["US| FOX ᶠᴴᴰ ⁶⁰ᶠᵖˢ"], guideID: "KSAZ.us"),
+            makeChannel(id: "b", name: "US: FOX (KSAZ-TV)", sourceID: "a", groups: ["US| FOX ᶠᴴᴰ ⁶⁰ᶠᵖˢ"]),
             makeChannel(id: "c", name: "US| FOX 10 PHOENIX AZ (KSAZ)", sourceID: "b", groups: ["ENGLISH US | FOX NET"], guideID: "loc.FOX (KSAZ) Phoenix, AZ"),
             makeChannel(id: "d", name: "PRIME: FOX 10 PHOENIX", sourceID: "a", groups: ["US| PRIME"]),
             makeChannel(id: "e", name: "US: FOX NET [PHOENIX AZ]", sourceID: "a", groups: ["US| FOX"])
-        ]), [["a", "b", "c", "d", "e"]])
+        ]), [["a", "c"], ["b"], ["d"], ["e"]])
         // A city spelled like a call sign.
         XCTAssertEqual(clusters([
-            makeChannel(id: "a", name: "US: CBS 10 (KWTX) WACO HD", sourceID: "a", groups: ["US| CBS"]),
+            makeChannel(id: "a", name: "US: CBS 10 (KWTX) WACO FHD", sourceID: "a", groups: ["US| CBS"]),
             makeChannel(id: "b", name: "US| CBS 10 WACO TX (KWTX)", sourceID: "b", groups: ["US| CBS"])
         ]), [["a", "b"]])
     }
@@ -640,12 +769,12 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]), [["t1", "t2"], ["h1"], ["h2"]])
     }
 
-    func testRowsWithoutACountryMergeOnlyWhenTheNameIsUnambiguous() {
+    func testRowsWithoutACountryNeverMerge() {
         XCTAssertEqual(clusters([
             makeChannel(id: "p", name: "Unbeaten Sports", sourceID: "plex", groups: ["Sports"]),
             makeChannel(id: "r", name: "Unbeaten Sports", sourceID: "roku", groups: ["Live"]),
             makeChannel(id: "x", name: "US: UNBEATEN SPORTS HD", sourceID: "a", groups: ["US| Sports"])
-        ]), [["p", "r", "x"]])
+        ]), [["p"], ["r"], ["x"]])
         XCTAssertEqual(clusters([
             makeChannel(id: "n", name: "Comedy Central", sourceID: "plex", groups: ["Comedy"]),
             makeChannel(id: "us", name: "US: COMEDY CENTRAL", sourceID: "a", groups: ["US| Ent"]),
@@ -704,7 +833,7 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
             makeChannel(id: "north-darts", name: "UK| SKY SPORTS DARTS FHD", sourceID: "northtv", groups: ["UK| Sports"]),
             makeChannel(id: "west-f1", name: "UK: SKY SPORTS F1 4K", sourceID: "westtv", groups: ["UK| Sports"], guideID: "SkySportsF1.uk"),
             // One Sky Sports Main Events row mis-tagged SkySportsNews.uk must not pollute Sky Sports News.
-            makeChannel(id: "west-ssme-bad", name: "UK: SKY SPORTS MAIN EVENTS HEVC HD", sourceID: "westtv", groups: ["UK| Sports"], guideID: "SkySportsNews.uk"),
+            makeChannel(id: "west-ssme-bad", name: "UK: SKY SPORTS MAIN EVENTS HEVC FHD", sourceID: "westtv", groups: ["UK| Sports"], guideID: "SkySportsNews.uk"),
             makeChannel(id: "west-ssnews", name: "UK: SKY SPORTS NEWS HD", sourceID: "westtv", groups: ["UK| Sports"], guideID: "SkySportsNews.uk"),
             // Numbered overflow feed mis-tagged with parent station ID must stay separate.
             makeChannel(id: "west-tc", name: "US: TENNIS CHANNEL", sourceID: "westtv", groups: ["US| Sports"], guideID: "TennisChannel.us"),
@@ -715,41 +844,57 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]
 
         let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
-        // CBBC (xq+ph), BBC 1, Sky Sports Darts (xq+ph), Sky Sports F1, Sky Sports Main Events (bad tag),
-        // Sky Sports News, Tennis Channel, Tennis Channel Plus 9, Discovery, Discovery+ => 10 logical channels.
-        XCTAssertEqual(result.logicalChannels.count, 10)
-        XCTAssertEqual(result.logicalChannels.first { $0.allChannelIDs.contains("west-cbbc") }?.allChannelIDs, ["west-cbbc", "north-cbbc"])
-        XCTAssertEqual(result.logicalChannels.first { $0.allChannelIDs.contains("west-darts") }?.allChannelIDs, ["west-darts", "north-darts"])
+        // A row whose ID names another channel of its list may be either, so nothing here combines.
+        XCTAssertEqual(result.logicalChannels.count, channels.count)
         XCTAssertEqual(result.logicalChannels.first { $0.allChannelIDs.contains("west-ssnews") }?.allChannelIDs, ["west-ssnews"])
         XCTAssertEqual(result.logicalChannels.first { $0.allChannelIDs.contains("west-tc") }?.allChannelIDs, ["west-tc"])
         XCTAssertEqual(result.logicalChannels.first { $0.allChannelIDs.contains("west-disc") }?.allChannelIDs, ["west-disc"])
     }
 
-    func testBrandWordsAndStationOnlyEastFeedMergeCleanlyWhilePreservingWestFeedSplit() {
-        let channels = [
-            // "Comedy Central" must not trip the "central" feed qualifier, and NorthTV's verbose
-            // Eastern Feed EPG label must merge with bare US Comedy Central while keeping West separate.
-            makeChannel(id: "west-cc-raw", name: "AT&T: COMEDY CENTRAL ᴿᴬᵂ", sourceID: "westtv", groups: ["US| AT&T DIRECTV ᴿᴬᵂ"]),
-            makeChannel(id: "west-cc-hd", name: "US: COMEDY CENTRAL HD", sourceID: "westtv", groups: ["US| ENTERTAINMENT"], guideID: "ComedyCentral.us"),
-            makeChannel(id: "north-cc-hd", name: "US| COMEDY CENTRAL HD", sourceID: "northtv", groups: ["US| Entertainment"], guideID: "US-Comedy Central (US) - Eastern Feed"),
-            makeChannel(id: "north-cc-west", name: "US| COMEDY CENTRAL WEST HD", sourceID: "northtv", groups: ["US| Entertainment"], guideID: "ComedyCentral.us"),
-            // Bare CA: BBC CANADA merges with NorthTV's CA| BBC CANADA tagged "ca.BBC Canada East".
-            makeChannel(id: "west-bbcca", name: "CA: BBC CANADA", sourceID: "westtv", groups: ["CA| ENTERTAINMENT"]),
-            makeChannel(id: "north-bbcca", name: "CA| BBC CANADA", sourceID: "northtv", groups: ["CA| Entertainment"], guideID: "ca.BBC Canada East"),
-            // Non-default station-only qualifier (west/international) still protects against false merge.
-            makeChannel(id: "west-tv5", name: "CA| TV5 QUEBEC HD", sourceID: "westtv", groups: ["CA| FR"]),
-            makeChannel(id: "north-tv5-west", name: "CA| TV5 QUEBEC HD", sourceID: "northtv", groups: ["CA| FR"], guideID: "ca.tv5-international-west")
-        ]
+    /// One list may leave the feed to its guide ID. A row that says East and one that says nothing are not proven the same.
+    func testAFeedStatedOnlyByTheGuideIDCounts() {
+        XCTAssertEqual(clusters([
+            makeChannel(id: "plain", name: "US: COMEDY CENTRAL HD", sourceID: "a", groups: ["US| ENT"], guideID: "ComedyCentral.us"),
+            makeChannel(id: "eastern", name: "US| COMEDY CENTRAL HD", sourceID: "b", groups: ["US| Ent"], guideID: "US-Comedy Central (US) - Eastern Feed"),
+            makeChannel(id: "east", name: "Comedy Central East", sourceID: "c", groups: ["US| Ent"], guideID: "ComedyCentral.us@East"),
+            makeChannel(id: "west", name: "US| COMEDY CENTRAL WEST HD", sourceID: "b", groups: ["US| Ent"], guideID: "ComedyCentral.us"),
+            makeChannel(id: "west2", name: "US: COMEDY CENTRAL WEST", sourceID: "a", groups: ["US| ENT"]),
+            makeChannel(id: "plain2", name: "US: COMEDY CENTRAL", sourceID: "c", groups: ["US| ENT"])
+        ]), [["plain", "plain2"], ["eastern"], ["east"], ["west", "west2"]])
+        XCTAssertEqual(clusters([
+            makeChannel(id: "a", name: "CA| TV5 QUEBEC HD", sourceID: "a", groups: ["CA| FR"]),
+            makeChannel(id: "b", name: "CA| TV5 QUEBEC HD", sourceID: "b", groups: ["CA| FR"], guideID: "ca.tv5-international-west")
+        ]).count, 2)
+        XCTAssertEqual(clusters([
+            makeChannel(id: "a", name: "US: HBO", sourceID: "a", groups: ["US| Movies"]),
+            makeChannel(id: "b", name: "US: HBO", sourceID: "b", groups: ["US| Movies"], guideID: "HBOEast.us")
+        ]).count, 2)
+    }
 
-        let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
-        // Comedy Central (3 merged), Comedy Central West (1), BBC Canada (2 merged), TV5 Quebec (2 kept apart) => 5 logical channels.
-        XCTAssertEqual(result.logicalChannels.count, 5)
-        let cc = result.logicalChannels.first { $0.allChannelIDs.contains("west-cc-raw") }
-        XCTAssertEqual(cc?.allChannelIDs, ["west-cc-raw", "west-cc-hd", "north-cc-hd"])
-        let ccWest = result.logicalChannels.first { $0.allChannelIDs.contains("north-cc-west") }
-        XCTAssertEqual(ccWest?.allChannelIDs, ["north-cc-west"])
-        let bbcCA = result.logicalChannels.first { $0.allChannelIDs.contains("west-bbcca") }
-        XCTAssertEqual(bbcCA?.allChannelIDs, ["west-bbcca", "north-bbcca"])
+    func testAStationsNewsOrWeatherChannelIsNotTheStation() {
+        XCTAssertEqual(grouped([("US: FOX (KTVU)", nil), ("US: NBC (WMAQ) CHICAGO", nil)],
+                               [("US: FOX WEATHER (KTVU)", nil), ("US: NBC WMAQ-TV HD", nil), ("US: NBC CHICAGO NEWS (WMAQ)", nil)]),
+                       [["w:US: FOX (KTVU)"], ["n:US: FOX WEATHER (KTVU)"], ["w:US: NBC (WMAQ) CHICAGO", "n:US: NBC WMAQ-TV HD"], ["n:US: NBC CHICAGO NEWS (WMAQ)"]])
+    }
+
+    /// The lists themselves show that a name stands for several places, whatever the network or country.
+    func testANameTheListsCarryForSeveralPlacesNeedsMore() {
+        for (group, first, second) in [("CA| GENERAL", "TORONTO", "CALGARY"), ("UK| GENERAL", "LONDON", "WALES")] {
+            let label = String(group.prefix(2))
+            let rows: [(String, String?)] = ["ALPINE", "ALPINE \(first)", "ALPINE \(second)", "ZORB"].map { ("\(label): \($0)", nil) }
+            let found = grouped(rows, rows, group: group)
+            XCTAssertEqual(found.filter { $0.count == 2 }.count, 3, label)
+            XCTAssertTrue(found.contains(["w:\(label): ALPINE"]), label)
+            // One guide ID settles which one it is.
+            let tagged = rows.map { ($0.0, $0.0 == "\(label): ALPINE" ? "Alpine.\(label.lowercased())" : nil) }
+            XCTAssertEqual(grouped(tagged, tagged, group: group).filter { $0.count == 2 }.count, 4, label)
+        }
+    }
+
+    func testANetworkWithoutItsStationNeverCombines() {
+        for (name, group) in [("US: ABC", "US| NEWS"), ("US: PBS HD", "US| GENERAL"), ("US: FOX 29", "US| FOX")] {
+            XCTAssertEqual(grouped([(name, nil)], [(name, nil)], group: group).count, 2, name)
+        }
     }
 
     // MARK: - Winner Selection, Measured Quality & Failover Ordering
@@ -899,27 +1044,29 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
     // MARK: - Scale & Performance Sanity
 
     func testLargeThreeProviderLineupDeduplicatesDeterministically() {
-        var channels: [LiveTVPrototypeChannel] = []
+        var channels: [LiveTVChannel] = []
         channels.reserveCapacity(6_000)
-        // 2,000 shared linear channels across 3 providers (with quality variants) = 6,000 input rows -> 2,000 logical rows.
+        // 2,000 channels carried by both providers, and one provider's backup of each, which stays its own row.
         for index in 1...2_000 {
             channels.append(makeChannel(
-                id: "west-\(index)", name: "CA: Network \(index) 4K", sourceID: "westtv",
-                groups: ["CA| General"], guideID: "Network\(index).ca", number: index
+                id: "west-\(index)", name: "CA: Aurora News \(index) 4K", sourceID: "westtv",
+                groups: ["CA| General"], guideID: "AuroraNews\(index).ca", number: index
             ))
             channels.append(makeChannel(
-                id: "north-\(index)", name: "CA: Network \(index) HD", sourceID: "northtv",
-                groups: ["CA| General"], guideID: "Network\(index).ca", number: index
+                id: "north-\(index)", name: "CA: Aurora News \(index) HD", sourceID: "northtv",
+                groups: ["CA| General"], guideID: "AuroraNews\(index).ca", number: index
             ))
             channels.append(makeChannel(
-                id: "west-bk-\(index)", name: "CA: Network \(index) HD BK", sourceID: "westtv",
-                groups: ["CA| Backup"], guideID: "Network\(index).ca", number: index + 10_000
+                id: "west-bk-\(index)", name: "CA: Aurora News \(index) HD BK", sourceID: "westtv",
+                groups: ["CA| Backup"], guideID: "AuroraNews\(index).ca", number: index + 10_000
             ))
         }
 
         let result = LiveTVDedupSpec.deduplicate(channels: channels, now: now)
-        XCTAssertEqual(result.logicalChannels.count, 2_000)
-        XCTAssertTrue(result.logicalChannels.allSatisfy { $0.primary.id.hasPrefix("west-") && !$0.primary.id.hasPrefix("west-bk-") })
-        XCTAssertTrue(result.logicalChannels.allSatisfy { $0.backingChannels.count == 3 })
+        XCTAssertEqual(result.logicalChannels.count, 4_000)
+        let combined = result.logicalChannels.filter(\.isCollapsed)
+        XCTAssertEqual(combined.count, 2_000)
+        XCTAssertTrue(combined.allSatisfy { $0.primary.id == $0.primary.id.replacingOccurrences(of: "west-bk-", with: "") && $0.isMultiProvider })
+        XCTAssertTrue(result.logicalChannels.allSatisfy { $0.isCollapsed || $0.primary.id.hasPrefix("west-bk-") })
     }
 }

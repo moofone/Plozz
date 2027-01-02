@@ -396,7 +396,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
         try await waitUntil { fixture.model.session != nil }
         let session = try XCTUnwrap(fixture.model.session)
         XCTAssertNil(session.returnArtwork)
-        // UIKit fades the cover independently of the foreground reveal task.
         try await waitUntil {
             self.overlays(in: fixture.window).isEmpty && fixture.model.stages.contains(.logo)
         }
@@ -429,8 +428,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
         fixture.model.open(in: fixture.window, usesCard: true)
         try await waitUntil { fixture.model.session?.stage == .complete }
         let session = try XCTUnwrap(fixture.model.session)
-        // A cancelled native pop keeps the route; a browse snapshot must not
-        // masquerade as a completed pop.
         let transition = CancelledDetailTransition()
         session.close {}
         session.navigationWillDisappear(using: transition)
@@ -591,8 +588,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
         case .episodes: session.timing.episodeReveal
         case .complete: 0
         }
-        // Let the sleep expire while its continuation is waiting for this actor,
-        // then finish before the already-awakened reveal can resume.
         Thread.sleep(forTimeInterval: delay + 0.1)
         finish(session)
     }
@@ -608,8 +603,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
                 try await waitUntil { session.returnArtwork != nil }
             }
             let retainedArtwork = session.returnArtwork
-            // The source carousel can reconfigure or remove its selected slide
-            // after navigation has captured the target.
             fixture.model.source.itemKey = "next-carousel-item"
             fixture.model.source.view = nil
             try await waitUntil { session.stage == .complete && fixture.model.stages.last == .complete }
@@ -731,8 +724,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
         let detailPixel = try pixel(fixture.window, at: corner)
         XCTAssertNotEqual(detailPixel, homePixel)
         session.close {
-            // Keep the real detail behind the cover briefly, just as a slow
-            // native pop can on device. Home must not wait for this lifecycle.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 fixture.model.path.removeLast()
             }
@@ -1295,8 +1286,6 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
                 ) {}.frame(width: shape == .poster ? 240 : 520)
                     .environment(\.plozzCardStyle, style)
                     .environment(\.plozzCardCaptionsHidden, false)
-                    // Rasterization belongs to custom focus; native projection
-                    // can change the presented artwork's aspect ratio.
                     .environment(\.plozzCardFocusStyle, .outlined)
                     .environment(\.plozzReduceTransparency, true)
                     .detailNavigationZoom(isEnabled: true))

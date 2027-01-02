@@ -33,6 +33,7 @@ extension PlozziOSSearchAudience {
         DiscoverRuntime.makeModel(
             namespace: appModel.profiles.activeNamespace, accounts: appModel.accountsProviders.homeAccounts,
             identitySources: appModel.identityIndex.identitySourcesProvider,
+            indexedAccountIDs: appModel.identityIndex.indexedAccountIDsProvider,
             visibility: appModel.settings.homeVisibility.visibility, seer: appModel.seerService,
             language: language,
             pendingWatchMutations: { [weak appModel] in await appModel?.pendingWatchMutations() ?? [] },

@@ -1,11 +1,21 @@
 import AppKit
 import CoreModels
+import SharedRendering
 import SwiftUI
 import XCTest
 @testable import AppShellMac
 
 @MainActor
 final class MacAppearanceControlsTests: XCTestCase {
+    private struct SchemeProbe: View {
+        @Environment(\.colorScheme) private var scheme
+        let report: (ColorScheme) -> Void
+
+        var body: some View {
+            Color.clear.onChange(of: scheme, initial: true) { report(scheme) }
+        }
+    }
+
     func testCompactAppearancePreviewsFollowControlsInLightAndDark() async throws {
         for scheme in [ColorScheme.light, .dark] {
             try await exerciseControls(scheme: scheme, compact: true)
@@ -32,6 +42,7 @@ final class MacAppearanceControlsTests: XCTestCase {
         let width: CGFloat = compact ? 494 : 600
         let height: CGFloat = compact ? 310 : 380
         var controlsHeight: CGFloat = 0
+        var controlScheme: ColorScheme?
         let host = NSHostingView(rootView: VStack(spacing: 16) {
             VStack(spacing: 12) {
                 MacThemeControls(model: model, compact: compact)
@@ -43,6 +54,8 @@ final class MacAppearanceControlsTests: XCTestCase {
         }
         .frame(width: width, height: height, alignment: .top)
         .background { MacPageBackground() }
+        .background { SchemeProbe { controlScheme = $0 } }
+        .macContentScheme()
         .macAppearance(model)
         .defaultAppStorage(defaults)
         .environment(\.locale, Locale(identifier: "en_US"))
@@ -68,7 +81,7 @@ final class MacAppearanceControlsTests: XCTestCase {
             shot.name = "Appearance-Failed-\(Int(width))"
             shot.lifetime = .keepAlways
             add(shot)
-            XCTFail("\(message); theme=\(model.theme), gradient=\(model.gradientEnabled), height=\(controlsHeight), blue=\(try blue())")
+            XCTFail("\(message); theme=\(model.theme), scheme=\(String(describing: controlScheme)), gradient=\(model.gradientEnabled), height=\(controlsHeight), blue=\(try blue())")
             throw AppError.invalidResponse
         }
 
@@ -89,19 +102,17 @@ final class MacAppearanceControlsTests: XCTestCase {
             try XCTUnwrap(bitmap(rect).representation(using: .png, properties: [:]))
         }
 
-        // Sample the unobstructed welcome background, not the grouped Settings surface.
         func blue(offset: CGFloat = 5) throws -> CGFloat {
             let patch = try bitmap(.init(x: width * 0.6, y: controlsHeight + offset, width: 3, height: 3))
             return try XCTUnwrap(patch.colorAt(x: 1, y: 1)?.usingColorSpace(.sRGB)).blueComponent
         }
 
         try await wait("Theme controls were not laid out") { controlsHeight > 100 }
-        // Compare the system override with actual device-space renders, not unconverted palette values.
         var measured: [AppTheme: CGFloat] = [:]
         for (index, choice) in AppTheme.pickerOrder.enumerated() {
             try press(x: width * (CGFloat(index) + 0.5) / 4, top: 36)
             try await wait("Missing live background for \(choice)") {
-                guard model.theme == choice else { return false }
+                guard model.theme == choice, controlScheme == (choice.preferredColorScheme ?? scheme) else { return false }
                 let value = try blue()
                 switch choice {
                 case .pureBlack: return value < 0.08
@@ -133,7 +144,6 @@ final class MacAppearanceControlsTests: XCTestCase {
             defaults.string(forKey: "com.plozz.logo") == PlozzLogoChoice.mascot.rawValue
         }
         XCTAssertEqual(try pixels(gradientRow), original, "Logo selection must not change the gradient control")
-        // A native bordered button can draw a smaller corner than its requested border shape.
         let edge = try bitmap(.init(x: 0, y: 0, width: 28, height: 8))
         func edgeBlue(_ x: Int) throws -> CGFloat {
             let sample = edge.colorAt(x: edge.pixelsWide * x / 28, y: edge.pixelsHigh * 3 / 8)

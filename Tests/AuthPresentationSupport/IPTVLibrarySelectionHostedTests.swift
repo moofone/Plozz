@@ -47,11 +47,11 @@ final class IPTVLibrarySelectionHostedTests: XCTestCase {
             guard admission.isAuthorized, id == "iptv" else { return nil }
             return .init(accountID: id, authorizationID: "fixture", kind: .iptv, provider: provider)
         }
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .empty, loader: HostedIPTVSourceLoader(), serverProviderResolver: resolver
         )
         let controller = UIHostingController(rootView:
-            LiveTVPrototypeView(
+            LiveTVView(
                 preferencesStore: LiveTVPreferencesStore(defaults: defaults, namespace: suite),
                 sourceStore: store,
                 serverProviderResolver: resolver,
@@ -190,7 +190,6 @@ final class IPTVLibrarySelectionHostedTests: XCTestCase {
             var results = request.results ?? []
             if isolateDownloadDetail,
                let title = results.first(where: { $0.topCandidates(1).first?.string == "Downloading guide" }) {
-                // Exclude the spinning glyph, which Vision can merge into an oversized text region.
                 request.regionOfInterest = CGRect(
                     x: title.boundingBox.minX, y: 0,
                     width: 1 - title.boundingBox.minX, height: title.boundingBox.minY
@@ -204,9 +203,15 @@ final class IPTVLibrarySelectionHostedTests: XCTestCase {
 
         for action in ["Choose later", "Continue"] {
             if action == "Continue" { await libraryGate.release() }
-            let text = try await capture("tv-guide-setup-\(action)", isolateDownloadDetail: true)
+            let actionDeadline = ContinuousClock.now + .seconds(5)
+            var text: [VNRecognizedTextObservation]
+            var actionLabel: VNRecognizedTextObservation?
+            repeat {
+                text = try await capture("tv-guide-setup-\(action)", isolateDownloadDetail: true)
+                actionLabel = text.first { $0.topCandidates(1).first?.string == action }
+            } while actionLabel == nil && ContinuousClock.now < actionDeadline
             let labels = text.compactMap { $0.topCandidates(1).first?.string }
-            let button = try XCTUnwrap(text.first { $0.topCandidates(1).first?.string == action }, "\(labels)")
+            let button = try XCTUnwrap(actionLabel, "\(labels)")
             let progress = try XCTUnwrap(text.first {
                 $0.topCandidates(1).first?.string.contains("MB") == true
             }, "\(labels)")
@@ -364,7 +369,7 @@ final class IPTVLibrarySelectionHostedTests: XCTestCase {
             loader: HostedIPTVSourceLoader(),
             preferencesStore: LiveTVPreferencesStore(defaults: defaults),
             scanCoordinator: LiveTVChannelScanCoordinator(
-                store: LiveTVChannelHealthStore(defaults: defaults, namespace: profile.id)
+                store: LiveTVChannelHealthStore(directory: directory, defaults: defaults, namespace: profile.id)
             ),
             context: { .init(profile: profile, parentalPIN: nil, activeAccountIDs: ["iptv"]) },
             accountAuthorizationID: { "fixture" },
@@ -593,7 +598,7 @@ private struct HostedIPTVSourceLoader: LiveTVSourceLoading {
         XCTFail("Sources restoration must not download a playlist.")
         throw LiveTVSourceImportError.invalidResponse
     }
-    func loadGuide(from url: URL, channels: [LiveTVPrototypeChannel], now: Date) async throws -> LiveTVGuideImport {
+    func loadGuide(from url: URL, channels: [LiveTVChannel], now: Date) async throws -> LiveTVGuideImport {
         XCTFail("Sources restoration must not download a guide.")
         throw LiveTVSourceImportError.invalidResponse
     }

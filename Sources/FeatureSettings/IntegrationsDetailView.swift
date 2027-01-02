@@ -27,7 +27,6 @@ struct IntegrationsDetailView: View {
     let mal: MALService
     let lastfm: LastFmService
     @Bindable var playback: PlaybackSettingsModel
-    let serverCount: Int
     @State private var confirmingTraktReconnect = false
     @State private var confirmingWetrakrReconnect = false
     @Environment(\.mdbListService) private var mdbList
@@ -73,8 +72,6 @@ struct IntegrationsDetailView: View {
                 confirmingWetrakrReconnect = false
             }
             .task(id: mdbList != nil) {
-                // Load all statuses up front so the left list's value
-                // summaries are correct before any row is focused.
                 async let t: Void = trakt.refreshStatus()
                 async let s: Void = simkl.refreshStatus()
                 async let w: Void = wetrakr.refreshStatus()
@@ -242,7 +239,6 @@ struct IntegrationsDetailView: View {
                 if !playback.settings.trackerOnlyWatchHistory {
                     SettingsDescribedControl {
                         Toggle("Sync across servers", isOn: $playback.settings.syncWatchAcrossServers)
-                            .disabled(!canSyncAcrossServers)
                             .settingsSearchAnchor("cross-server-watch-sync")
                     } description: {
                         Text("Sync watched status and playback progress across all your servers. Mark a movie watched in Plozz, and it’s marked watched on every server that has it.")
@@ -291,13 +287,13 @@ struct IntegrationsDetailView: View {
         }
         let pages = SettingsSearchPage.trackerPages(weTrakr: wetrakr.isConfigured, music: true,
                                                     publicMetaDB: publicMetaDB != nil, mdbList: mdbList != nil)
-        return pages.compactMap { page in trackers.first { $0.id == page.trackerAccount?.rowID } } + watchStatus
+        return pages.compactMap { page -> SettingsSplitRow? in
+            guard var row = trackers.first(where: { $0.id == page.trackerAccount?.rowID }) else { return nil }
+            row.leadingIcon = AnyView(TrackerMark(page: page, size: 44))
+            return row
+        } + watchStatus
     }
 
-    /// The status + action controls shown in a tracker's detail pane for every
-    /// phase except the active connecting flow (which renders its own QR / code
-    /// entry with its own Cancel). Reuses the same phase vocabulary as the old
-    /// `TrackerRow` so behaviour is unchanged — just relocated to the detail pane.
     @ViewBuilder
     private func trackerActionBar<Settings: View>(
         phase: TrackerRowPhase,
@@ -339,11 +335,6 @@ struct IntegrationsDetailView: View {
                 Label("Couldn't connect", systemImage: "exclamationmark.triangle.fill")
                     .font(.headline)
                     .foregroundStyle(.orange)
-                // The reason, which the phase has been carrying all along and this
-                // view was discarding. "Couldn't connect" alone sends someone to
-                // check their Wi-Fi when the service has actually rejected the
-                // app's credentials — a wrong diagnosis is worse than a vague one,
-                // because Retry cannot fix it and nothing says so.
                 if let message {
                     Text(message)
                         .font(.subheadline)
@@ -356,10 +347,6 @@ struct IntegrationsDetailView: View {
             }
         }
     }
-
-    // MARK: - Row phase mapping
-
-    private var canSyncAcrossServers: Bool { serverCount >= 2 }
 }
 
 // MARK: - AniList Relay Code Entry (expanded panel)
@@ -428,9 +415,6 @@ struct MALAuthorizationCodeEntryView: View {
 
 // MARK: - Shared Components
 
-/// Last.fm desktop-auth connecting view. Shows a QR to the Last.fm approval page;
-/// the user scans it and approves on their phone (NO code typed on the TV), and
-/// the service polls in the background until it flips to Connected.
 struct LastFmConnectingView: View {
     let authURL: String
     let onCancel: () -> Void
@@ -463,7 +447,6 @@ struct LastFmConnectingView: View {
     }
 }
 
-/// Reusable device-code connecting view (QR + code + countdown) for Trakt/Simkl.
 struct DeviceCodeConnectingView: View {
     let serviceName: String
     let userCode: String
@@ -520,7 +503,6 @@ struct DeviceCodeConnectingView: View {
     }
 }
 
-/// Open-source credits & licensing.
 struct AttributionsDetailView: View {
     var body: some View {
         ScrollView {
@@ -548,7 +530,6 @@ struct AttributionsDetailView: View {
 
 }
 
-/// A single focusable credit card with the shared inverted-card focus look
 /// and optional license badge pills.
 private struct AttributionCard: View {
     let title: String   // l10n:content — third-party project name (legal attribution)

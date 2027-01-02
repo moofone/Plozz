@@ -14,16 +14,16 @@ final class LiveTVFilterTagMatchingTests: XCTestCase {
         defaults = UserDefaults(suiteName: "LiveTVFilterTagMatchingTests.\(UUID().uuidString)")
     }
 
-    private func model(store: (any LiveTVFavoriteFilterStoring)? = nil) -> LiveTVPrototypeModel {
-        LiveTVPrototypeModel(channels: [
-            channel("1", "CA EN: CTV HD", "CA| NEWS EN"), channel("2", "CA EN: CBC HD", "CA| NEWS EN"),
+    private func model(store: (any LiveTVFavoriteFilterStoring)? = nil) -> LiveTVModel {
+        LiveTVModel(channels: [
+            channel("1", "CA EN: CTV HD", "CA| NEWS TV EN"), channel("2", "CA EN: CBC HD", "CA| NEWS TV EN"),
             channel("3", "US EN: CNN 4K", "US| NEWS"), channel("4", "CA EN: TSN 4K", "CA| SPORT"),
-            channel("5", "CA FR: AHC", "CA| DOCUMENTARY FR"), channel("6", "UK EN: BBC One", "UK| NEWS")
+            channel("5", "CA FR: AHC", "CA| DOCUMENTARY TV FR"), channel("6", "UK EN: BBC One", "UK| NEWS")
         ], favoriteFilterStore: store)
     }
 
-    private func channel(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, _ group: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: Int(id) ?? 1, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             groups: [group])
     }

@@ -13,8 +13,8 @@ final class LiveTVPlaylistFormatTests: XCTestCase {
     private let names = ["GB": "United Kingdom", "CA": "Canada", "US": "USA", "DE": "Germany", "FR": "France", "IT": "Italy", "ZA": "South Africa"]
     private let alpha3 = ["GB": "GBR", "CA": "CAN", "US": "USA", "DE": "DEU", "FR": "FRA", "IT": "ITA", "ZA": "ZAF"]
 
-    private func channel(_ index: Int, _ name: String, groups: [String], guideID: String? = nil, country: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ index: Int, _ name: String, groups: [String], guideID: String? = nil, country: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: "c\(index)", number: index + 1, name: name, category: groups.first ?? "Other", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", guideID: guideID, country: country, groups: groups)
     }
@@ -128,16 +128,16 @@ final class LiveTVPlaylistFormatTests: XCTestCase {
         XCTAssertEqual(LiveTVCountryConvention.normalizing(rebrand), rebrand)
     }
 
-    func testAMisspelledStationIDDoesNotSplitAChannel() {
+    func testStationIDsThatDisagreeKeepRowsApart() {
         func pair(_ left: String, _ right: String) -> Int {
             let rows = [("a", left), ("b", right)].map { source, id in
-                LiveTVPrototypeChannel(
+                LiveTVChannel(
                     id: source, number: 1, name: "UK: Northern Sports Premier League", category: "UK| SPORTS", symbol: "tv", accent: 0,
                     source: .iptv, tagline: "", guideID: id, configuredSourceID: source, groups: ["UK| SPORTS"])
             }
             return LiveTVChannelDeduplicator.deduplicate(channels: rows).logicalChannels.count
         }
-        XCTAssertEqual(pair("NorthernSportsPremierLeague.uk", "NorthernSportsPremiereLeague.uk"), 1)
+        XCTAssertEqual(pair("NorthernSportsPremierLeague.uk", "NorthernSportsPremiereLeague.uk"), 2)
     }
 
     func testALargeListIsReadQuickly() {
@@ -152,7 +152,7 @@ final class LiveTVPlaylistFormatTests: XCTestCase {
         let openings = ["", "UK: ", "UK| ", "[UK] ", "UK - ", "UK ", " UK: ", "GERMANY: ", "BRAND: "]
         for opening in openings {
             for ending in endings {
-                func read(_ word: String) -> [LiveTVPrototypeChannel] {
+                func read(_ word: String) -> [LiveTVChannel] {
                     LiveTVCountryConvention.normalizing((0..<24).map {
                         channel($0, "\(opening)\(word) \($0)\(ending)", groups: ["Live: United Kingdom"])
                     })

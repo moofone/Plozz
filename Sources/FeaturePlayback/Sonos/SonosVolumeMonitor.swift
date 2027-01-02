@@ -2,97 +2,203 @@ import CoreModels
 import CoreNetworking
 import Foundation
 
-/// Players with a running Sonos session show their own toast (above the transport, with Night). While one is running the
-/// app-wide monitor stays quiet so the volume never shows twice.
 @MainActor
 enum SonosPlaybackActivity {
     static var runningSessions = 0
+    private(set) static var pendingFinish: Task<Void, Never>?
+    private static var audioBadgeSources: [(id: UUID, badges: [MediaBadge])] = []
+
+    static var activeAudioBadges: [MediaBadge] {
+        audioBadgeSources.last(where: { !$0.badges.isEmpty })?.badges ?? []
+    }
+
+    static func setAudioBadges(_ badges: [MediaBadge], for id: UUID) {
+        audioBadgeSources.removeAll { $0.id == id }
+        if !badges.isEmpty {
+            audioBadgeSources.append((id: id, badges: badges))
+        }
+    }
+
+    static func clearAudioBadges(for id: UUID) {
+        audioBadgeSources.removeAll { $0.id == id }
+    }
+
+    @discardableResult
+    static func finish(_ session: SonosPlaybackSession) -> Task<Void, Never> {
+        session.endPolling()
+        let previous = pendingFinish
+        let task = Task { @MainActor in
+            await previous?.value
+            await session.finish()
+        }
+        pendingFinish = task
+        return task
+    }
+
+    static func resetForTesting() {
+        runningSessions = 0
+        pendingFinish = nil
+        audioBadgeSources = []
+    }
 }
 
-/// Shows the volume toast anywhere in the app once the chosen room is found, not only during playback. It reads the
-/// speaker and never writes to it. The remote's volume buttons never reach the app, so the toast follows the speaker.
 @MainActor
 enum SonosVolumeMonitor {
-    /// Runs until cancelled. `present` receives the session to draw, or nil when there is none.
     static func run(
         store: any SonosSoundProfilesStoring = SonosSoundProfilesStore(namespace: nil),
         discovery: any SonosDiscovering = SonosClient(),
         controller: any SonosControlling = SonosClient(),
         interval: Duration = .seconds(1),
         retry: Duration = .seconds(20),
+        longestRetry: Duration = .seconds(300),
         present: @MainActor (SonosPlaybackSession?) -> Void
     ) async {
         var session: SonosPlaybackSession?
+        var wait = retry
         defer { session?.detachEvents(); present(nil) }
         while !Task.isCancelled {
             let profiles = store.load()
             guard let roomID = profiles.selectedPlayerID, profiles.showVolumeOnScreen else {
                 if session != nil { session?.detachEvents(); session = nil; present(nil) }
-                try? await Task.sleep(for: .seconds(5))
+                await waitForChangeOrTimeout(.seconds(5))
                 continue
             }
             if session?.player.id != roomID || session?.isReachable == false {
                 session?.detachEvents()
-                session = await connect(roomID: roomID, discovery: discovery, controller: controller)
+                session = await connect(roomID: roomID, formatLabelMode: profiles.formatLabelMode, discovery: discovery, controller: controller)
                 session?.isAppWide = true
                 session?.attachEvents()
-                session?.showsFormat = profiles.formatLabelMode != .never
                 present(session)
                 guard session != nil else {
-                    try? await Task.sleep(for: retry)
+                    let end = ContinuousClock.now + wait
+                    wait = min(wait * 2, longestRetry)
+                    while !Task.isCancelled, ContinuousClock.now < end, store.load().selectedPlayerID == roomID {
+                        await waitForChangeOrTimeout(min(retry, .seconds(5)))
+                    }
+                    if store.load().selectedPlayerID != roomID { wait = retry }
                     continue
                 }
+                wait = retry
+            } else {
+                session?.formatLabelMode = profiles.formatLabelMode
             }
             await session?.poll(announce: SonosPlaybackActivity.runningSessions == 0)
-            try? await Task.sleep(for: session?.hasEvents == true ? .seconds(15) : interval)
+            try? await SonosTimer.sleep(for: session?.hasEvents == true ? .seconds(15) : interval)
+        }
+    }
+
+    private static func waitForChangeOrTimeout(_ duration: Duration) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await SonosTimer.sleep(for: duration) }
+            group.addTask {
+                for await _ in NotificationCenter.default.notifications(named: SonosSoundProfilesStore.didChangeNotification) {
+                    break
+                }
+            }
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 
     private static func connect(
-        roomID: String, discovery: any SonosDiscovering, controller: any SonosControlling
+        roomID: String,
+        formatLabelMode: SonosFormatLabelMode,
+        discovery: any SonosDiscovering,
+        controller: any SonosControlling
     ) async -> SonosPlaybackSession? {
-        guard let players = try? await discovery.discover(timeout: .seconds(4)),
+        if let known = SonosKnownPlayers.player(id: roomID), await controller.isPresent(known),
+           let session = await open(known, formatLabelMode: formatLabelMode, controller: controller) {
+            return session
+        }
+        guard !Task.isCancelled, let players = try? await discovery.discover(timeout: .seconds(4)),
               let player = SonosKnownPlayers.remember(players).first(where: { $0.id == roomID }) else {
             PlozzLog.playback.debug("Sonos room not found for the volume toast; trying again later.")
             return nil
         }
-        let session = SonosPlaybackSession(player: player, controller: controller)
-        // The first read is the baseline: no toast for the level the speaker already had.
+        return await open(player, formatLabelMode: formatLabelMode, controller: controller)
+    }
+
+    private static func open(
+        _ player: SonosPlayer,
+        formatLabelMode: SonosFormatLabelMode,
+        controller: any SonosControlling
+    ) async -> SonosPlaybackSession? {
+        let session = SonosPlaybackSession(player: player, controller: controller, formatLabelMode: formatLabelMode)
         await session.refresh(announce: false)
-        return session
+        return session.isReachable ? session : nil
     }
 }
 
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
+struct SonosVolumeContext: Equatable, Sendable {
+    var namespace: String?
+    var isEnabled: Bool = true
+}
+
+extension EnvironmentValues {
+    @Entry var sonosVolumeContext = SonosVolumeContext()
+}
+
 private struct SonosVolumeOverlayModifier: ViewModifier {
+    private struct MonitorKey: Equatable {
+        let isActive: Bool
+        let isEnabled: Bool
+        let namespace: String?
+    }
+
+    let namespace: String?
+    let isEnabled: Bool
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: SonosPlaybackSession?
 
     func body(content: Content) -> some View {
+        let key = MonitorKey(isActive: scenePhase == .active, isEnabled: isEnabled, namespace: namespace)
         content
+            .environment(\.sonosVolumeContext, SonosVolumeContext(namespace: namespace, isEnabled: isEnabled))
             .overlay {
-                if let session {
+                if isEnabled, let session {
                     SonosToastHost(session: session, transportVisible: false)
                 }
             }
-            .task(id: scenePhase == .active) {
-                guard scenePhase == .active else { return }
-                await SonosVolumeMonitor.run { session = $0 }
+            .task(id: key) {
+                guard key.isActive, key.isEnabled else {
+                    session = nil
+                    return
+                }
+                let store = SonosSoundProfilesStore(namespace: namespace)
+                await SonosVolumeMonitor.run(store: store) { session = $0 }
+            }
+    }
+}
+
+private struct SonosActiveAudioBadgesModifier: ViewModifier {
+    let badges: [MediaBadge]
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: badges, initial: true) { _, badges in
+                SonosPlaybackActivity.setAudioBadges(badges, for: token)
+            }
+            .onDisappear {
+                SonosPlaybackActivity.clearAudioBadges(for: token)
             }
     }
 }
 
 public extension View {
-    /// The Sonos volume toast for the whole app (see `SonosVolumeMonitor`). Attach once, at the window's root.
-    func sonosVolumeOverlay() -> some View {
-        modifier(SonosVolumeOverlayModifier())
+    func sonosVolumeOverlay(namespace: String? = nil, isEnabled: Bool = true) -> some View {
+        modifier(SonosVolumeOverlayModifier(namespace: namespace, isEnabled: isEnabled))
+    }
+
+    func sonosActiveAudioBadges(_ badges: [MediaBadge]) -> some View {
+        modifier(SonosActiveAudioBadgesModifier(badges: badges))
     }
 }
 #endif
 
-/// One event subscription per speaker, shared by the app-wide session and a player's session.
 @MainActor
 final class SonosVolumeEventHub {
     static let shared = SonosVolumeEventHub()
@@ -112,14 +218,12 @@ final class SonosVolumeEventHub {
 
     private var subscriptions: [String: Subscription] = [:]
 
-    /// True once the speaker is sending events to `session`.
     func attach(_ session: SonosPlaybackSession) async -> Bool {
         let host = session.player.host
         var subscription = subscriptions[host] ?? Subscription(events: nil, sessions: [])
         subscription.sessions.removeAll { $0.session == nil || $0.session === session }
         subscription.sessions.append(Weak(session))
         session.speakerScale = subscription.scale
-        // One independent read per room, never awaited by playback or the event receiver.
         if subscription.scaleTask == nil, let client = session.speakerClient {
             let player = session.player
             subscription.scaleTask = Task(priority: .utility) { [weak self] in
@@ -130,7 +234,7 @@ final class SonosVolumeEventHub {
                         self?.subscriptions[host]?.scale = scale
                         for entry in self?.subscriptions[host]?.sessions ?? [] { entry.session?.speakerScale = scale }
                     }
-                    try? await Task.sleep(for: .seconds(60))
+                    try? await SonosTimer.sleep(for: .seconds(60))
                 }
             }
         }
@@ -182,10 +286,19 @@ final class SonosVolumeEventHub {
     }
 
     func dropped(host: String) {
-        for entry in subscriptions[host]?.sessions ?? [] { entry.session?.hasEvents = false }
+        for entry in subscriptions[host]?.sessions ?? [] { entry.session?.handleEventsDropped() }
     }
 
     func deliver(_ event: SonosVolumeEvent, host: String) {
         for entry in subscriptions[host]?.sessions ?? [] { entry.session?.receive(event) }
+    }
+
+    func resetForTesting() {
+        for (_, subscription) in subscriptions {
+            subscription.scaleTask?.cancel()
+            subscription.starting?.cancel()
+            subscription.events?.stop()
+        }
+        subscriptions = [:]
     }
 }

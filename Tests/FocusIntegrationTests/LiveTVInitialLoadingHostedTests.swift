@@ -28,18 +28,18 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             let decoded = await ArtworkImageCache.shared.image(for: url, variant: .original)
             XCTAssertNotNil(decoded)
         }
-        let channel = LiveTVPrototypeChannel(id: "city", number: 1, name: "City News", category: "Local",
+        let channel = LiveTVChannel(id: "city", number: 1, name: "City News", category: "Local",
                                              symbol: "tv", accent: 0, source: .iptv, tagline: "", logoURL: logo)
-        let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080))
+        let layout = LiveTVPreviewLayout(size: CGSize(width: 1920, height: 1080))
         let now = Date()
         var firstTextBounds: [CGRect]?
         let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels",
             isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
             toggleFavorite: {}, info: {})
         for url in [art as URL?, nil, logo] {
-            let program = LiveTVPrototypeProgram(id: "news", channelID: channel.id, title: "Evening News", subtitle: "",
+            let program = LiveTVProgram(id: "news", channelID: channel.id, title: "Evening News", subtitle: "",
                 start: now, end: now.addingTimeInterval(1800), details: .init(artworkURL: url))
-            let hero = PrototypePreviewHero(channel: channel, program: program, layout: layout, watch: {}, glass: glass)
+            let hero = LiveTVPreviewHero(channel: channel, program: program, layout: layout, watch: {}, glass: glass)
                 .environment(\.themePalette, .dark).environment(\.colorScheme, .dark).background(.black)
             let image = try XCTUnwrap(ImageRenderer(content: hero).cgImage)
             // The glass hero leaves the area above the heading clear for the playing picture.
@@ -57,7 +57,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             XCTAssertLessThan(pixel.blue, 10)
             if url == art {
                 // Positive control: the same programme still renders in the artwork-bearing info bar.
-                let bar = PrototypePreviewHero(channel: channel, program: program, layout: layout, watch: {})
+                let bar = LiveTVPreviewHero(channel: channel, program: program, layout: layout, watch: {})
                     .environment(\.themePalette, .dark).background(.black)
                 let control = try sample(XCTUnwrap(ImageRenderer(content: bar).cgImage))
                 XCTAssertGreaterThan(control.blue, 220)
@@ -72,14 +72,14 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
     }
 
     func testGuideHeroEndsAtItsLastVisibleLineWithOrWithoutListings() throws {
-        let channel = LiveTVPrototypeChannel(id: "city", number: 1, name: "City News", category: "Local",
+        let channel = LiveTVChannel(id: "city", number: 1, name: "City News", category: "Local",
                                              symbol: "tv", accent: 0, source: .iptv, tagline: "")
         let now = Date()
-        let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080), glass: .hd1080)
+        let layout = LiveTVPreviewLayout(size: CGSize(width: 1920, height: 1080), glass: .hd1080)
         let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels",
             isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
             toggleFavorite: {}, info: {})
-        func program(_ summary: String?, upcoming: Bool = false) -> LiveTVPrototypeProgram {
+        func program(_ summary: String?, upcoming: Bool = false) -> LiveTVProgram {
             let start = upcoming ? now.addingTimeInterval(1800) : now
             return .init(id: "news", channelID: channel.id, title: "Evening News", subtitle: "",
                          start: start, end: start.addingTimeInterval(1800), details: .init(description: summary))
@@ -87,7 +87,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         let longSummary = "The evening edition visits local neighborhoods for a closer look at the stories making news across the city today."
         for listing in [nil, program(nil), program("News from across the city."), program(longSummary),
                         program(nil, upcoming: true)] {
-            let hero = PrototypePreviewHero(channel: channel, program: listing, layout: layout, watch: {}, glass: glass)
+            let hero = LiveTVPreviewHero(channel: channel, program: listing, layout: layout, watch: {}, glass: glass)
                 .environment(\.liveTVGlassLayout, layout.glass)
                 .environment(\.themePalette, .dark)
                 .environment(\.colorScheme, .dark)
@@ -128,6 +128,10 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         try await exerciseLoading(pinned: false)
     }
 
+    func testLegacyPreloadPublishesCatalogBeforeMountingGuideAndRetainsItAfterVisit() async throws {
+        try await exerciseLoading(pinned: false, preload: true)
+    }
+
     func testPinnedRailKeepsLiveTVInPlaceAcrossLoadingStages() async throws {
         try await exerciseLoading(pinned: true)
     }
@@ -154,7 +158,6 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             if preloads {
                 try await waitForMounts(1, state: state)
             } else {
-                // Wait past the real adapter's preload delay to prove it stays unmounted.
                 try await Task.sleep(for: RetainedLiveTVDestination<Color>.preloadDelay + .milliseconds(100))
                 XCTAssertEqual(state.mounts, 0)
             }
@@ -170,6 +173,26 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         }
     }
 
+    func testSelectingLiveTVBypassesPendingHomePreload() async throws {
+        let scene = try await foregroundScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let state = RetainedLiveTVMountState()
+        let window = UIWindow(windowScene: scene)
+        let waiting = expectation(description: "Optional preload waiting for Home")
+        window.rootViewController = UIHostingController(rootView: RetainedLiveTVMountFixture(
+            state: state, preloads: true, waitForPreload: {
+                waiting.fulfill()
+                try await Task.sleep(for: .seconds(30))
+            }
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        await fulfillment(of: [waiting], timeout: 6)
+        XCTAssertEqual(state.mounts, 0)
+        state.isActive = true
+        try await waitForMounts(1, state: state)
+    }
+
     private func waitForMounts(_ expected: Int, state: RetainedLiveTVMountState) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while state.mounts != expected, ContinuousClock.now < deadline {
@@ -178,7 +201,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         XCTAssertEqual(state.mounts, expected)
     }
 
-    private func exerciseLoading(pinned: Bool, changesSafeArea: Bool = false) async throws {
+    private func exerciseLoading(pinned: Bool, changesSafeArea: Bool = false, preload: Bool = false) async throws {
         let profileID = ProfileStore.defaultProfileID
         let definitions = InitialLibraryDefinitions()
         let cache = LibraryChannelSnapshotStore(databaseURL: nil)
@@ -214,19 +237,26 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             profile: Profile(id: profileID, name: "Fixture"), parentalPIN: nil, activeAccountIDs: ["account"]
         )
         let geometry = LiveTVLoadingGeometry()
-        let page = LiveTVPrototypeView(
-            viewSettingsStore: viewSettings,
-            sourceStore: sources,
-            onExpandedChange: geometry.setNavigationSuppressed,
-            profileID: profileID, preferencesNamespace: name,
-            libraryService: cold,
-            libraryHistory: LibraryChannelHistorySettings(defaults: defaults),
-            sourceApprovalContext: { approval }
-        ) { _ in Color.black }
-        let host = UIHostingController(rootView: LiveTVPinnedLoadingFixture(pinned: pinned, geometry: geometry, content: page)
-            .environment(\.observesPrototypeLayout, true)
-            .environment(\.themePalette, .dark)
-            .environment(\.colorScheme, .dark))
+        let home = HomeLiveTVModel(profileID: profileID)
+        func page(active: Bool) -> some View {
+            let guide = LiveTVView(
+                isActive: active, preloadsCatalog: preload,
+                viewSettingsStore: viewSettings,
+                sourceStore: sources,
+                onExpandedChange: geometry.setNavigationSuppressed,
+                profileID: profileID, preferencesNamespace: name,
+                libraryService: cold,
+                libraryHistory: LibraryChannelHistorySettings(defaults: defaults),
+                sourceApprovalContext: { approval },
+                homeModel: preload ? home : nil, homeAuthorizationID: "fixture"
+            ) { _ in Color.black }
+            return LiveTVPinnedLoadingFixture(pinned: pinned, geometry: geometry, content: guide)
+                .environment(\.plozzHardwareTier, preload ? .legacy : .standard)
+                .environment(\.observesLiveTVLayout, true)
+                .environment(\.themePalette, .dark)
+                .environment(\.colorScheme, .dark)
+        }
+        let host = UIHostingController(rootView: page(active: !preload))
         window.rootViewController = host
         window.makeKeyAndVisible()
         let sampling = Task { @MainActor in
@@ -243,6 +273,38 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             previous?.makeKeyAndVisible()
             defaults.removePersistentDomain(forName: name)
         }
+        if preload {
+            let route = HomeLiveTVRoute(profileID: profileID, channelID: "old", sourceID: "old",
+                                        sourceAuthorizationID: "old", serverAuthorizationID: "fixture")
+            home.publish(.init(channels: [.init(route: route, name: "Old", sourceName: "Old", number: 1)]))
+            try await cold.load()
+            geometry.cacheReady = true
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !home.snapshot.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(home.snapshot.isEmpty)
+            window.layoutIfNeeded()
+            geometry.recordPresentation(in: window)
+            XCTAssertNil(geometry.guide)
+            XCTAssertNil(geometry.presentedFrames["content"])
+            host.rootView = page(active: true)
+            let visibleDeadline = ContinuousClock.now + .seconds(5)
+            while geometry.guide?.visibleCells.first == nil, ContinuousClock.now < visibleDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let guide = try XCTUnwrap(geometry.guide)
+            XCTAssertTrue(try text(in: window).contains("Saved movie channel"))
+            host.rootView = page(active: false)
+            window.layoutIfNeeded()
+            await Task.yield()
+            XCTAssertTrue(guide.window === window)
+            host.rootView = page(active: true)
+            window.layoutIfNeeded()
+            geometry.recordPresentation(in: window)
+            XCTAssertTrue(geometry.guide === guide)
+            return
+        }
         if pinned {
             try await Task.sleep(for: .milliseconds(100))
             try XCTUnwrap(geometry.interaction).requestOpen()
@@ -258,7 +320,6 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(150))
         }
         geometry.cacheReady = true
-        // The persisted-source read finishes first; library loading is held here.
         try await Task.sleep(for: .milliseconds(300))
         window.layoutIfNeeded()
         let pending = try text(in: window)
@@ -294,8 +355,6 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         if pinned {
             let heroFrames = geometry.frames.filter { $0.key != "page" }
             let heroPresentation = geometry.presentedFrames.filter { $0.key != "page" }
-            // Opening the rail above deliberately gives it focus. Once the saved
-            // channel is visible, exercise entry rather than expecting load to steal it.
             let rowDeadline = ContinuousClock.now + .seconds(5)
             while geometry.guide?.visibleCells.first == nil, ContinuousClock.now < rowDeadline {
                 try await Task.sleep(for: .milliseconds(20))
@@ -312,8 +371,6 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(350))
             XCTAssertFalse(geometry.navigationSuppressions.contains(true),
                            "Initial browsing focus must not suppress the navigation rail.")
-            // The category pane deliberately collapses on entry. The hero stays
-            // stationary through loading; the outer page stays put through both.
             for history in [geometry.frames, geometry.presentedFrames] {
                 let page = try XCTUnwrap(history["page"])
                 let first = try XCTUnwrap(page.first)
@@ -407,10 +464,10 @@ private final class LiveTVLoadingGeometry {
     func recordPresentation(in window: UIWindow) {
         func visit(_ view: UIView) {
             if let list = view as? UICollectionView,
-               list.collectionViewLayout is PrototypeGuideCollectionLayout {
+               list.collectionViewLayout is LiveTVGuideCollectionLayout {
                 guide = list
             }
-            if let marker = view as? PrototypeHeroLayoutView {
+            if let marker = view as? LiveTVHeroLayoutView {
                 let layer = marker.layer.presentation() ?? marker.layer
                 let frame = layer.convert(layer.bounds, to: window.layer.presentation() ?? window.layer)
                 if frame.width > 100, frame.height > 20, presentedFrames[marker.phase]?.last != frame {
@@ -442,7 +499,7 @@ private struct LiveTVPinnedLoadingFixture<Content: View>: View {
                 loadingContent
             }
         }
-        .overlayPreferenceValue(PrototypeHeroBoundsKey.self) { anchors in
+        .overlayPreferenceValue(LiveTVHeroBoundsKey.self) { anchors in
             GeometryReader { proxy in
                 let origin = proxy.frame(in: .global).origin
                 let frames = anchors.mapValues { proxy[$0].offsetBy(dx: origin.x, dy: origin.y) }
@@ -459,7 +516,7 @@ private struct LiveTVPinnedLoadingFixture<Content: View>: View {
             Color.clear
             RetainedLiveTVDestination(isActive: active) {
                 loadingContent.background {
-                    Color.clear.modifier(PrototypeHeroLayoutObservation(phase: "page"))
+                    Color.clear.modifier(LiveTVHeroLayoutObservation(phase: "page"))
                 }
             }
                 .opacity(active ? 1 : 0)
@@ -528,9 +585,10 @@ private final class RetainedLiveTVMountState {
 private struct RetainedLiveTVMountFixture: View {
     let state: RetainedLiveTVMountState
     let preloads: Bool
+    var waitForPreload: @MainActor () async throws -> Void = {}
 
     var body: some View {
-        RetainedLiveTVDestination(isActive: state.isActive, preloads: preloads) {
+        RetainedLiveTVDestination(isActive: state.isActive, preloads: preloads, waitForPreload: waitForPreload) {
             Color.black.onAppear { state.mounts += 1 }
         }
     }

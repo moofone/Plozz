@@ -207,15 +207,15 @@ final class LiveTVChannelLogoStoreTests: XCTestCase {
             wikidata: WikidataLogoDirectory(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
             accessProvider: { .userToken("t") }
         )
-        let northwind = LiveTVPrototypeChannel(
+        let northwind = LiveTVChannel(
             id: "nw-1", number: 1, name: "CA EN: NORTHWIND 2 HARBOR HD(R)", category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
         )
-        let apex = LiveTVPrototypeChannel(
+        let apex = LiveTVChannel(
             id: "ap-1", number: 2, name: "US: APEX (KXYZ) RIVERTON, MN (D) ᴿᴬᵂ", category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| LOCAL"]
         )
-        let renamed = LiveTVPrototypeChannel(
+        let renamed = LiveTVChannel(
             id: "rn-1", number: 3, name: "CA EN: WESTBANK TV", category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
         )
@@ -269,7 +269,7 @@ final class LiveTVChannelLogoStoreTests: XCTestCase {
             wikidata: WikidataLogoDirectory(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
             accessProvider: { .userToken("t") }
         )
-        let northwind = LiveTVPrototypeChannel(
+        let northwind = LiveTVChannel(
             id: "nw-1", number: 1, name: "CA EN: NORTHWIND 2 HARBOR HD(R)", category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
         )

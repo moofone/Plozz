@@ -5,26 +5,26 @@ import XCTest
 
 @MainActor
 final class LiveTVEventsFilterTests: XCTestCase {
-    private func channel(_ id: String, _ number: Int, _ name: String, group: String = "CA| NEWS") -> LiveTVPrototypeChannel {
+    private func channel(_ id: String, _ number: Int, _ name: String, group: String = "CA| NEWS") -> LiveTVChannel {
         .init(id: id, number: number, name: name, category: group, symbol: "tv", accent: 0, source: .iptv,
               tagline: "", streamURL: URL(string: "https://example.test/\(id).m3u8"), groups: [group])
     }
 
-    private func model() -> LiveTVPrototypeModel {
+    private func model() -> LiveTVModel {
         let future = { (hours: Int) -> String in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
             return formatter.string(from: Date().addingTimeInterval(TimeInterval(hours) * 3_600))
         }
-        return LiveTVPrototypeModel(channels: [
+        return LiveTVModel(channels: [
             channel("cbc", 1, "CA EN: CBC CALGARY HD"),
             channel("ppv-name", 2, "PPV Movies 1", group: "CA| MOVIES"),
             channel("idle-b", 11, "- NO EVENT STREAMING - | CA: SPORTSNET PPV 2", group: "CA| SPORTSNET PPV"),
             channel("late", 12, "(A 002) | Late Game (\(future(5)))", group: "CA| VICTORY+ PPV"),
-            channel("idle-a", 10, ":TSN+  109", group: "CA| TSN+ PPV"),
+            channel("idle-a", 10, ":TSN+  109", group: "CA| TSN+ EVENTS PPV"),
             channel("soon", 13, "(A 001) | Soon Game (\(future(1)))", group: "CA| VICTORY+ PPV"),
-            channel("pack", 14, "CA EN: ROGERS SUPER SPORTS PACK 1 HD", group: "CA| ROGERS SUPER SPORTS PACK EN")
+            channel("pack", 14, "CA EN: ROGERS SUPER SPORTS PACK 1 HD", group: "CA| SUPER SPORTS PACK EN")
         ])
     }
 
@@ -75,8 +75,8 @@ final class LiveTVEventsFilterTests: XCTestCase {
     }
 
     func testEventsFilterWithNoActiveEventsStillOpens() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("idle", 1, ":TSN+  109", group: "CA| TSN+ PPV"), channel("cbc", 2, "CBC")
+        let model = LiveTVModel(channels: [
+            channel("idle", 1, ":TSN+  109", group: "CA| TSN+ EVENTS PPV"), channel("cbc", 2, "CBC")
         ])
         model.category = LiveTVEventSlotClassifier.filterName
         XCTAssertEqual(model.activeEventCount, 0)
@@ -95,8 +95,8 @@ final class LiveTVEventsFilterTests: XCTestCase {
     }
 
     func testChannelUpDownInEventsStaysPutWhenNoEventIsActive() {
-        let model = LiveTVPrototypeModel(channels: [
-            channel("idle-a", 1, ":TSN+  109", group: "CA| TSN+ PPV"),
+        let model = LiveTVModel(channels: [
+            channel("idle-a", 1, ":TSN+  109", group: "CA| TSN+ EVENTS PPV"),
             channel("idle-b", 2, ":Flo College  39", group: "CA| FLO PPV")
         ])
         model.category = LiveTVEventSlotClassifier.filterName
@@ -113,7 +113,7 @@ final class LiveTVEventsFilterTests: XCTestCase {
         XCTAssertEqual(sequence.neighbor(of: "cbc", offset: -1, visibleChannels: model.visibleChannels), "ppv-name")
     }
 
-    private func sourceChannel(_ id: String, _ number: Int, _ name: String, source: String) -> LiveTVPrototypeChannel {
+    private func sourceChannel(_ id: String, _ number: Int, _ name: String, source: String) -> LiveTVChannel {
         .init(id: id, number: number, name: name, category: "CA| PPV", symbol: "tv", accent: 0, source: .iptv,
               tagline: "", streamURL: URL(string: "https://example.test/\(id).m3u8"), playlistSourceID: source,
               groups: ["CA| PPV"])
@@ -136,7 +136,7 @@ final class LiveTVEventsFilterTests: XCTestCase {
             sourceChannel("east-\($0)", $0, "(A 00\($0)) | Game \($0) \(game.clock) ET (\(game.stamp))", source: "east")
         }
         channels.append(sourceChannel("viewer", 6, "(B 001) | Local Game (\(game.stamp))", source: "other"))
-        let model = LiveTVPrototypeModel(channels: channels)
+        let model = LiveTVModel(channels: channels)
         XCTAssertEqual(
             try XCTUnwrap(model.channel(id: "east-1")?.eventSlot?.start), wallClock(game.stamp, in: eastern))
         XCTAssertEqual(
@@ -149,7 +149,7 @@ final class LiveTVEventsFilterTests: XCTestCase {
         let channels = (1...4).map {
             sourceChannel("e\($0)", $0, "(A 00\($0)) | Game \($0) \(game.clock) ET (\(game.stamp))", source: "few")
         }
-        let model = LiveTVPrototypeModel(channels: channels)
+        let model = LiveTVModel(channels: channels)
         XCTAssertEqual(
             try XCTUnwrap(model.channel(id: "e1")?.eventSlot?.start), wallClock(game.stamp, in: .current))
     }

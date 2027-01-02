@@ -6,13 +6,13 @@ import XCTest
 @MainActor
 final class LiveTVChannelTagTests: XCTestCase {
     func testCleaningRemovesWhatBecameATag() {
-        let model = LiveTVPrototypeModel(channels: [channel("a", "CA EN: CBC CALGARY HD")])
+        let model = LiveTVModel(channels: [channel("a", "CA EN: CBC CALGARY HD")])
         XCTAssertEqual(model.channel(id: "a")?.name, "CBC CALGARY")
         XCTAssertEqual(model.channel(id: "a")?.tags, [.country("CA"), .language("EN"), .hd])
     }
 
     func testPrefixFillsCountryAndLanguageOnlyWhenTheProviderSuppliedNone() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("bare", "CA FR: ICI RDI"),
             channel("supplied", "CA FR: ICI RDI", language: "eng", country: "US")
         ])
@@ -23,21 +23,21 @@ final class LiveTVChannelTagTests: XCTestCase {
     }
 
     func testNonIPTVChannelsAreNeverParsed() {
-        let model = LiveTVPrototypeModel(channels: [channel("p", "CA EN: Movie HD", source: .plex)])
+        let model = LiveTVModel(channels: [channel("p", "CA EN: Movie HD", source: .plex)])
         XCTAssertEqual(model.channel(id: "p")?.name, "CA EN: Movie HD")
         XCTAssertEqual(model.channel(id: "p")?.tags, [])
     }
 
     func testTagsAreDerivedAndNotEncoded() throws {
-        let model = LiveTVPrototypeModel(channels: [channel("a", "CBC HD")])
+        let model = LiveTVModel(channels: [channel("a", "CBC HD")])
         let encoded = try JSONEncoder().encode(try XCTUnwrap(model.channel(id: "a")))
         XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("tags"))
-        XCTAssertEqual(try JSONDecoder().decode(LiveTVPrototypeChannel.self, from: encoded).tags, [])
+        XCTAssertEqual(try JSONDecoder().decode(LiveTVChannel.self, from: encoded).tags, [])
     }
 
     private func channel(
-        _ id: String, _ name: String, source: LiveTVPrototypeSource = .iptv, language: String? = nil, country: String? = nil
-    ) -> LiveTVPrototypeChannel {
+        _ id: String, _ name: String, source: LiveTVSource = .iptv, language: String? = nil, country: String? = nil
+    ) -> LiveTVChannel {
         .init(id: id, number: 1, name: name, category: "News", symbol: "tv", accent: 0,
               source: source, tagline: "", language: language, country: country)
     }

@@ -3,7 +3,6 @@ import CoreGraphics
 import CoreModels
 import Foundation
 
-/// Live status is supplied by the engine, never reconstructed from AVPlayer hints.
 public enum LiveChannelEnginePhase: Equatable, Sendable {
     case idle, loading, playing, paused, seeking, rebuffering
     case stalled(reconnecting: Bool)
@@ -35,7 +34,6 @@ public enum LiveChannelEngineRoute: String, Equatable, Sendable {
         }
     }
 
-    /// Playback Info's name for the route. Developer-facing, so not translated.
     public var diagnosticName: String? { // l10n:content — engine route names
         switch self {
         case .none: nil
@@ -81,17 +79,13 @@ public struct LiveChannelEngineSnapshot: Equatable, Sendable {
     }
 }
 
-/// Which decoder family the next live load should use.
 public enum LiveChannelDecodeHint: Equatable, Sendable {
-    /// The engine's own route choice.
     case automatic
-    /// The engine's software decoder, for a stream the native decoder rejects frame by frame.
     case software
 }
 
 public typealias LiveChannelRewindPolicy = CoreModels.LiveChannelRewindPolicy
 
-/// Process-wide audio and display ownership for independently retained live players.
 public struct LiveChannelOutputPolicy: Equatable, Sendable {
     public var isAudible: Bool
     public var sharesAudioSession: Bool
@@ -111,46 +105,46 @@ public struct LiveChannelOutputPolicy: Equatable, Sendable {
     }
 }
 
-/// Implemented in EnginePlozzigen and injected by the app to avoid a feature/engine dependency cycle.
 @MainActor
 public protocol LiveChannelEngine: VideoEngine {
     var liveSnapshot: LiveChannelEngineSnapshot { get }
-    /// Confirmed audio-only output can become audible without a video frame.
     var isAudioOnlyPlaybackReady: Bool { get }
     var onLiveOutputReadinessChanged: (@MainActor () -> Void)? { get set }
-    /// The cushion applied to this load; the host allows that time in addition to its startup deadline.
     var liveStartupBuffer: LivePlaybackBuffer { get }
-    /// The cushion in seconds applied to this load, including an adaptive Automatic step.
     var liveStartupCushionSeconds: TimeInterval? { get }
     var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? { get }
-    /// What the loopback relay has seen of the provider during this load, typed failure or not.
     var liveDeliveryEvidence: PlaybackDeliveryEvidence? { get }
-    /// The engine will publish its terminal failure after a bounded diagnostic read.
     var isCapturingLiveFailureDiagnostic: Bool { get }
     var onLiveSourceReset: (@MainActor () -> Void)? { get set }
-    /// A scheduled media boundary resets tracks/cues, not the channel or decoder owner.
     var onProgrammeChanged: (@MainActor () -> Void)? { get set }
     var supportsConcurrentPlayback: Bool { get }
-    /// The four-character name of the video codec once the engine has a video track, else nil.
     var liveVideoCodecName: String? { get }
-    /// Whether `.software` is a route this engine can take for a live stream.
     var supportsLiveSoftwareDecode: Bool { get }
-    /// Applies to the next `loadChannel`/`loadLive`; the host resets it to `.automatic` for a new channel.
     var liveDecodeHint: LiveChannelDecodeHint { get set }
     var recoverableProgrammeIssue: LibraryChannelError? { get }
     var currentLibraryItem: LibraryChannelItem? { get }
     func configureLiveOutput(_ policy: LiveChannelOutputPolicy)
+    #if os(iOS)
+    func setLivePresentationContinuation(_ enabled: Bool)
+    #endif
     func setWatching(_ isWatching: Bool)
     func loadChannel(_ input: LiveChannelInput) async throws
+    func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws
+    func loadChannel(_ input: LiveChannelInput, localRewind: Bool, preparesRewind: Bool) async throws
+    func promoteLocalRewind() -> Bool
+    func demoteLocalRewind() -> Bool
     func loadLive(url: URL, httpHeaders: [String: String]) async
     func loadArchive(url: URL, httpHeaders: [String: String], requestedDuration: TimeInterval?) async throws
     func seekToLiveEdge() async
-    /// A scrub preview `seconds` into the seekable window (from its oldest end),
-    /// or nil when the engine can't produce one.
     func liveScrubThumbnail(secondsIntoWindow seconds: TimeInterval, maxWidth: Int) async -> CGImage?
 }
 
 public extension LiveChannelEngine {
+    func promoteLocalRewind() -> Bool { false }
+    func demoteLocalRewind() -> Bool { false }
+    func loadChannel(_ input: LiveChannelInput, localRewind: Bool, preparesRewind: Bool) async throws {
+        try await loadChannel(input, localRewind: localRewind)
+    }
     var isAudioOnlyPlaybackReady: Bool { false }
     var onLiveOutputReadinessChanged: (@MainActor () -> Void)? {
         get { nil }
@@ -175,8 +169,17 @@ public extension LiveChannelEngine {
         set {}
     }
     func configureLiveOutput(_ policy: LiveChannelOutputPolicy) {}
+    #if os(iOS)
+    func setLivePresentationContinuation(_ enabled: Bool) {}
+    #endif
     func setWatching(_ isWatching: Bool) {}
     func liveScrubThumbnail(secondsIntoWindow seconds: TimeInterval, maxWidth: Int) async -> CGImage? { nil }
+    func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws {
+        try await loadChannel(input)
+    }
+    func loadArchive(url: URL, httpHeaders: [String: String], requestedDuration: TimeInterval?) async throws {
+        throw LiveChannelInputError.unsupportedSource
+    }
     func loadChannel(_ input: LiveChannelInput) async throws {
         switch input {
         case .stream(let url, let headers):
@@ -186,9 +189,6 @@ public extension LiveChannelEngine {
         case .libraryChannel:
             throw LiveChannelInputError.unsupportedSource
         }
-    }
-    func loadArchive(url: URL, httpHeaders: [String: String], requestedDuration: TimeInterval?) async throws {
-        throw LiveChannelInputError.unsupportedSource
     }
 }
 #endif

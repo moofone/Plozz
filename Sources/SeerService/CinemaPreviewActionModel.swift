@@ -2,7 +2,6 @@ import CoreModels
 import Foundation
 import Observation
 
-/// Actions address the advertised movie, never the player item or an inferred parent.
 @MainActor @Observable
 package final class CinemaPreviewActionModel {
     package struct RequestScope: Equatable {
@@ -70,9 +69,9 @@ package final class CinemaPreviewActionModel {
 
     package var requestScope: RequestScope? {
         guard let seer, isCurrent(), !item.locallyValidatedPlayableSource,
-              item.heroCTA(seerConnected: seer.isConfigured) == .request,
+              item.heroCTA(seerConnected: seer.hasRequestDestination) == .request,
               seer.hasRequestIdentity(for: item),
-              !seer.requestIdentity.requiresRelink(to: seer.serverIdentity),
+              !seer.requestServers.isEmpty || !seer.requestIdentity.requiresRelink(to: seer.serverIdentity),
               TitleClassifier.isDiscoveryRouting(item, identitySources: identitySources(item))
         else { return nil }
         return RequestScope(
@@ -133,7 +132,6 @@ package final class CinemaPreviewActionModel {
         setInteracting(false)
     }
 
-    /// The service owns destination, server and quality choices, plus permission checks.
     package func submit(_ scope: RequestScope) async -> LocalizedStringResource? {
         guard submission == scope else { return nil }
         defer { if submission == scope, failure == nil { dismiss() } }
@@ -144,9 +142,7 @@ package final class CinemaPreviewActionModel {
         }
         guard !Task.isCancelled, submission == scope, isCurrent(),
               scope.authorization == seer.requestAuthorizationGeneration else { return nil }
-        // Remembering another destination can change the browsing connection.
         if case let .successElsewhere(message) = outcome { return message }
-        guard scope == requestScope else { return nil }
         switch outcome {
         case let .success(status):
             verified = nil
@@ -156,6 +152,7 @@ package final class CinemaPreviewActionModel {
         case .successElsewhere, .failure(.cancelled):
             return nil
         case let .failure(reason):
+            guard scope == requestScope else { return nil }
             if reason == .alreadyRequested { verified = nil }
             failure = reason.userMessage
             submission = nil

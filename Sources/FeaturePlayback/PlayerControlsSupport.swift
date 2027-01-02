@@ -10,8 +10,6 @@ struct ControlsHeightKey: PreferenceKey {
     }
 }
 
-/// Reports the transport block's (scrubber + buttons) height so the Style panel
-/// can align its top margin to its side margin.
 struct TransportHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -19,18 +17,8 @@ struct TransportHeightKey: PreferenceKey {
     }
 }
 
-/// Reports each panel's natural (unclipped) content height, **keyed by category**,
-/// so the glass box can animate ONLY its clip window to that height. The rows are
-/// laid out at full size and clipped to the animating frame, so they never
-/// cross-fade or spill past the rounded border when a sub-screen adds/removes rows
-/// — "animate the container, not what's inside".
-///
-/// The height is tagged with its owning `Category` because panels overlap during
-/// the 0.2s open/close transition: a *closing* panel stays mounted and keeps
-/// reporting its (tall) height while the *next* panel is already opening. Keying by
-/// category lets the reader pick out only the currently-open panel's height, so a
-/// closing panel can never size the panel that's replacing it (which caused short
-/// menus like Audio to spawn tall and then animate down).
+/// A closing panel keeps reporting its height during the transition. Key measurements by category
+/// so it cannot size the incoming panel.
 struct PanelBodyHeightKey: PreferenceKey {
     static let defaultValue: [PlayerControls.Category: CGFloat] = [:]
     static func reduce(
@@ -41,41 +29,20 @@ struct PanelBodyHeightKey: PreferenceKey {
     }
 }
 
-/// The scrub track: buffered + played fill, a knob, and a floating trickplay
-/// thumbnail positioned over the scrub head while scrubbing.
 struct ScrubBar: View {
     private static let restingBarHeight: CGFloat = 12
     private static let focusedBarHeight: CGFloat = 20
     let model: PlayerControlsModel
     let palette: ThemePalette
-    /// Horizontal distance from the scrub track's leading/trailing edge out to the
-    /// screen edge, so the trickplay thumbnail can extend past the track (but not
-    /// off-screen).
     var leadingInset: CGFloat = 0
     var trailingInset: CGFloat = 0
 
-    /// The track is the widest single piece of glass in the player, so it gives
-    /// its up with the panel rather than staying behind as the one refracting
-    /// element left on screen.
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
 
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
             let knobX = width * CGFloat(model.progressFraction)
-            // The bar is "focused" whenever the scrub surface owns focus — the
-            // controls are up and focus hasn't dropped to the button row below
-            // (scrubbing counts as focused). Focused, the bar is full height,
-            // the played fill is bright and the playhead is a rounded pill. Once
-            // focus moves to the buttons the bar slims by 8pt, the fill fades and
-            // the playhead squares off flush into the track.
-            // `infoCardOpen` holds the bar in its focused shape for the whole Info
-            // reveal. The bar is invisible behind the card, so its appearance there is
-            // moot — but without this, focus returning to the surface as the card
-            // closes resized the bar (12→20 tall, knob 4→8) on this view's own 0.2s
-            // curve, while the cluster carrying it translated on the reveal's spring.
-            // A thin line growing about its centre while sliding reads as arriving
-            // from the wrong direction entirely.
             let focused = (model.controlsVisible || model.showsJumpTimeline) && (!model.controlBarVisible || model.controlBar.infoCardOpen)
             let barHeight = focused ? Self.focusedBarHeight : Self.restingBarHeight
             let knobWidth: CGFloat = focused ? 8 : 4
@@ -128,13 +95,11 @@ struct ScrubBar: View {
     @ViewBuilder
     private func thumbnailPreview(width: CGFloat, knobX: CGFloat) -> some View {
         if let image = model.previewImage {
-            // ~15% larger than the previous 420pt thumbnail.
             let thumbWidth: CGFloat = 483
             let aspect = previewAspect
             let thumbHeight = thumbWidth / aspect
             let corner: CGFloat = 18
             let border: CGFloat = 12
-            // Account for glass border so visual left edge sits at x=0 (track edge).
             let visualWidth = thumbWidth + 2 * border
             let minX = visualWidth / 2
             let edgeMargin: CGFloat = 16
@@ -148,10 +113,6 @@ struct ScrubBar: View {
                 .frame(width: thumbWidth, height: thumbHeight)
                 .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
 
-            // Float the trickplay thumbnail above the scrub bar (bar is centred
-            // at y=0 in this GeometryReader). `thumbnailLift` is the gap from the
-            // bar centre to the *bottom* of the thumbnail — kept tight so the
-            // preview hugs the bar.
             let thumbnailLift: CGFloat = 34
             Group {
                 if #available(iOS 26.0, tvOS 26.0, *), !reducePanelGlass {
@@ -180,8 +141,32 @@ struct ScrubBar: View {
     }
 }
 
-/// Keep per-sample clock reads out of the full controls tree without changing
-/// the transport's established geometry or animation policies.
+/// SwiftUI mirrors timeline geometry in right-to-left layouts, but the Siri Remote pan stays
+/// physical. Keep the timeline left to right so the playhead follows the swipe.
+struct PlayerTimeline: View {
+    let model: PlayerControlsModel
+    let palette: ThemePalette
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ScrubBar(
+                model: model,
+                palette: palette,
+                leadingInset: leadingInset,
+                trailingInset: trailingInset
+            )
+                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+            PlayerTimelineTimes(model: model)
+                .frame(height: 30)
+                .frame(maxWidth: .infinity)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+    }
+}
+
 struct PlayerTimelineTimes: View {
     let model: PlayerControlsModel
 
@@ -206,8 +191,6 @@ struct PlayerTimelineTimes: View {
     }
 }
 
-/// Text measurement follows displayed strings, while the geometry below still
-/// observes every playhead update independently.
 struct PlayerTimelineLabels: View, Equatable {
     let model: PlayerControlsModel
     let curLabel: String
@@ -221,7 +204,6 @@ struct PlayerTimelineLabels: View, Equatable {
     }
 
     var body: some View {
-        // An unchanged string still needs new metrics after a text-size change.
         let _ = dynamicTypeSize
         let fadeGap: CGFloat = 16
         let curW = PlayerControls.measuredTimeWidth(curLabel)
@@ -309,7 +291,6 @@ struct PlayerTimelineLabels: View, Equatable {
                 .tint(.white)
                 .controlSize(.small)
         } else if model.isPaused && model.intendsPause && !model.isScrubbing {
-            // A preview pause is not user intent; never flash it at seek commit.
             Image(systemName: "pause.circle.fill")
                 .font(.system(size: 24))
                 .foregroundStyle(.white)
@@ -317,19 +298,9 @@ struct PlayerTimelineLabels: View, Equatable {
     }
 }
 
-/// The Info-card action-button style: an **instant** focus treatment (no fade).
-/// The stock `.glass` / `.borderedProminent` styles animate their own focus
-/// highlight, which can't be disabled from outside — so the Info card draws its
-/// own capsule and swaps fill/foreground on the same frame focus changes.
-/// `.animation(nil, value: focused)` guarantees the swap never rides an ambient
-/// transaction. Icon-only at rest; the label reveals with the button on focus
-/// (instant, so the row never janks mid-expand).
 struct InfoActionButtonStyle: ButtonStyle {
-    /// Read native focus locally unless a caller supplies its own focus state.
     var focused: Bool? = nil
     let prominent: Bool
-    /// Scaled with the card — a capsule sized for a three-metre viewing distance
-    /// is most of a phone's card height on its own.
     var hPadding: CGFloat = 22
     var vPadding: CGFloat = 14
 
@@ -365,38 +336,13 @@ struct InfoActionButtonStyle: ButtonStyle {
     }
 }
 
-/// The Info tab's button style.
-///
-/// Looks like the transport's other capsule controls, but is drawn here so it
-/// **ignores `\.isEnabled`** — the repo's established way to take a control out of
-/// the focus order without greying it (see `FocusGatedSwitch` /
-/// `SettingsFocusButtonStyle` in CoreUI). The tab needs that because it is only
-/// focusable while its card is open, yet must look completely normal the rest of
-/// the time. Focus colours swap instantly, like the Info card's own actions.
-/// One type scale for both bottom-card tabs.
-///
-/// The Info panel was on semantic fonts and the Cast pane on fixed point sizes,
-/// so the two tabs of one card set text at different sizes — and since they
-/// swap in place, that difference is visible as a jump rather than as variety.
-///
-/// Fixed sizes rather than semantic ones because tvOS has no user text-size
-/// control for them to answer to, and because the card's height is a hard
-/// constant: a layout budget cannot be reasoned about in terms that might change
-/// underneath it. The semantic values these replace were `.headline` (45.35pt
-/// per line) and `.footnote` (34.61) — both a size larger than this card, at
-/// three metres, actually needs.
-/// The scrub bar's base track: native Liquid Glass on 26+, or a subdued
-/// flat track when accessibility reduces glass and on older systems.
-///
-/// Shared by the remote and touch scrub bars. They had drifted apart — the touch
-/// one drew a plain white fill — which is how the same control ended up looking
-/// like two different controls on two platforms.
 public struct PlayerScrubTrackSurface: View {
     public let height: CGFloat
-    static let flatFillOpacity = 0.22
+    static let flatFillOpacity = PlozzFrostedSurface.transportOpacity
     static let glassBackingOpacity = 0.10
 
     @Environment(\.playerUsesNativeGlass) private var usesNativeGlass
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
     public init(height: CGFloat) {
         self.height = height
     }
@@ -414,15 +360,19 @@ public struct PlayerScrubTrackSurface: View {
                 }
             #endif
         } else {
+            #if os(tvOS)
+            Capsule()
+                .fill(PlozzFrostedSurface.playerFill(reduceTransparency: reduceTransparency))
+                .frame(height: height)
+            #else
             Capsule()
                 .fill(.white.opacity(Self.flatFillOpacity))
                 .frame(height: height)
+            #endif
         }
     }
 }
 
-/// Standalone transport backing. Grouped controls leave surface ownership to
-/// their shared capsule instead of nesting glass.
 public struct PlayerGlassCircleSurface: View {
     @Environment(\.playerControlsGrouped) private var grouped
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
@@ -434,27 +384,24 @@ public struct PlayerGlassCircleSurface: View {
         let shape = Circle()
         if grouped {
             Color.clear
-        } else if reducePanelGlass || reduceTransparency {
-            shape
-                .fill(.clear)
-                .plozzFrostedBackground(shape)
-                .plozzFrostedBorder(shape)
-        } else if #available(iOS 26.0, tvOS 26.0, *) {
+        } else if #available(iOS 26.0, tvOS 26.0, *), !reducePanelGlass, !reduceTransparency {
             #if os(iOS)
             PlayerNativeGlassSurface(shape, glass: .clear)
             #else
             PlayerNativeGlassSurface(shape)
             #endif
         } else {
+            #if os(tvOS)
+            shape.fill(PlozzFrostedSurface.playerFill(reduceTransparency: reduceTransparency))
+            #else
             shape.fill(.clear).plozzFrostedBackground(shape).plozzFrostedBorder(shape)
+            #endif
         }
     }
 }
 
-/// Mobile transport uses untinted clear glass over video; tvOS keeps regular
-/// glass. Both retain the theme-aware reduced-effects fallback.
 public struct PlayerGlassCircleButtonStyle: ButtonStyle {
-    /// The button's full circular size, which is also its touch target.
+    @Environment(\.playerTabletopControls) private var tabletop
     public let diameter: CGFloat
     @Environment(\.playerControlsGrouped) private var grouped
     @Environment(\.playerUsesNativeGlass) private var nativeGlass
@@ -465,6 +412,22 @@ public struct PlayerGlassCircleButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
+        #if os(iOS)
+        if tabletop && diameter == 44 {
+            configuration.label
+                .foregroundStyle(foreground)
+                .playerUtilityTile()
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .scaleEffect(!nativeGlass && configuration.isPressed ? 0.98 : 1)
+        } else {
+            circle(configuration)
+        }
+        #else
+        circle(configuration)
+        #endif
+    }
+
+    private func circle(_ configuration: Configuration) -> some View {
         Group {
             if grouped {
                 label(configuration)
@@ -485,7 +448,7 @@ public struct PlayerGlassCircleButtonStyle: ButtonStyle {
                 #endif
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: grouped ? 0 : diameter / 2))
+        .contentShape(RoundedRectangle(cornerRadius: tabletop ? 14 : grouped ? 0 : diameter / 2))
         .scaleEffect(configuration.isPressed ? 0.94 : 1)
         .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -500,64 +463,25 @@ public struct PlayerGlassCircleButtonStyle: ButtonStyle {
 
 struct PlayerTabButtonStyle: ButtonStyle {
     let focused: Bool
-    /// Whether this tab's card is the one showing.
-    ///
-    /// Separate from `focused`, and the reason the row reads as a segmented
-    /// control rather than a pair of buttons: focus moves down into the card, and
-    /// without a selected state nothing then indicates which tab is open. The
-    /// season bar on the detail page draws the same distinction.
     var selected: Bool = false
 
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
-    /// Safe to branch on for the same reason `reduceTransparency` is: it changes
-    /// when playback starts and stops, never while focus is moving, so the view
-    /// tree stays a stable shape mid-swipe.
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.plozzPrefersFlatCompositing) private var flatCompositing
 
     func makeBody(configuration: Configuration) -> some View {
-        // ONE geometry for both states: the label, font and padding are applied
-        // once and only the BACKGROUND swaps. Branching into two differently-built
-        // chains (a filled capsule vs. `.glassEffect`) let the two states measure
-        // differently, so the tab changed size the instant it took focus — and in a
-        // bottom-anchored stack a size change moves everything, which reads as the
-        // tab jumping rather than travelling.
         configuration.label
             .font(.callout.weight(.semibold))
             .foregroundStyle(focused ? (colorScheme == .light ? Color.white : .black) : .primary)
-            .opacity(focused || selected ? 1 : 0.86)
+            .opacity(focused || selected || reducePanelGlass ? 1 : 0.86)
             .padding(.horizontal, 26)
             .padding(.vertical, 14)
             .background { background }
             .clipShape(Capsule(style: .continuous))
-            // The surface swap stays instant — see above — but the lift is a
-            // transform, not layout, so it can travel without moving the stack.
             .animation(nil, value: focused)
-            // NOTHING for `selected` here, deliberately.
-            //
-            // `.animation(nil, value: selected)` looks like the natural companion
-            // to the line above, and it is a trap: it suppresses animation for
-            // this view for the whole transaction in which `selected` changes —
-            // and that is the same transaction that moves the row, because
-            // selection changes precisely when the card opens. The tapped tab
-            // therefore SNAPPED to its new position while its neighbour, whose
-            // `selected` did not change, travelled normally. Two tabs in one
-            // HStack cannot really move at different speeds; that is what it
-            // looked like.
-            //
-            // Both selected states retain the same untinted glass.
             .scaleEffect(configuration.isPressed ? 1.02 : (focused ? 1.08 : 1))
-            .animation(.easeOut(duration: 0.15), value: focused)
-            // The press scale needs a curve of its OWN, and this is the whole
-            // reason the tapped tab looked slower than the one beside it.
-            //
-            // Releasing a tap is what opens the card, so `isPressed` returns to
-            // false in the very transaction that animates the strip. With no
-            // animation named for it, the scale inherited that transaction and
-            // took the card's full 0.24s to settle — so the tab you pressed was
-            // still growing back while its neighbour, which had nothing to
-            // settle, simply travelled. Both moved together; only one was also
-            // finishing a scale.
+            .animation(flatCompositing ? nil : .easeOut(duration: 0.15), value: focused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 
@@ -566,38 +490,25 @@ struct PlayerTabButtonStyle: ButtonStyle {
         let shape = Capsule(style: .continuous)
         if focused {
             shape.fill(Color.primary)
-        } else if reducePanelGlass || reduceTransparency {
-            // The same material the panel behind these falls back to. Matching
-            // it is the whole point: a glass pill sitting on a frosted panel
-            // reads as two materials that do not belong together.
-            //
-            // Plus a hairline edge. Frost takes its brightness from what is
-            // behind it, so over a dark scene it very nearly disappears — glass
-            // has a specular edge of its own that does this for free, and
-            // without it these pills vanish against the letterboxing.
-            shape
-                .fill(.clear)
-                .plozzFrostedBackground(shape, raised: selected)
-                .plozzFrostedBorder(shape)
-        } else if !reduceTransparency, #available(iOS 26.0, tvOS 26.0, *) {
+        } else if #available(iOS 26.0, tvOS 26.0, *), !reducePanelGlass, !reduceTransparency {
             #if os(tvOS)
             PlayerNativeGlassSurface(shape, glass: selected ? .regular.tint(.white.opacity(0.30)) : .regular)
             #else
             PlayerNativeGlassSurface(shape)
             #endif
         } else {
+            #if os(tvOS)
+            shape.fill(PlozzFrostedSurface.playerFill(raised: selected, reduceTransparency: reduceTransparency))
+            #else
             shape.fill(.clear)
                 .plozzFrostedBackground(shape, raised: selected)
                 .plozzFrostedBorder(shape)
+            #endif
         }
     }
 }
 
-/// Drives the trickplay thumbnail's dismissal: it appears instantly (identity
-/// insertion) and, on removal, quickly fades while blurring, scaling down a
-/// touch, and drifting slightly downward.
 struct ThumbnailTransitionModifier: ViewModifier {
-    /// 0 = fully visible, 1 = fully dismissed.
     var progress: CGFloat
 
     func body(content: Content) -> some View {
@@ -628,15 +539,6 @@ public extension View {
     }
 }
 
-/// The floating panel's translucent backing. Native **Liquid Glass** on tvOS
-/// 26+, with the profile/accessibility choice and pre-26 fallback retained.
-///
-/// Still **no `.shadow`** — a soft drop shadow was the original frame-drop
-/// culprit over Dolby Vision (a per-frame offscreen blur recomposited on the
-/// moving HDR signal). TV retains its 1px edge; mobile uses only the native edge.
-///
-/// The glass underlay has its own identity instead of wrapping changing text,
-/// artwork, and focus controls in the material's layout subtree.
 struct PanelGlassBackground: ViewModifier {
     var cornerRadius: CGFloat = 32
     var mediaGlass = false
@@ -647,11 +549,7 @@ struct PanelGlassBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         Group {
-            if reducePanelGlass || reduceTransparency {
-                content
-                    .plozzFrostedBackground(shape)
-                    .plozzFrostedBorder(shape)
-            } else if #available(iOS 26.0, tvOS 26.0, *) {
+            if #available(iOS 26.0, tvOS 26.0, *), !reducePanelGlass, !reduceTransparency {
                 #if os(iOS)
                 content.background { PlayerNativeGlassSurface(shape, glass: mediaGlass ? .clear : .regular) }
                 #else
@@ -661,7 +559,11 @@ struct PanelGlassBackground: ViewModifier {
                 #endif
             } else {
                 content
+                    #if os(tvOS)
+                    .background { shape.fill(PlozzFrostedSurface.playerFill(reduceTransparency: reduceTransparency)) }
+                    #else
                     .plozzFrostedBackground(shape)
+                    #endif
                     .plozzFrostedBorder(shape)
             }
         }
@@ -669,10 +571,6 @@ struct PanelGlassBackground: ViewModifier {
     }
 }
 
-/// Reports the controls layer's own BOTTOM edge in global space, so a measurement
-/// taken against the buttons (also global) subtracts two numbers from the same
-/// coordinate system. The layer is inset by the tvOS safe area, so its height is NOT
-/// its bottom edge — mixing the two put the menus 60pt low, right on the buttons.
 struct ControlsBottomKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -680,9 +578,6 @@ struct ControlsBottomKey: PreferenceKey {
     }
 }
 
-/// Reports the track-control row's TOP edge, in the controls layer's coordinate
-/// space, so the options menus can be positioned just above the buttons that open
-/// them while living outside the transport's view tree.
 struct TrackControlsTopKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

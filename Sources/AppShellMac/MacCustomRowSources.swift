@@ -209,7 +209,7 @@ struct MacCustomRowSources: View {
         .padding()
         .frame(minWidth: 380, idealWidth: 520, maxWidth: .infinity,
                minHeight: 300, idealHeight: 460, maxHeight: .infinity)
-        .background { MacPageBackground(settings: true) }
+        .macSheetSurface(settings: true)
         .tint(palette.primaryText)
         .onExitCommand {
             if choosingList { choosingList = false }
@@ -233,7 +233,6 @@ struct MacCustomRowSources: View {
             List {
                 if !sources.isEmpty {
                     Section("Selected (\(sources.count))") {
-                        // A selected row and the checkbox below must have distinct List identities.
                         ForEach(sources, id: \.self) { source in
                             HStack {
                                 VStack(alignment: .leading) {
@@ -243,8 +242,7 @@ struct MacCustomRowSources: View {
                                     }
                                 }
                                 Spacer()
-                                Button("Remove", systemImage: "xmark") { select(source, false) }
-                                    .buttonStyle(.borderless).labelStyle(.iconOnly).help("Remove")
+                                MacSettingsIconButton(title: "Remove", systemImage: "xmark") { select(source, false) }
                                     .accessibilityLabel(Text("Remove \(source.macSourceTitle)"))
                                     .accessibilityIdentifier("home-content-remove-\(source.home?.rawValue ?? "server")")
                             }

@@ -2,6 +2,7 @@
 import CoreModels
 import CoreUI
 import MDBListService
+import SharedRendering
 import SwiftUI
 import FeatureSettings
 
@@ -9,6 +10,7 @@ struct PlozziOSTrackerSettingsView: View {
     let appModel: PlozziOSAppModel
     @Environment(\.mdbListService) private var mdbList
     @State private var destination: SettingsSearchPage?
+    @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = 30
 
     private var pages: [SettingsSearchPage] {
         appModel.trackers.pages.filter { $0 != .mdbList || mdbList != nil }
@@ -35,7 +37,16 @@ struct PlozziOSTrackerSettingsView: View {
                 ForEach(pages, id: \.self) { page in
                     if let account = page.trackerAccount {
                         Button { destination = page } label: {
-                            SettingsDisclosureLabel { Text(verbatim: account.name) }
+                            SettingsDisclosureLabel {
+                                HStack(spacing: 12) {
+                                    TrackerMark(page: page, size: markSize)
+                                    Text(verbatim: account.name)
+                                    if appModel.trackersAreScopedToActiveProfile,
+                                       case .connected = appModel.trackers.rowPhase(for: page) {
+                                        TrackerConnectedStatus().labelStyle(.iconOnly)
+                                    }
+                                }
+                            }
                         }
                         .settingsActionRow()
                         .accessibilityIdentifier("settings-page-\(account.rowID)")

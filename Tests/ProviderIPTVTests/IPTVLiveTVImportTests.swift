@@ -29,39 +29,6 @@ final class IPTVLiveTVImportTests: XCTestCase {
         XCTAssertEqual(Set(refreshed.map(\.id)), Set(first.map(\.id)))
     }
 
-    func testAccountPlaylistLanguagesSurviveCatalogCacheAndServerImport() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { IPTVFixture.state.reset(); try? FileManager.default.removeItem(at: root) }
-        let text = """
-        #EXTM3U
-        #EXTINF:-1 tvg-country="CA" tvg-language="EN",Aurora News
-        https://provider.test/english
-        #EXTINF:-1 tvg-country="CA" tvg-language="FR",Aurora News
-        https://provider.test/french
-        """
-        IPTVFixture.state.handler = { _ in (200, [:], Data(text.utf8)) }
-        let credential = try IPTVCredential(mode: .playlist, address: XCTUnwrap(URL(string: "https://provider.test/list")),
-                                            discoversPlaylistGuides: false)
-        let session = try await IPTVProvider.signIn(credential: credential, name: "Fixture", deviceID: "fixture",
-            cacheDirectory: root, configuration: IPTVFixture.configuration())
-        let provider = try IPTVProvider(context: .init(session: session, accountID: "account", credentialRevision: .init(),
-            localMediaContext: .init(accountID: "account", profileID: "fixture", profileNamespace: nil)),
-            cacheDirectory: root, configuration: IPTVFixture.configuration())
-        addTeardownBlock { await provider.teardown() }
-        let fresh = try await provider.liveTVChannels()
-        XCTAssertEqual(Set(fresh.compactMap(\.guideLanguage)), ["EN", "FR"])
-        let saved = try await provider.cachedLiveTVCatalog()
-        XCTAssertEqual(Set(saved?.channels.compactMap(\.guideLanguage) ?? []), ["EN", "FR"])
-        let imports = LiveTVPrototypeImportModel(configuration: .init(servers: [
-            .init(id: "source", name: "Fixture", accountID: "account")]), serverProviderResolver: { _ in
-                .init(accountID: "account", authorizationID: "profile", kind: .iptv, provider: provider)
-            })
-        let model = LiveTVPrototypeModel(channels: [])
-        await imports.reload(into: model, forceServerRefresh: false)
-        XCTAssertEqual(model.channels.count, 2)
-        XCTAssertEqual(Set(model.channels.compactMap(\.language)), ["EN", "FR"])
-    }
-
     func testLegacyDiscoveryUpdatesTheActiveGuideWithoutReloadAndRespectsFailuresAndAuthorization() async throws {
         for outcome in ["guide", "empty", "failed", "revoked", "cancelled"] {
             IPTVFixture.state.reset()
@@ -106,13 +73,13 @@ final class IPTVLiveTVImportTests: XCTestCase {
                 let header = outcome == "empty" ? "#EXTM3U" : "#EXTM3U tvg-url=\"https://provider.test/guide.xml\""
                 return (200, [:], Data((header + "\n" + body).utf8))
             }
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: .init(servers: [.init(id: "source", name: "Fixture", accountID: "account")]),
                 serverProviderResolver: { _ in
                     .init(accountID: "account", authorizationID: "fixture", kind: .iptv, provider: provider)
                 }
             )
-            let model = LiveTVPrototypeModel(channels: [])
+            let model = LiveTVModel(channels: [])
             let load = Task { await imports.reload(into: model, forceServerRefresh: false) }
             await fulfillment(of: [entered], timeout: 3)
             let deadline = ContinuousClock.now + .seconds(3)
@@ -211,7 +178,7 @@ final class IPTVLiveTVImportTests: XCTestCase {
             contexts[id] = .init(accountID: id, authorizationID: id, kind: .iptv, provider: provider)
         }
         let authorized = contexts
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: .init(servers: [
                 .init(id: "first", name: "First", accountID: "first"),
                 .init(id: "second", name: "Second", accountID: "second")
@@ -219,7 +186,7 @@ final class IPTVLiveTVImportTests: XCTestCase {
             serverProviderResolver: { authorized[$0] }
         )
         let now = Date(timeIntervalSince1970: 100)
-        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let model = LiveTVModel(now: now, channels: [])
         await imports.reload(into: model, forceServerRefresh: false)
         XCTAssertEqual(model.channels.count, count + 1)
         XCTAssertEqual(imports.programCount, count + 1)
@@ -271,7 +238,7 @@ final class IPTVLiveTVImportTests: XCTestCase {
             let saved = try IPTVCatalog(
                 url: root.appendingPathComponent(credential.identity.uuidString + ".sqlite"), key: credential.catalogKey
             )
-            try saved.setState("playlist-v5", String(Date().addingTimeInterval(-3_600).timeIntervalSince1970))
+            try saved.setState("playlist-v5", String(Date().addingTimeInterval(-90_000).timeIntervalSince1970))
         }
         let provider = try IPTVProvider(
             context: .init(session: session, accountID: "account", credentialRevision: .init(),
@@ -289,13 +256,13 @@ final class IPTVLiveTVImportTests: XCTestCase {
         }
         var configuration = LiveTVSourcesConfiguration()
         configuration.servers = [.init(id: "server", name: "Fixture", accountID: "account")]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: configuration,
             serverProviderResolver: { _ in
                 .init(accountID: "account", authorizationID: "fixture", kind: .iptv, provider: provider)
             }
         )
-        let model = LiveTVPrototypeModel(channels: [])
+        let model = LiveTVModel(channels: [])
         let load = Task { @MainActor in
             await imports.reload(into: model, forceServerRefresh: false)
             XCTAssertEqual(model.channels.map(\.name), ["News"])
@@ -349,13 +316,13 @@ final class IPTVLiveTVImportTests: XCTestCase {
         let source = LiveTVServerSource(id: "server", name: "Fixture", accountID: "account")
         var configuration = LiveTVSourcesConfiguration()
         configuration.servers = [source]
-        let imports = LiveTVPrototypeImportModel(
+        let imports = LiveTVImportModel(
             configuration: configuration,
             serverProviderResolver: { _ in
                 .init(accountID: "account", authorizationID: "fixture", kind: .iptv, provider: provider)
             }
         )
-        let model = LiveTVPrototypeModel(channels: [])
+        let model = LiveTVModel(channels: [])
         await imports.reload(into: model, forceServerRefresh: false)
         let refreshed = try XCTUnwrap(PerformanceDiagnostics.shared.snapshot())
         let refreshRecord = try XCTUnwrap(
@@ -442,11 +409,11 @@ final class IPTVLiveTVImportTests: XCTestCase {
                 apply: { configuration = $0 }
             )
             XCTAssertEqual(added.count, 1)
-            let imports = LiveTVPrototypeImportModel(
+            let imports = LiveTVImportModel(
                 configuration: configuration,
                 serverProviderResolver: { $0 == context.accountID ? context : nil }
             )
-            let model = LiveTVPrototypeModel(channels: [])
+            let model = LiveTVModel(channels: [])
             await imports.reload(into: model)
             XCTAssertEqual(imports.catalogPhase, .loaded)
             XCTAssertNil(imports.serverSources.first?.failure)

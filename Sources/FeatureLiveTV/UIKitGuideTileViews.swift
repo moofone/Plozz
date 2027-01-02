@@ -6,9 +6,6 @@ import FeatureLiveTVCore
 import SwiftUI
 import UIKit
 
-/// Pure UIKit channel station button shared across tvOS and iOS.
-/// Reuses CoreUI's `ChannelLogoUIKitLoader` (HeroLogoMemo + HeroLogoPipeline + ChannelLogoPlate)
-/// and constructs context menus lazily only when invoked.
 @MainActor
 final class UIKitGuideStationButton: UIButton {
     private(set) var target: LiveTVGuideFocusTarget = .channel("", section: .channels)
@@ -35,7 +32,7 @@ final class UIKitGuideStationButton: UIButton {
     private var resolvedArtwork: ChannelLogoResolvedArtwork?
     private var logoTask: Task<Void, Never>?
     private var plateSize: CGSize = .zero
-    private var cornerRadius: CGFloat = PrototypeLayout.rowRadius
+    private var cornerRadius: CGFloat = LiveTVLayout.rowRadius
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -175,7 +172,8 @@ final class UIKitGuideStationButton: UIButton {
         layer.cornerRadius = cornerRadius
 
         let channel = snapshot.channel
-        let isPlozzWordmark = channel.source == .plozz && channel.logoURL == nil
+        let effectiveLogoURL = channel.displayedLogoURL ?? channel.logoURL
+        let isPlozzWordmark = channel.source == .plozz && effectiveLogoURL == nil
         checkmarkView.isHidden = !snapshot.selectionMarked
 
         #if os(tvOS)
@@ -222,10 +220,9 @@ final class UIKitGuideStationButton: UIButton {
             wordmarkSignatureLabel.isHidden = true
             moodTintView.isHidden = true
             fallbackLabel.text = channel.name
-            configureRemoteLogo(url: channel.logoURL, prefersLight: environment.palette.isLight)
+            configureRemoteLogo(url: effectiveLogoURL, prefersLight: environment.palette.isLight)
         }
 
-        // Accessibility (matches PrototypeGuideStation identifiers & values for tests/VoiceOver)
         #if os(tvOS)
         isAccessibilityElement = !isFocusGated
         #else
@@ -233,14 +230,6 @@ final class UIKitGuideStationButton: UIButton {
         #endif
         accessibilityIdentifier = "live-tv-channel-\(snapshot.section.rawValue)-\(channel.number)"
         accessibilityLabel = channel.name
-        accessibilityValue = UIKitGuideLocalization.resolve("Channel \(channel.number)", locale: environment.locale)
-        if let selectionAction = snapshot.selectionAction {
-            accessibilityHint = UIKitGuideLocalization.resolve(selectionAction, locale: environment.locale)
-        } else if actions.selectForPreview != nil {
-            accessibilityHint = UIKitGuideLocalization.resolve("Play channel", locale: environment.locale)
-        } else {
-            accessibilityHint = UIKitGuideLocalization.resolve("Channel actions", locale: environment.locale)
-        }
         var traits: UIAccessibilityTraits = [.button]
         if snapshot.playing || snapshot.selectionMarked {
             traits.insert(.selected)
@@ -249,6 +238,23 @@ final class UIKitGuideStationButton: UIButton {
 
         applyVisualState(isFocusedNow: isFocused)
         setNeedsLayout()
+    }
+
+    override var accessibilityValue: String? {
+        get {
+            guard let snapshot, let environment else { return super.accessibilityValue }
+            return UIKitGuideLocalization.resolve("Channel \(snapshot.channel.number)", locale: environment.locale)
+        }
+        set { super.accessibilityValue = newValue }
+    }
+
+    override var accessibilityHint: String? {
+        get {
+            guard let snapshot, let environment else { return super.accessibilityHint }
+            let hint: LocalizedStringResource = actions?.selectForPreview != nil ? "Play channel" : "Channel actions"
+            return UIKitGuideLocalization.resolve(snapshot.selectionAction ?? hint, locale: environment.locale)
+        }
+        set { super.accessibilityHint = newValue }
     }
 
     private func configureRemoteLogo(url: URL?, prefersLight: Bool) {
@@ -314,7 +320,8 @@ final class UIKitGuideStationButton: UIButton {
         guard let snapshot, let environment else { return }
         let palette = environment.palette
         let usesSystem = environment.usesSystemFocus
-        let isPlozzWordmark = snapshot.channel.source == .plozz && snapshot.channel.logoURL == nil
+        let isPlozzWordmark = snapshot.channel.source == .plozz
+            && (snapshot.channel.displayedLogoURL ?? snapshot.channel.logoURL) == nil
 
         focusAccentBackdrop.backgroundColor = UIColor(palette.accent)
         focusAccentBackdrop.isHidden = !(usesSystem && isFocusedNow)
@@ -394,8 +401,8 @@ final class UIKitGuideStationButton: UIButton {
                 x: hPad, y: b.height - vPad - sigH, width: contentW, height: sigH
             )
         } else {
-            let artworkInset = PrototypeLayout.guideStationArtworkInset
-            let horizontalInset = PrototypeLayout.guideStationHorizontalArtworkInset
+            let artworkInset = LiveTVLayout.guideStationArtworkInset
+            let horizontalInset = LiveTVLayout.guideStationHorizontalArtworkInset
             let inset: CGFloat
             if horizontalInset != nil, let art = resolvedArtwork, art.hasSourcePlate,
                art.image.size.width <= art.image.size.height * 1.1 {
@@ -480,13 +487,10 @@ final class UIKitGuideStationButton: UIButton {
     }
 }
 
-/// Pure UIKit reusable guide tile for BOTH programme slots and unscheduled/gap rows.
-/// Uses a plain UIView for elapsed progress shading (no GeometryReader) and builds
-/// context menus lazily on long-press.
 @MainActor
 final class UIKitGuideTileButton: UIButton {
     enum Kind: Equatable {
-        case program(LiveTVPrototypeProgram)
+        case program(LiveTVProgram)
         case gap(slotID: String?, followsTimeline: Bool)
     }
 
@@ -498,7 +502,7 @@ final class UIKitGuideTileButton: UIButton {
 
     private var baseElapsedWidth: CGFloat = 0
     private var timelineOffsetDelta: CGFloat = 0
-    private var cornerRadius: CGFloat = PrototypeLayout.programRadius
+    private var cornerRadius: CGFloat = LiveTVLayout.programRadius
     private var isTouchSelected = false
     private var isFocusGated = false
     private var continuesBeforeStart = false
@@ -513,12 +517,33 @@ final class UIKitGuideTileButton: UIButton {
     private let focusOuterBorderLayer = CAShapeLayer()
     private let focusInnerBorderLayer = CAShapeLayer()
 
-    private static let accessibilityTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter
-    }()
+    override var accessibilityValue: String? {
+        get {
+            guard let snapshot, let environment else { return super.accessibilityValue }
+            switch kind {
+            case .program(let program):
+                let style = Date.FormatStyle(
+                    date: .omitted, time: .shortened,
+                    locale: environment.locale, calendar: environment.calendar, timeZone: environment.timeZone)
+                let startStr = program.start.formatted(style)
+                let endStr = program.end.formatted(style)
+                return UIKitGuideLocalization.resolve("\(startStr) to \(endStr)", locale: environment.locale)
+            case .gap:
+                let gap = snapshot.gapState
+                if gap == .loading || gap == .unrequested || gap == .failed { return "" }
+                return UIKitGuideLocalization.resolve(gap.title, locale: environment.locale)
+            }
+        }
+        set { super.accessibilityValue = newValue }
+    }
+
+    override var accessibilityHint: String? {
+        get {
+            guard case .gap = kind, let snapshot, let environment else { return nil }
+            return UIKitGuideLocalization.resolve(snapshot.selectionAction ?? "Play channel", locale: environment.locale)
+        }
+        set { super.accessibilityHint = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -644,13 +669,6 @@ final class UIKitGuideTileButton: UIButton {
             titleLabelView.numberOfLines = 1
             accessibilityIdentifier = "live-tv-program-\(snapshot.section.rawValue)-\(snapshot.channel.number)-\(program.id)"
             accessibilityLabel = program.title
-            Self.accessibilityTimeFormatter.locale = environment.locale
-            Self.accessibilityTimeFormatter.calendar = environment.calendar
-            Self.accessibilityTimeFormatter.timeZone = environment.timeZone
-            let startStr = Self.accessibilityTimeFormatter.string(from: program.start)
-            let endStr = Self.accessibilityTimeFormatter.string(from: program.end)
-            accessibilityValue = UIKitGuideLocalization.resolve("\(startStr) to \(endStr)", locale: environment.locale)
-            accessibilityHint = nil
 
         case .gap(let slotID, _):
             cornerRadius = metrics.rowRadius
@@ -658,13 +676,6 @@ final class UIKitGuideTileButton: UIButton {
             titleLabelView.numberOfLines = 2
             accessibilityIdentifier = "live-tv-channel-content-\(snapshot.section.rawValue)-\(snapshot.channel.number)-\(slotID ?? "whole")"
             accessibilityLabel = snapshot.channel.name
-            let gap = snapshot.gapState
-            if gap == .loading || gap == .unrequested || gap == .failed {
-                accessibilityValue = ""
-            } else {
-                accessibilityValue = UIKitGuideLocalization.resolve(gap.title, locale: environment.locale)
-            }
-            accessibilityHint = UIKitGuideLocalization.resolve(snapshot.selectionAction ?? "Play channel", locale: environment.locale)
         }
 
         layer.cornerRadius = continuesBeforeStart ? 0 : cornerRadius
@@ -699,7 +710,6 @@ final class UIKitGuideTileButton: UIButton {
         let highContrast = environment.contrast == .increased
 
         if usesSystem {
-            // tvOS System card focus: direct bright accent highlight + contrasting text, zero animation lag
             if isFocusedNow {
                 fillView.backgroundColor = UIColor(palette.accent)
                 titleLabelView.textColor = UIColor(palette.onAccent)
@@ -716,7 +726,6 @@ final class UIKitGuideTileButton: UIButton {
             focusInnerBorderLayer.isHidden = true
             touchSelectionBorderLayer.isHidden = true
         } else {
-            // Custom tvOS outlined focus & iOS touch surface
             let solidFocus = isFocusedNow && (environment.reduceTransparency || highContrast)
             if solidFocus {
                 fillView.backgroundColor = UIColor(palette.accent)
@@ -801,7 +810,6 @@ final class UIKitGuideTileButton: UIButton {
         let b = bounds
         guard b.width > 0, b.height > 0 else { return }
 
-        // Clip the end of a normal rounded tile, rather than rounding both ends of a sliver.
         let extensionWidth = continuesBeforeStart ? 2 * cornerRadius : 0
         let shape = CGRect(x: environment?.isRTL == true ? 0 : -extensionWidth, y: 0,
                            width: b.width + extensionWidth, height: b.height)
@@ -824,7 +832,6 @@ final class UIKitGuideTileButton: UIButton {
     }
 
     private static func readableTitleWidth(_ title: String, font: UIFont) -> CGFloat {
-        // A complete short title is useful. Otherwise require two whole words before truncation.
         var words = 0
         var end = title.endIndex
         title.enumerateSubstrings(in: title.startIndex..<title.endIndex, options: [.byWords, .substringNotRequired]) {
@@ -857,7 +864,7 @@ final class UIKitGuideTileButton: UIButton {
         if case .program = kind { isProgram = true } else { isProgram = false }
         let range = (isProgram ? visibleTitleRange : nil) ?? 0..<bounds.width
         let width = range.upperBound - range.lowerBound
-        let inset = isProgram ? min(PrototypeLayout.rowInset, width / 4) : PrototypeLayout.rowInset
+        let inset = isProgram ? min(LiveTVLayout.rowInset, width / 4) : LiveTVLayout.rowInset
         let available = max(0, width - 2 * inset)
         titleLabelView.isHidden = isProgram && available < minimumTitleWidth
         if !titleLabelView.isHidden {
@@ -907,7 +914,7 @@ final class UIKitGuideTileButton: UIButton {
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
         guard let snapshot, let actions else { return nil }
-        let program: LiveTVPrototypeProgram?
+        let program: LiveTVProgram?
         if case .program(let value) = kind { program = value } else { program = nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             UIKitGuideMenuBuilder.menu(

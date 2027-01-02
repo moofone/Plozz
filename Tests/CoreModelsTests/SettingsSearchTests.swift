@@ -29,8 +29,19 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSubtitleProviderAndChannelScheduleSearchReachTheirOwnControls() {
+        for (query, id, page) in [
+            ("OpenSubtitles", "subtitle-opensubtitles", SettingsSearchPage.subtitles),
+            ("Sync Auto-Generated Plozz Channels", "sync-channel-schedules", .sync)
+        ] {
+            XCTAssertTrue(index.results(for: query).contains { $0.page == page && $0.anchorID == id })
+        }
+    }
+
     func testPlainLanguageAndPlayerTerminologyFindEquivalentControls() {
         let queries = [
+            "anime intros behavior": "skip-rule-intro-anime",
+            "anime credits behavior": "skip-rule-credits-anime",
             "make subtitles bigger": "subtitle-size",
             "captions hard to read": "subtitle-size",
             "streaming cache": "read-ahead",
@@ -191,10 +202,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(tv.contains("card-focus"))
         XCTAssertFalse(phone.contains("card-focus"))
         XCTAssertFalse(phone.contains("navigation-layout"))
-        // The glass guide's settings are on every platform that has it.
-        for id in ["guide-display", "guide-density", "channel-filter-style"] {
-            XCTAssertTrue(phone.contains(id) && tablet.contains(id) && tv.contains(id), id)
+        // Only Apple TV has the glass guide and its settings; iPhone and iPad keep the channel-name cleanup it replaces.
+        for id in ["guide-display", "guide-density", "guide-wallpaper", "channel-filter-style"] {
+            XCTAssertTrue(tv.contains(id), id)
+            XCTAssertFalse(phone.contains(id) || tablet.contains(id), id)
         }
+        XCTAssertTrue(phone.contains("live-clean-channel-names") && tablet.contains("live-clean-channel-names"))
+        XCTAssertFalse(tv.contains("live-clean-channel-names"))
         XCTAssertTrue(tv.contains("combine-duplicates"))
         XCTAssertFalse(phone.contains("combine-duplicates") || tablet.contains("combine-duplicates"))
         // Apple TV opens to its guide; only iPhone and iPad have a category directory to start on.
@@ -367,6 +381,49 @@ final class SettingsSearchTests: XCTestCase {
             Set(SettingsSearchCatalog.circadianScheduleFallbacks(isEnabled: true, mode: .alwaysOn)),
             ["circadian-region", "circadian-on", "circadian-off", "circadian-fade"]
         )
+    }
+
+    func testLiveTVSettingsOnlyMobileShowsStaySearchableThere() {
+        for id in ["live-preview-after", "live-favorites-only", "live-guide-only"] {
+            XCTAssertEqual(SettingsSearchCatalog.entry(id: id)?.platform, .mobile, id)
+            XCTAssertTrue(SettingsSearchCatalog.entries(on: .phone).contains { $0.id == id }, id)
+            XCTAssertFalse(SettingsSearchCatalog.entries(on: .television).contains { $0.id == id }, id)
+        }
+    }
+
+    func testSchedulesDirectRequiresFeatureFlagAndTelevisionPlatform() {
+        for platform: SettingsSearchEntry.Platform in [.phone, .tablet, .television] {
+            XCTAssertFalse(
+                SettingsSearchCatalog.entries(on: platform, featureFlags: .productionDefault)
+                    .contains { $0.id == "schedules-direct" },
+                "Schedules Direct must stay hidden under productionDefault on \(platform)"
+            )
+        }
+        var enabled = RuntimeFeatureFlags.productionDefault
+        enabled.set(.schedulesDirect, enabled: true)
+        XCTAssertTrue(
+            SettingsSearchCatalog.entries(on: .television, featureFlags: enabled)
+                .contains { $0.id == "schedules-direct" }
+        )
+        for platform: SettingsSearchEntry.Platform in [.phone, .tablet] {
+            XCTAssertFalse(
+                SettingsSearchCatalog.entries(on: platform, featureFlags: enabled)
+                    .contains { $0.id == "schedules-direct" }
+            )
+        }
+    }
+
+    func testMyChannelsEntryIsSearchableOnTelevisionOnly() throws {
+        let tvEntries = SettingsSearchCatalog.entries(on: .television)
+        XCTAssertTrue(tvEntries.contains { $0.id == "live-tv-my-channels" })
+        for platform: SettingsSearchEntry.Platform in [.phone, .tablet] {
+            XCTAssertFalse(SettingsSearchCatalog.entries(on: platform).contains { $0.id == "live-tv-my-channels" })
+        }
+        let tvIndex = SettingsSearchIndex(entries: tvEntries, locale: Locale(identifier: "en_US"))
+        let match = try XCTUnwrap(tvIndex.results(for: "My Channels").first)
+        XCTAssertEqual(match.id, "live-tv-my-channels")
+        XCTAssertEqual(match.page, .liveTV)
+        XCTAssertTrue(tvIndex.results(for: "live tv lineup").contains { $0.id == "live-tv-my-channels" })
     }
 
     func testPreferredQueryTermsParticipateInCandidateMatching() {

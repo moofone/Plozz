@@ -14,16 +14,20 @@ struct SystemPosterCaption: UIViewRepresentable {
     func makeUIView(context: Context) -> CaptionView { CaptionView() }
 
     func updateUIView(_ view: CaptionView, context: Context) {
+        configure(view, environment: context.environment)
+    }
+
+    func configure(_ view: CaptionView, environment: EnvironmentValues) {
         let previousHeight = view.intrinsicContentSize.height
-        let metrics = context.environment.plozzMetrics
-        let palette = context.environment.themePalette
+        let metrics = environment.plozzMetrics
+        let palette = environment.themePalette
         let color = UIColor(isFocused ? palette.primaryText : palette.secondaryText)
-        let scrolls = isFocused && !context.environment.accessibilityReduceMotion
-        let direction: UISemanticContentAttribute = context.environment.layoutDirection == .rightToLeft
+        let scrolls = isFocused && !environment.accessibilityReduceMotion
+        let direction: UISemanticContentAttribute = environment.layoutDirection == .rightToLeft
             ? .forceRightToLeft : .forceLeftToRight
         if view.semanticContentAttribute != direction { view.semanticContentAttribute = direction }
         view.title.configure(
-            text: title.resolve(locale: context.environment.locale),
+            text: title.resolve(locale: environment.locale),
             font: .systemFont(ofSize: metrics.cardTitleFontSize, weight: .semibold),
             color: color, scrolls: scrolls
         )
@@ -34,7 +38,7 @@ struct SystemPosterCaption: UIViewRepresentable {
         )
         view.setProviderBadge(
             providerKind, transport: mediaShareTransport, size: metrics.cardTitleFontSize,
-            colorScheme: context.environment.colorScheme
+            colorScheme: environment.colorScheme
         )
         if providerKind != nil { view.setNeedsLayout() }
         let hidesSubtitle = subtitle == nil && !reservesSubtitleSpace
@@ -44,7 +48,7 @@ struct SystemPosterCaption: UIViewRepresentable {
             view.setNeedsLayout()
         }
         view.setFocused(isFocused, travel: metrics.nativePosterCaptionFocusTravel,
-                        animated: !context.environment.accessibilityReduceMotion)
+                        animated: !environment.accessibilityReduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: CaptionView, context: Context) -> CGSize? {
@@ -187,7 +191,6 @@ struct SystemPosterCaption: UIViewRepresentable {
     }
 }
 
-/// The single-line marquee shared by native posters and player episode cards.
 public final class NativePosterCaptionLine: UIView {
     private let label = UILabel()
     private let placeholder = UIView()
@@ -198,6 +201,7 @@ public final class NativePosterCaptionLine: UIView {
     private var placeholderWidthFraction: CGFloat?
     private var placeholderHeight: CGFloat = 0
     private var motion: Motion?
+    private var overflows = false
     private static let animationKey = "captionMarquee"
     public var lineHeight: CGFloat { ceil(label.font.lineHeight) }
     var contentWidth: CGFloat {
@@ -235,9 +239,10 @@ public final class NativePosterCaptionLine: UIView {
         text: String, font: UIFont, color: UIColor, scrolls: Bool,
         centersShortText: Bool = true, horizontalInset: CGFloat = 0
     ) {
+        // Text that fits looks the same scrolling or not, so gaining focus need not measure it again.
         let changesLayout =
-            placeholderWidthFraction != nil
-            || label.text != text || label.font != font || self.scrolls != scrolls
+            placeholderWidthFraction != nil || motion == nil
+            || label.text != text || label.font != font || (self.scrolls != scrolls && overflows)
             || self.centersShortText != centersShortText
             || self.horizontalInset != horizontalInset
         placeholderWidthFraction = nil
@@ -245,7 +250,11 @@ public final class NativePosterCaptionLine: UIView {
         label.isHidden = false
         if label.text != text { label.text = text }
         if label.font != font { label.font = font }
-        if label.textColor != color { label.textColor = color }
+        // Fading the drawn text is free; drawing it in another shade of the same color is not.
+        let shade = color.cgColor.alpha
+        let solid = shade < 1 ? color.withAlphaComponent(1) : color
+        if label.textColor != solid { label.textColor = solid }
+        if label.layer.opacity != Float(shade) { label.layer.opacity = Float(shade) }
         self.scrolls = scrolls
         self.centersShortText = centersShortText
         self.horizontalInset = horizontalInset
@@ -298,13 +307,11 @@ public final class NativePosterCaptionLine: UIView {
             centersShortText: centersShortText, horizontalInset: horizontalInset)
         guard next != motion else { return }
         motion = next
-        // The model stays at rest; removing this one animation restores it
-        // immediately, including when a long scroll is interrupted by focus.
         label.layer.removeAnimation(forKey: Self.animationKey)
         let width = contentWidth
         let inset = min(max(0, horizontalInset), bounds.width / 2)
         let availableWidth = bounds.width - inset * 2
-        let overflows = width > availableWidth + 0.5
+        overflows = width > availableWidth + 0.5
         let x =
             overflows || !centersShortText
             ? (rightToLeft ? bounds.width - inset - width : inset) : (bounds.width - width) / 2
@@ -319,7 +326,6 @@ public final class NativePosterCaptionLine: UIView {
                 fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
                 fade.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
             } else {
-                // Edge-aligned poster captions keep the leading glyph visible at rest.
                 fade.colors = rightToLeft
                     ? [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor]
                     : [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]

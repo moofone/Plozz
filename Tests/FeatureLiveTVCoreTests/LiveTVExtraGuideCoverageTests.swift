@@ -6,8 +6,8 @@ import XCTest
 /// Extra guides in the coverage log and in the Settings model.
 @MainActor
 final class LiveTVExtraGuideCoverageTests: XCTestCase {
-    private func channel(_ id: String, _ name: String, group: String, guideID: String? = nil) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, _ name: String, group: String, guideID: String? = nil) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: guideID, groups: [group])
     }
@@ -31,6 +31,11 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         XCTAssertTrue(coverage.logLine.contains("name:1,name-foreign-feed:0,iptv-org:0,extra:2 channels="), coverage.logLine)
     }
 
+    func testAGuidesShownAddressLeavesOutItsLoginDetails() throws {
+        let url = try XCTUnwrap(URL(string: "http://viewer:pass@example.com:8080/xmltv.php?username=viewer&password=pass#top"))
+        XCTAssertEqual(LiveTVExtraGuidesModel.Entry(url: url).displayAddress, "example.com:8080/xmltv.php")
+    }
+
     func testCoverageLineIsUnchangedWithoutAnExtraGuide() {
         let rows = [channel("amc", "US: AMC HD", group: "US| ENTERTAINMENT")]
         let coverage = LiveTVGuideCoverage.measure(channels: rows, stations: ["AMC.us": ["AMC"]])
@@ -50,7 +55,7 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
 
     // MARK: Extra-guide name rules: the provider guide's own resolver, every guard kept
 
-    private func extraFill(_ row: LiveTVPrototypeChannel, extra: [String: [String]]) -> Int? {
+    private func extraFill(_ row: LiveTVChannel, extra: [String: [String]]) -> Int? {
         LiveTVGuideCoverage.measure(
             channels: [row], stations: [:], extraStations: extra, extraStationsWithListings: Set(extra.keys)
         ).extraGuideRows
@@ -91,14 +96,14 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         guard let channelsPath = value("PLOZZ_EXTRA_GUIDE_CHANNELS"), let providerPath = value("PLOZZ_EXTRA_GUIDE_PROVIDER"),
               let providerListings = value("PLOZZ_EXTRA_GUIDE_PROVIDER_LISTINGS"), let extraPath = value("PLOZZ_EXTRA_GUIDE_STATIONS"),
               let extraListings = value("PLOZZ_EXTRA_GUIDE_LISTINGS") else {
-            throw XCTSkip("Set the PLOZZ_EXTRA_GUIDE_* files to measure a real list.")
+            throw XCTSkip("Set the PLOZZ_EXTRA_GUIDE_* files to measure a saved list.")
         }
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for line in try String(contentsOfFile: channelsPath, encoding: .utf8).split(separator: "\n") {
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = object["stableID"] as? String, let name = object["name"] as? String else { continue }
             let groups = object["groups"] as? [String] ?? []
-            rows.append(LiveTVPrototypeChannel(
+            rows.append(LiveTVChannel(
                 id: id, number: 0, name: name, category: groups.first ?? "", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 guideID: object["epgID"] as? String, groups: groups))
         }
@@ -114,7 +119,7 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         func ids(_ path: String) throws -> Set<String> {
             Set(try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map(String.init))
         }
-        let kept = LiveTVLineupFilter.apply(.standard, to: rows).kept
+        let kept = LiveTVLineupFilter.apply(.canadaUSAndUK, to: rows).kept
         let provider = try stations(providerPath)
         let providerWith = try ids(providerListings)
         let alone = LiveTVGuideCoverage.measure(channels: kept, stations: provider, stationsWithListings: providerWith)
@@ -176,5 +181,113 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         let model = LiveTVExtraGuidesModel(load: { _ in [] }, save: { _, _ in throw Failure() })
         XCTAssertFalse(model.add(address: "https://example.test/a.xml", accountID: "iptv"))
         XCTAssertEqual(model.issue, .couldNotSave)
+    }
+
+    func testModelMovesExtraGuidesUpAndDownAndClearsPriorIssue() throws {
+        let first = try XCTUnwrap(URL(string: "https://example.test/first.xml"))
+        let second = try XCTUnwrap(URL(string: "https://example.test/second.xml"))
+        let third = try XCTUnwrap(URL(string: "https://example.test/third.xml"))
+        let unknown = try XCTUnwrap(URL(string: "https://example.test/unknown.xml"))
+        var saved: [String: [URL]] = ["iptv": [first, second, third]]
+        var saveCount = 0
+        let model = LiveTVExtraGuidesModel(
+            load: { id in saved[id].map { $0.map { .init(url: $0) } } },
+            save: { id, urls in
+                saveCount += 1
+                saved[id] = urls
+            }
+        )
+
+        XCTAssertFalse(model.move(first, direction: .up, accountID: "iptv"))
+        XCTAssertFalse(model.move(third, direction: .down, accountID: "iptv"))
+        XCTAssertFalse(model.move(unknown, direction: .up, accountID: "iptv"))
+        XCTAssertFalse(model.move(second, direction: .up, accountID: "plex"))
+        XCTAssertEqual(saveCount, 0)
+
+        XCTAssertFalse(model.add(address: first.absoluteString, accountID: "iptv"))
+        XCTAssertEqual(model.issue, .duplicate)
+
+        XCTAssertTrue(model.move(second, direction: .up, accountID: "iptv"))
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(saved["iptv"], [second, first, third])
+        XCTAssertEqual(model.entries(accountID: "iptv")?.map(\.url), [second, first, third])
+
+        XCTAssertTrue(model.move(second, direction: .down, accountID: "iptv"))
+        XCTAssertEqual(saved["iptv"], [first, second, third])
+
+        XCTAssertTrue(model.move(second, direction: .down, accountID: "iptv"))
+        XCTAssertEqual(saved["iptv"], [first, third, second])
+        XCTAssertEqual(saveCount, 3)
+    }
+
+    func testModelMovesExtraGuidesByIndexSetOffsets() throws {
+        let first = try XCTUnwrap(URL(string: "https://example.test/first.xml"))
+        let second = try XCTUnwrap(URL(string: "https://example.test/second.xml"))
+        let third = try XCTUnwrap(URL(string: "https://example.test/third.xml"))
+        var saved: [String: [URL]] = ["iptv": [first, second, third]]
+        var saveCount = 0
+        let model = LiveTVExtraGuidesModel(
+            load: { id in saved[id].map { $0.map { .init(url: $0) } } },
+            save: { id, urls in
+                saveCount += 1
+                saved[id] = urls
+            }
+        )
+
+        XCTAssertTrue(model.move(fromOffsets: IndexSet(integer: 2), toOffset: 0, accountID: "iptv"))
+        XCTAssertEqual(saved["iptv"], [third, first, second])
+
+        XCTAssertTrue(model.move(fromOffsets: IndexSet([0, 2]), toOffset: 1, accountID: "iptv"))
+        XCTAssertEqual(saved["iptv"], [third, second, first])
+
+        let savesBeforeNoOp = saveCount
+        XCTAssertTrue(model.move(fromOffsets: IndexSet(integer: 1), toOffset: 1, accountID: "iptv"))
+        XCTAssertEqual(saveCount, savesBeforeNoOp, "A no-op move should not trigger a redundant save")
+
+        XCTAssertFalse(model.move(fromOffsets: IndexSet(), toOffset: 0, accountID: "iptv"))
+        XCTAssertFalse(model.move(fromOffsets: IndexSet(integer: 5), toOffset: 0, accountID: "iptv"))
+        XCTAssertFalse(model.move(fromOffsets: IndexSet(integer: 0), toOffset: -1, accountID: "iptv"))
+        XCTAssertFalse(model.move(fromOffsets: IndexSet(integer: 0), toOffset: 4, accountID: "iptv"))
+        XCTAssertFalse(model.move(fromOffsets: IndexSet(integer: 0), toOffset: 2, accountID: "plex"))
+        XCTAssertEqual(saveCount, savesBeforeNoOp)
+    }
+
+    func testModelReordersExtraGuidesAndRejectsInvalidPermutations() throws {
+        struct Failure: Error {}
+        let first = try XCTUnwrap(URL(string: "https://example.test/first.xml"))
+        let second = try XCTUnwrap(URL(string: "https://example.test/second.xml"))
+        let third = try XCTUnwrap(URL(string: "https://example.test/third.xml"))
+        let extra = try XCTUnwrap(URL(string: "https://example.test/extra.xml"))
+        var saved: [String: [URL]] = ["iptv": [first, second, third]]
+        var shouldFailSave = false
+        var saveCount = 0
+        let model = LiveTVExtraGuidesModel(
+            load: { id in saved[id].map { $0.map { .init(url: $0) } } },
+            save: { id, urls in
+                if shouldFailSave { throw Failure() }
+                saveCount += 1
+                saved[id] = urls
+            }
+        )
+
+        XCTAssertFalse(model.reorder([first, second], accountID: "iptv"))
+        XCTAssertFalse(model.reorder([first, second, extra], accountID: "iptv"))
+        XCTAssertFalse(model.reorder([first, first, second], accountID: "iptv"))
+        XCTAssertFalse(model.reorder([first, second, third, extra], accountID: "iptv"))
+        XCTAssertFalse(model.reorder([third, second, first], accountID: "plex"))
+        XCTAssertEqual(saveCount, 0)
+
+        XCTAssertTrue(model.reorder([first, second, third], accountID: "iptv"))
+        XCTAssertEqual(saveCount, 0, "Unchanged order should succeed without a redundant save")
+
+        XCTAssertTrue(model.reorder([third, first, second], accountID: "iptv"))
+        XCTAssertEqual(saved["iptv"], [third, first, second])
+        XCTAssertEqual(model.entries(accountID: "iptv")?.map(\.url), [third, first, second])
+        XCTAssertEqual(saveCount, 1)
+
+        shouldFailSave = true
+        XCTAssertFalse(model.reorder([second, first, third], accountID: "iptv"))
+        XCTAssertEqual(model.issue, .couldNotSave)
+        XCTAssertEqual(saved["iptv"], [third, first, second])
     }
 }

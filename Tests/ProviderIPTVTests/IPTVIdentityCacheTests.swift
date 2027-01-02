@@ -132,6 +132,43 @@ final class IPTVIdentityCacheTests: XCTestCase {
         XCTAssertEqual(requests("get_vod_streams"), 2)
     }
 
+    func testListingsRefreshNoMoreOftenThanTwelveHoursOrTheGuideInterval() async throws {
+        // Guide interval, listing age, whether reading the library downloads it again (hours).
+        let cases: [(interval: Double?, age: Double, refreshes: Bool)] = [
+            (12, 11, false), (12, 13, true), (1, 11, false), (1, 13, true), (24, 13, false), (nil, 13, false), (nil, 25, true)
+        ]
+        _ = try await movies(makeClient())
+        for (interval, age, refreshes) in cases {
+            try IPTVCatalog(
+                url: root.appendingPathComponent(credential.identity.uuidString + ".sqlite"), key: credential.catalogKey
+            ).setState("movies", String(Date().addingTimeInterval(-age * 3_600).timeIntervalSince1970))
+            let client = try IPTVClient(
+                credential: credential, directory: root, configuration: IPTVFixture.configuration(),
+                guideUpdateInterval: { interval.map { $0 * 3_600 } }
+            )
+            let before = requests("get_vod_streams")
+            try await client.ensureCatalog("movies")
+            // Another library waits for a refresh that is running, so nothing is still on its way after this.
+            try await client.ensureCatalog("series", force: true)
+            XCTAssertEqual(requests("get_vod_streams") - before, refreshes ? 1 : 0, "\(String(describing: interval)) \(age)")
+        }
+    }
+
+    func testDownloadingAnUnchangedListingAgainWritesAlmostNothing() async throws {
+        let plot = String(repeating: "Plot ", count: 200)
+        listing.movies = "[" + (0..<2_000).map {
+            #"{"stream_id":"\#($0)","name":"Movie \#($0 * 7_919 % 2_000)","plot":"\#(plot)","added":"\#($0)"}"#
+        }.joined(separator: ",") + "]"
+        let client = try makeClient()
+        try await client.ensureCatalog("movies")
+        let first = try await client.takeCatalogBytesWritten()
+        try await client.ensureCatalog("movies", force: true)
+        let second = try await client.takeCatalogBytesWritten()
+        XCTAssertEqual(requests("get_vod_streams"), 2)
+        XCTAssertGreaterThan(first, 2_000_000)
+        XCTAssertLessThan(second, first / 10)
+    }
+
     func testNewListingEntryCostsExactlyOneDetailRequest() async throws {
         let client = try makeClient()
         _ = try await movies(client)
@@ -178,6 +215,49 @@ final class IPTVIdentityCacheTests: XCTestCase {
         try await relaunched.ensureCatalog("series", force: true)
         _ = try await relaunched.children("series:30")
         XCTAssertEqual(requests("get_series_info"), 2)
+    }
+
+    /// Without `last_modified` the listing entry never changes when an episode is added.
+    func testIdentityReadStoresASeriesOnceAndItsEpisodesWhenItIsOpened() async throws {
+        let client = try makeClient()
+        _ = try await client.record("series:30", details: true, episodes: false)
+        let again = try await client.record("series:30", details: true, episodes: false)
+        XCTAssertEqual(again.item.overview, "Series plot")
+        XCTAssertEqual(requests("get_series_info"), 1)
+        let relaunched = try makeClient()
+        try await relaunched.ensureCatalog("series", force: true)
+        _ = try await relaunched.record("series:30", details: true, episodes: false)
+        XCTAssertEqual(requests("get_series_info"), 1, "An unchanged listing keeps the settled identity.")
+        let listed = try await relaunched.page(library: "series", kind: .series, page: .init(limit: 10)).items
+        XCTAssertEqual(listed.first?.catalogIdentityIsComplete, true)
+
+        let seasons = try await relaunched.children("series:30")
+        let season = try XCTUnwrap(seasons.first)
+        let episodes = try await relaunched.children(season.id)
+        XCTAssertEqual(episodes.map(\.title), ["Pilot"])
+        XCTAssertEqual(requests("get_series_info"), 2, "Opening the series fetches its episodes once.")
+        _ = try await relaunched.children("series:30")
+        XCTAssertEqual(requests("get_series_info"), 2)
+    }
+
+    func testSeriesWithoutAChangeDateIsCheckedAgainOnTheNextLaunch() async throws {
+        listing.series = #"[{"series_id":30,"name":"A|B","last_modified":""}]"#
+        let client = try makeClient()
+        let seasons = try await client.children("series:30")
+        _ = try await client.children(seasons[0].id)
+        _ = try await client.record("series:30", details: true)
+        XCTAssertEqual(requests("get_series_info"), 1, "One visit asks once.")
+
+        let relaunched = try makeClient()
+        _ = try await relaunched.children("series:30")
+        XCTAssertEqual(requests("get_series_info"), 2)
+    }
+
+    func testOnlyARealChangeDateMakesSeriesDetailsFinal() {
+        XCTAssertTrue(IPTVMapping.listsChangeDate("listing-3\u{1F}A|B||1700000000|||"))
+        XCTAssertFalse(IPTVMapping.listsChangeDate("listing-3\u{1F}A|B|5||||"))
+        XCTAssertFalse(IPTVMapping.listsChangeDate("listing-3\u{1F}Show||0|||"))
+        XCTAssertFalse(IPTVMapping.listsChangeDate(nil))
     }
 
     /// Strips the current format from every stored details marker, as a catalogue saved by an older build has them.
@@ -273,6 +353,15 @@ final class IPTVIdentityCacheTests: XCTestCase {
         XCTAssertNotEqual(first, changed)
     }
 
+    func testImpossibleAddedDateDoesNotStopPlayedFacts() async throws {
+        listing.movies = #"[{"stream_id":"20","name":"Far Future","tmdb":"123","added":"1e300"}]"#
+        let client = try makeClient()
+        let items = try await movies(client)
+        XCTAssertEqual(items.count, 1)
+        let facts = try await client.playedFacts(for: items)
+        XCTAssertTrue(facts.isEmpty)
+    }
+
     func testManualRebuildFetchesDetailsAgain() async throws {
         let client = try makeClient()
         _ = try await movies(client)
@@ -285,4 +374,8 @@ final class IPTVIdentityCacheTests: XCTestCase {
         _ = try await client.record("movie:21", details: true)
         XCTAssertEqual(requests("get_vod_info"), 2)
     }
+}
+
+private extension IPTVClient {
+    func takeCatalogBytesWritten() throws -> Int { try catalog.takeBytesWritten() }
 }

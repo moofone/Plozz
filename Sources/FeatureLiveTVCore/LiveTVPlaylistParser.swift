@@ -4,20 +4,21 @@ import Foundation
 public typealias LiveTVSourceImportError = CoreNetworking.LiveTVSourceImportError
 
 public struct LiveTVPlaylistImport: Codable, Sendable {
-    public let channels: [LiveTVPrototypeChannel]
+    public let channels: [LiveTVChannel]
     public let entryCount: Int
     public let skippedEntryCount: Int
     public let declaredGuideURLs: [URL]
     public let permitsPersistence: Bool
     public let originURL: URL?
     var replayTemplates: [String: M3UReplayTemplate] = [:]
+    var mayContainAdult: Bool = true
 
     private enum CodingKeys: String, CodingKey {
         case channels, entryCount, skippedEntryCount, declaredGuideURLs, permitsPersistence, originURL
     }
 
     public init(
-        channels: [LiveTVPrototypeChannel], entryCount: Int, skippedEntryCount: Int,
+        channels: [LiveTVChannel], entryCount: Int, skippedEntryCount: Int,
         declaredGuideURLs: [URL] = [], permitsPersistence: Bool = true, originURL: URL? = nil
     ) {
         self.channels = channels
@@ -31,7 +32,7 @@ public struct LiveTVPlaylistImport: Codable, Sendable {
     fileprivate init(_ result: M3UPlaylistImport) {
         self.init(
             channels: result.channels.map {
-                LiveTVPrototypeChannel(
+                LiveTVChannel(
                     id: $0.id, number: $0.number, name: $0.name, category: $0.category,
                     symbol: $0.symbol, accent: $0.accent, source: .iptv, tagline: $0.tagline,
                     logoURL: $0.logoURL, streamURL: $0.streamURL,
@@ -50,15 +51,22 @@ public struct LiveTVPlaylistImport: Codable, Sendable {
         }
     }
 
-    func replacingChannels(_ replacements: [LiveTVPrototypeChannel], originalIDs: [String]? = nil) -> Self {
+    func replacingChannels(
+        _ replacements: [LiveTVChannel], originalIDs: [String]? = nil, mayContainAdult: Bool = true
+    ) -> Self {
         var result = Self(channels: replacements, entryCount: entryCount, skippedEntryCount: skippedEntryCount,
                           declaredGuideURLs: declaredGuideURLs, permitsPersistence: permitsPersistence, originURL: originURL)
+        result.mayContainAdult = mayContainAdult
         if !replayTemplates.isEmpty {
             for (originalID, replacement) in zip(originalIDs ?? replacements.map(\.id), replacements) {
                 if let template = replayTemplates[originalID] { result.replayTemplates[replacement.id] = template }
             }
         }
         return result
+    }
+
+    func withoutAdult() -> Self {
+        replacingChannels(LiveTVLineupFilter.withoutAdult(channels), mayContainAdult: false)
     }
 }
 
@@ -68,8 +76,13 @@ public struct LiveTVPlaylistParser: Sendable {
     public static let maximumLineBytes = M3UPlaylistParser.maximumLineBytes
     private let parser: M3UPlaylistParser
 
-    /// Live TV never draws the playlist provider's logo, so `tvg-logo` is not read (no URL parse, none retained).
-    public init(baseURL: URL? = nil) { parser = .init(baseURL: baseURL, readsLogos: false) }
+    public init(baseURL: URL? = nil) {
+        #if os(tvOS)
+        parser = .init(baseURL: baseURL, readsLogos: false)
+        #else
+        parser = .init(baseURL: baseURL)
+        #endif
+    }
 
     public func parse(_ data: Data) throws -> LiveTVPlaylistImport {
         try LiveTVPlaylistImport(parser.parse(data))

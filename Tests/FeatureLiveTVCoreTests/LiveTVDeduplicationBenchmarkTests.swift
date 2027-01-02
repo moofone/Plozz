@@ -192,14 +192,14 @@ final class LiveTVDeduplicationBenchmarkTests: XCTestCase {
     }
 
     /// Pairwise score over rows from different sources only.
-    private func score(_ rows: [LiveTVPrototypeChannel], truth: [String: String]) -> Score {
+    private func score(_ rows: [LiveTVChannel], truth: [String: String]) -> Score {
         let result = LiveTVDedupSpec.deduplicate(channels: rows)
         var clusterOf: [String: Int] = [:]
         for (index, logical) in result.logicalChannels.enumerated() {
             for channel in logical.backingChannels { clusterOf[channel.id] = index }
         }
         var score = Score()
-        func crossPairs(_ group: [LiveTVPrototypeChannel], _ body: (LiveTVPrototypeChannel, LiveTVPrototypeChannel) -> Void) {
+        func crossPairs(_ group: [LiveTVChannel], _ body: (LiveTVChannel, LiveTVChannel) -> Void) {
             for (index, left) in group.enumerated() {
                 for right in group.dropFirst(index + 1) where left.configuredSourceID != right.configuredSourceID { body(left, right) }
             }
@@ -238,7 +238,7 @@ final class LiveTVDeduplicationBenchmarkTests: XCTestCase {
         for sample in score.missedSamples.sorted().prefix(samples) { print("DEDUP_BENCH   missed \(sample)") }
     }
 
-    private func render(_ style: Style) -> (rows: [LiveTVPrototypeChannel], truth: [String: String]) {
+    private func render(_ style: Style) -> (rows: [LiveTVChannel], truth: [String: String]) {
         var truth: [String: String] = [:]
         let rows = Self.stations.enumerated().map { index, station in
             let row = style.render(station, index)
@@ -249,8 +249,8 @@ final class LiveTVDeduplicationBenchmarkTests: XCTestCase {
         return (rows, truth)
     }
 
-    private func channel(id: String, number: Int, source: String, row: Row) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(id: String, number: Int, source: String, row: Row) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: number, name: row.name, category: row.groups.first ?? "Live TV", symbol: "tv", accent: 0,
             source: .iptv, tagline: "", guideID: row.guideID, configuredSourceID: source, country: row.country, groups: row.groups
         )
@@ -291,7 +291,7 @@ final class LiveTVDeduplicationBenchmarkTests: XCTestCase {
             FileManager.default.fileExists(atPath: corpus.appendingPathComponent("manifest.json").path),
             "Run tools/iptv-playlist-corpus.py to capture the public playlists."
         )
-        func load(_ label: String) throws -> [LiveTVPrototypeChannel] {
+        func load(_ label: String) throws -> [LiveTVChannel] {
             try LiveTVDedupSpec.loadProviderInput(
                 label: label, url: corpus.appendingPathComponent(label + ".m3u8"), lineup: nil).channels
         }
@@ -304,25 +304,56 @@ final class LiveTVDeduplicationBenchmarkTests: XCTestCase {
         }
     }
 
-    /// The committed FAST lists have opaque IDs and no country, so there is no answer key: this reports how many names two
-    /// lists share exactly and how many of those the matcher joined.
+    /// FAST lists have opaque IDs and no country, so there is no answer key: this reports how many names two lists share
+    /// exactly and how many of those the matcher joined. It uses the captured public lists when
+    /// `PLOZZ_PUBLIC_PLAYLISTS_DIR` points at them, otherwise generated lists of the same sizes.
     func testFastPlaylistBenchmark() throws {
-        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ProviderIPTVTests/Fixtures/PublicPlaylists", isDirectory: true)
         let labels = ["plex_us", "plutotv_us", "samsungtvplus_us", "roku_all", "tubi_all"]
+        let directory = ProcessInfo.processInfo.environment["PLOZZ_PUBLIC_PLAYLISTS_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        if directory == nil { try writeGeneratedFastLists(labels, to: scratch) }
+        let fixtures = directory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? scratch
         let lists = try labels.map {
             try LiveTVDedupSpec.loadProviderInput(label: $0, url: fixtures.appendingPathComponent($0 + ".m3u"), lineup: nil).channels
         }
+        XCTAssertEqual(lists.map(\.count), Self.fastListSizes)
         for (index, left) in lists.enumerated() {
             for (offset, right) in lists.enumerated().dropFirst(index + 1) {
                 let rows = left + right
                 let truth = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.name.lowercased()) })
-                report("fast \(labels[index]) + \(labels[offset])", score(rows, truth: truth), samples: 5)
+                let result = score(rows, truth: truth)
+                report("fast \(labels[index]) + \(labels[offset])", result, samples: 5)
+                if directory == nil {
+                    // Every generated list is a prefix of one name sequence, so the shorter list is wholly shared.
+                    XCTAssertEqual(result.truePairs, min(left.count, right.count))
+                }
             }
         }
     }
 
-    private func hidingID(_ row: LiveTVPrototypeChannel) -> LiveTVPrototypeChannel {
+    private static let fastListSizes = [705, 464, 590, 255, 176]
+
+    private func writeGeneratedFastLists(_ labels: [String], to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let first = ["Amber", "Birch", "Cobalt", "Dune", "Ember", "Fjord", "Garnet", "Harbor", "Indigo", "Juniper",
+                     "Kestrel", "Lagoon", "Meadow", "Nimbus", "Onyx", "Prairie", "Quartz", "Ridge", "Summit", "Tundra",
+                     "Umber", "Valley", "Willow", "Yarrow", "Zephyr", "Basalt", "Cinder", "Delta"]
+        let second = ["Action", "Bakery", "Comedy", "Drama", "Explorer", "Family", "Gardens", "History", "Island",
+                      "Jazz", "Kitchen", "Legends", "Mystery", "Nature", "Outdoors", "Puzzles", "Quest", "Rewind",
+                      "Stories", "Travel", "Voyage", "Western", "Cinema", "Sports", "News", "Science"]
+        for (label, size) in zip(labels, Self.fastListSizes) {
+            var text = "#EXTM3U\n"
+            for row in 0..<size {
+                let name = "\(first[row % first.count]) \(second[(row / first.count) % second.count])"
+                text += "#EXTINF:-1 tvg-id=\"\(label)-\(row)\" group-title=\"\(second[row % 12])\",\(name)\n"
+                    + "https://fixture.invalid/\(label)/\(row).m3u8\n"
+            }
+            try Data(text.utf8).write(to: directory.appendingPathComponent(label + ".m3u"))
+        }
+    }
+
+    private func hidingID(_ row: LiveTVChannel) -> LiveTVChannel {
         // The country stays: the ID's suffix is often the only place these lists state it.
         let suffix = row.guideID?.split(separator: "@").first?.split(separator: ".").last.map { $0.uppercased() }
         let country = row.country ?? suffix.flatMap { $0.count == 2 ? ($0 == "UK" ? "GB" : $0) : nil }

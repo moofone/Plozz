@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct LiveTVGuideMatcher: Sendable {
     private let provider: LiveTVGuideProvider?
@@ -14,45 +15,107 @@ public struct LiveTVGuideMatcher: Sendable {
         self.stationDirectory = stationDirectory
     }
 
+    public struct PreparedFallbackIndex: Sendable {
+        let spellings: [String: [String]]
+        fileprivate let broadcastStations: [BroadcastStation: [String]]
+        let guideNames: [String: [(id: String, name: String)]]
+
+        public init(guideChannels: [String: [String]]) {
+            spellings = LiveTVGuideMatcher.spellings(of: guideChannels)
+            var broadcasts: [BroadcastStation: [String]] = [:]
+            var namesByNormalized: [String: [(id: String, name: String)]] = [:]
+            namesByNormalized.reserveCapacity(guideChannels.count)
+            for (guideID, names) in guideChannels {
+                if let station = LiveTVGuideMatcher.parseBroadcastStation(in: guideID) {
+                    broadcasts[station, default: []].append(guideID)
+                }
+                for name in names {
+                    let normalized = LiveTVGuideMatcher.normalizeDisplayName(name)
+                    namesByNormalized[normalized, default: []].append((guideID, name))
+                }
+            }
+            broadcastStations = broadcasts
+            guideNames = namesByNormalized
+        }
+    }
+
     public func match(
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         guideChannels: [String: [String]],
         trustsGuideIDs: Bool = false,
         spellings: [String: [String]]? = nil,
-        stations: LiveTVGuideStationIndex? = nil
-    ) -> [String: [LiveTVPrototypeChannel]] {
+        stations: LiveTVGuideStationIndex? = nil,
+        fallback: PreparedFallbackIndex? = nil
+    ) -> [String: [LiveTVChannel]] {
         matching(
             channels: channels, guideChannels: guideChannels, trustsGuideIDs: trustsGuideIDs,
-            spellings: spellings, stations: stations
+            spellings: spellings, stations: stations, fallback: fallback
         ).channelsByGuideID
     }
 
-    /// `trustsGuideIDs` is for a lineup and guide published by the same provider account.
-    /// There the guide ID is the provider's own key, so every channel carrying it gets the
-    /// listings, whatever else is requested alongside it. A playlist paired with someone
-    /// else's guide keeps the stricter rule: channels sharing an ID must also share a name.
+    func channelIDs(
+        airingOnAnyFeed channels: [LiveTVChannel], guideChannels: [String: [String]],
+        airing: Set<String>, trustsGuideIDs: Bool
+    ) -> Set<String> {
+        func base(_ id: String) -> String { id.split(separator: "@").first.map(String.init) ?? id }
+        var result = Set<String>()
+        for (stationID, rows) in match(channels: channels, guideChannels: guideChannels, trustsGuideIDs: trustsGuideIDs)
+        where airing.contains(stationID) {
+            result.formUnion(rows.map(\.id))
+        }
+        var stations: [String: [String]] = [:]
+        var airingStations = Set<String>()
+        var spelled: [String: String] = [:]
+        for id in guideChannels.keys.sorted() {
+            let folded = Self.foldedGuideID(base(id))
+            let station = spelled[folded] ?? base(id)
+            spelled[folded] = station
+            let feed = LiveTVGuideStationIndex.feedWord(of: id)
+            for name in guideChannels[id] ?? [] {
+                var words = name.split(separator: " ")
+                if words.count > 1, let last = words.last,
+                   last.trimmingCharacters(in: .punctuationCharacters).lowercased() == feed { words.removeLast() }
+                let shared = words.joined(separator: " ")
+                if stations[station]?.contains(shared) != true { stations[station, default: []].append(shared) }
+            }
+            if stations[station] == nil { stations[station] = [] }
+            if airing.contains(id) { airingStations.insert(station) }
+        }
+        let rows = channels.map { row in
+            LiveTVChannel(
+                id: row.id, number: row.number, name: row.name, category: row.category, symbol: row.symbol,
+                accent: row.accent, source: row.source, tagline: row.tagline, streamURL: row.streamURL,
+                guideID: row.guideID.map(base), guideName: row.guideName, language: row.language,
+                country: row.country, groups: row.groups, isAdult: row.isAdult
+            )
+        }
+        for (station, rows) in match(channels: rows, guideChannels: stations, trustsGuideIDs: true)
+        where airingStations.contains(station) {
+            result.formUnion(rows.map(\.id))
+        }
+        return result
+    }
+
     func matching(
-        channels: [LiveTVPrototypeChannel],
+        channels: [LiveTVChannel],
         guideChannels: [String: [String]],
         overrides: [String: String] = [:],
         trustsGuideIDs: Bool = false,
         spellings preparedSpellings: [String: [String]]? = nil,
-        stations preparedStations: LiveTVGuideStationIndex? = nil
-    ) -> (channelsByGuideID: [String: [LiveTVPrototypeChannel]], assignments: [String: LiveTVGuideMatch]) {
+        stations preparedStations: LiveTVGuideStationIndex? = nil,
+        fallback preparedFallback: PreparedFallbackIndex? = nil
+    ) -> (channelsByGuideID: [String: [LiveTVChannel]], assignments: [String: LiveTVGuideMatch]) {
         if trustsGuideIDs {
-            var result: [String: [LiveTVPrototypeChannel]] = [:]
+            var result: [String: [LiveTVChannel]] = [:]
             var assignments: [String: LiveTVGuideMatch] = [:]
-            // Providers are not consistent about letter case or stray spaces, and some
-            // declare a station under two spellings with the listings under only one. A
-            // channel is offered every spelling of its ID, its own first; the reader takes
-            // the first that has listings.
+            // Providers can declare a station under multiple spellings but publish
+            // listings under only one.
             var spellings = preparedSpellings
             func stations(for guideID: String) -> [String] {
                 if spellings == nil { spellings = Self.spellings(of: guideChannels) }
                 let others = (spellings?[Self.foldedGuideID(guideID)] ?? []).filter { $0 != guideID }
                 return (guideChannels[guideID] == nil ? [] : [guideID]) + others
             }
-            // A row without a station of its own id is read by name and country, the same way for every country.
             var nameIndex = preparedStations
             var classifier = LiveTVLineupClassifier()
             for channel in channels where assignments[channel.id] == nil {
@@ -62,12 +125,10 @@ public struct LiveTVGuideMatcher: Sendable {
                     continue
                 }
                 let rowName = channel.guideName ?? channel.name
-                // A time-shifted row (`ITV2 +1`) never takes the base station's schedule; only a station of its own shift serves it.
                 let facts = LiveTVGuideStationIndex.RowFacts(name: rowName, groups: channel.categories)
                 let shifted = facts.shifted
                 if nameIndex == nil { nameIndex = LiveTVGuideStationIndex(guideChannels: guideChannels) }
                 let names = nameIndex!
-                // The country is read only for a row that needs it: a call sign, an unrelated id, or a name lookup.
                 var knownCountry: String??
                 func country() -> String? {
                     if let knownCountry { return knownCountry }
@@ -81,12 +142,10 @@ public struct LiveTVGuideMatcher: Sendable {
                     for id in ids.isEmpty ? [found.id] : ids { result[id, default: []].append(channel) }
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: found.id, method: found.method)
                 }
-                // A call sign the row names beats the provider's id unless the id is the same station.
                 let signAnswer: LiveTVGuideCallSignTable.Answer = shifted || facts.callSign == nil
                     ? .unknown : names.callSignAnswer(facts: facts, country: country())
                 let signStations: [String] = { if case .station(let ids) = signAnswer { return ids } else { return [] } }()
                 let signStation = signStations.first
-                // A placeholder id (`TS`) is no id; an id of another region, channel number or market's call sign is not trusted.
                 if let guideID = channel.guideID, !Self.foldedGuideID(guideID).isEmpty,
                    !LiveTVGuideStationIndex.isPlaceholderID(guideID),
                    !LiveTVGuideStationIndex.idContradictsName(id: guideID, facts: facts),
@@ -96,7 +155,6 @@ public struct LiveTVGuideMatcher: Sendable {
                    !shifted || LiveTVGuideStationIndex.isTimeShiftedStation(guideID) {
                     let ids = stations(for: guideID)
                     if let first = ids.first {
-                        // An exact name of the row's own country beats an id that names something else (`SKY KIDS` carrying `CBeebies`).
                         if !shifted, LiveTVGuideStationIndex.idUnrelatedToName(id: guideID, facts: facts),
                            let named = names.resolution(facts: facts, country: country(), language: language, exactOnly: true),
                            Self.foldedGuideID(named.id) != Self.foldedGuideID(first) {
@@ -111,13 +169,10 @@ public struct LiveTVGuideMatcher: Sendable {
                 }
                 if let signStation {
                     assign(.init(id: signStation, method: .displayName))
-                    // The station's other feeds of the same schedule (`@SD` after `@HD`): the reader takes the first with listings.
                     for other in signStations.dropFirst() { result[other, default: []].append(channel) }
                     continue
                 }
-                // The guide knows this call sign but not this subchannel or network: no name rule may overrule that.
                 if signAnswer == .refused { continue }
-                // A bare call sign the guide has (`KIRO 7 NEWS`): weaker evidence than a bracketed one, so it never overrules an id.
                 switch names.freeCallSignAnswer(facts: facts, country: country()) {
                 case .station(let ids):
                     assign(.init(id: ids[0], method: .displayName))
@@ -125,7 +180,6 @@ public struct LiveTVGuideMatcher: Sendable {
                     continue
                 case .refused, .unknown: break
                 }
-                // A call-sign-less US local affiliate naming a single network and unambiguous city (`US: ABC 7 HD [BUFFALO]`).
                 switch names.localMarketAnswer(facts: facts, country: country()) {
                 case .station(let ids):
                     assign(.init(id: ids[0], method: .displayName))
@@ -137,10 +191,8 @@ public struct LiveTVGuideMatcher: Sendable {
                 if LiveTVGuideStationIndex.isLocalWithoutCallSign(facts) { continue }
                 if let found = names.resolution(facts: facts, country: country(), language: language) { assign(found) }
             }
-            // The station snapshot only after every provider-id and name/call-sign decision, under the same safeguards.
             assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
                            identities: [:], spellings: spellings, result: &result, assignments: &assignments)
-            // Stem-only fallback when the playlist omits `@feed` and the guide has one non-`@Art`, non-shifted generic feed.
             assignUniqueBaseStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
                                      result: &result, assignments: &assignments)
             return (result.filter { !$0.value.isEmpty }, assignments)
@@ -162,7 +214,7 @@ public struct LiveTVGuideMatcher: Sendable {
             },
             by: \.0
         )
-        var result: [String: [LiveTVPrototypeChannel]] = [:]
+        var result: [String: [LiveTVChannel]] = [:]
         var assignments: [String: LiveTVGuideMatch] = [:]
         for channel in allChannels {
             if let id = overrides[channel.id], guideChannels[id] != nil {
@@ -210,22 +262,21 @@ public struct LiveTVGuideMatcher: Sendable {
             }
         }
 
-        // A broadcast station may be the ID's stem or a network's explicit affiliate.
-        // Use that identity only within its country, never a network or city-name guess.
         if provider == nil {
-            let stations = Dictionary(grouping: guideChannels.keys.compactMap { id in
-                broadcastStation(in: id).map { ($0, id) }
-            }, by: \.0)
+            let stations: [BroadcastStation: [String]] = preparedFallback?.broadcastStations
+                ?? Dictionary(grouping: guideChannels.keys.compactMap { id in
+                    Self.parseBroadcastStation(in: id).map { ($0, id) }
+                }, by: \.0).mapValues { $0.map(\.1) }
             for channel in channels where assignments[channel.id] == nil && overrides[channel.id] == nil {
                 guard identities[channel.id]?.provider == nil,
                       let playlistID = channel.guideID,
-                      let station = broadcastStation(in: playlistID),
+                      let station = Self.parseBroadcastStation(in: playlistID),
                       playlistID.split(separator: "@").last?.replacingOccurrences(of: "-", with: "") == station.callSign,
                       channel.name.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" })
                           .contains(where: { $0.replacingOccurrences(of: "-", with: "") == station.callSign }),
                       channel.name.range(of: #"\+\s*\d"#, options: .regularExpression) == nil,
                       let candidates = stations[station], candidates.count == 1,
-                      let guideID = candidates.first?.1,
+                      let guideID = candidates.first,
                       channel.country == nil || channel.country?.lowercased() == station.country,
                       shareOneIdentity(playlistIDs[playlistID]?.map(\.1) ?? []),
                       feedQualifiersAreCompatible(
@@ -238,8 +289,8 @@ public struct LiveTVGuideMatcher: Sendable {
             }
         }
 
+        let resolvedSpellings = preparedSpellings ?? preparedFallback?.spellings
         let matchedIDs = Set(result.values.flatMap { $0.map(\.id) })
-        // Prepare station names only when the requested set needs name matching.
         let unmatched = channels.filter {
             let identity = identities[$0.id]
             return !matchedIDs.contains($0.id) && overrides[$0.id] == nil
@@ -247,26 +298,38 @@ public struct LiveTVGuideMatcher: Sendable {
         }
         guard !unmatched.isEmpty else {
             assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
-                           identities: identities, result: &result, assignments: &assignments)
+                           identities: identities, spellings: resolvedSpellings, result: &result, assignments: &assignments)
             return (result.filter { !$0.value.isEmpty }, assignments)
         }
         let playlistNames = Dictionary(
             grouping: unmatched,
             by: { normalizedDisplayName($0.guideName ?? $0.name) }
         )
-        var guideNames: [String: [(id: String, name: String)]] = [:]
-        for (guideID, names) in guideChannels where result[guideID] == nil {
-            for name in names {
-                guideNames[normalizedDisplayName(name), default: []]
-                    .append((guideID, name))
+        let builtGuideNames: [String: [(id: String, name: String)]]?
+        if preparedFallback == nil {
+            var namesMap: [String: [(id: String, name: String)]] = [:]
+            for (guideID, names) in guideChannels where result[guideID] == nil {
+                for name in names {
+                    namesMap[normalizedDisplayName(name), default: []].append((guideID, name))
+                }
             }
+            builtGuideNames = namesMap
+        } else {
+            builtGuideNames = nil
         }
 
-        var candidates: [String: [LiveTVPrototypeChannel]] = [:]
+        var candidates: [String: [LiveTVChannel]] = [:]
         for (normalized, playlistMatches) in playlistNames {
-            guard !normalized.isEmpty, shareOneIdentity(playlistMatches),
-                  let guideMatches = guideNames[normalized],
-                  Set(guideMatches.map(\.id)).count == 1,
+            guard !normalized.isEmpty, shareOneIdentity(playlistMatches) else { continue }
+            let guideMatches: [(id: String, name: String)]
+            if let preparedFallback {
+                guard let raw = preparedFallback.guideNames[normalized] else { continue }
+                guideMatches = raw.filter { result[$0.id] == nil }
+            } else {
+                guard let raw = builtGuideNames?[normalized] else { continue }
+                guideMatches = raw
+            }
+            guard Set(guideMatches.map(\.id)).count == 1,
                   let guide = guideMatches.first,
                   playlistMatches.allSatisfy({ channel in
                       hasIndependentIdentityEvidence(channel: channel, guideID: guide.id, guideName: guide.name)
@@ -292,24 +355,20 @@ public struct LiveTVGuideMatcher: Sendable {
             }
         }
         assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
-                       identities: identities, result: &result, assignments: &assignments)
+                       identities: identities, spellings: resolvedSpellings, result: &result, assignments: &assignments)
         return (result.filter { !$0.value.isEmpty }, assignments)
     }
 
-    /// The bundled iptv-org identity, after every id, alias and name rule: a row still without a station takes the guide
-    /// station of its own iptv-org id (that feed's id, or the channel id when the row names no feed and the guide has one
-    /// spelling of it), else the station the iptv-org guide mapping names for the row's provider.
     private func assignStations(
-        channels: [LiveTVPrototypeChannel], guideChannels: [String: [String]], overrides: [String: String],
+        channels: [LiveTVChannel], guideChannels: [String: [String]], overrides: [String: String],
         identities: [String: LiveTVStreamIdentity], spellings preparedSpellings: [String: [String]]? = nil,
-        result: inout [String: [LiveTVPrototypeChannel]], assignments: inout [String: LiveTVGuideMatch]
+        result: inout [String: [LiveTVChannel]], assignments: inout [String: LiveTVGuideMatch]
     ) {
         let pending = channels.filter { assignments[$0.id] == nil && overrides[$0.id] == nil }
         guard !pending.isEmpty else { return }
         let guideSpellings = preparedSpellings ?? Self.spellings(of: guideChannels)
         let taken = Set(result.filter { !$0.value.isEmpty }.keys)
         for channel in pending {
-            // A row whose own id the guide carries was already judged by the id safeguards; a refusal stands.
             if let own = channel.guideID, !(guideSpellings[Self.foldedGuideID(own)] ?? []).isEmpty { continue }
             guard let station = stationDirectory.stationID(for: channel) else { continue }
             let exact = guideSpellings[Self.foldedGuideID(station.rawValue)] ?? []
@@ -322,14 +381,11 @@ public struct LiveTVGuideMatcher: Sendable {
                 let spellings = guideSpellings[Self.foldedGuideID(mapped)] ?? []
                 guideID = spellings.first(where: { $0 == mapped }) ?? spellings.first
             }
-            // The snapshot never overrules the matcher's id safeguards: an id the row's name contradicts (a sibling
-            // tail, another number, another call sign) stays untrusted, however iptv-org spells it.
             let facts = LiveTVGuideStationIndex.RowFacts(name: channel.guideName ?? channel.name, groups: channel.categories)
             if let guideID, LiveTVGuideStationIndex.idContradictsName(id: guideID, facts: facts)
                 || LiveTVGuideStationIndex.idCallSignDiffers(id: guideID, facts: facts)
                 || LiveTVGuideStationIndex.idIsSiblingOfName(id: guideID, facts: facts)
                 || (facts.shifted && !LiveTVGuideStationIndex.isTimeShiftedStation(guideID)) { continue }
-            // A station another row already reads by its own id or name keeps that row's identity rule.
             guard let guideID, !taken.contains(guideID) || result[guideID]?.contains(where: {
                 stationDirectory.stationID(for: $0)?.channelID.lowercased() == station.channelID.lowercased()
             }) == true else { continue }
@@ -338,12 +394,9 @@ public struct LiveTVGuideMatcher: Sendable {
         }
     }
 
-    /// Strictly after every existing rule: when a row's `guideID` omits `@feed` and exact lookup missed, match a unique
-    /// non-`@Art` guide station whose base ID before `@` equals `guideID` case-insensitively with a generic, matching-shift
-    /// feed qualifier and passing the matcher's ID safeguards.
     private func assignUniqueBaseStations(
-        channels: [LiveTVPrototypeChannel], guideChannels: [String: [String]], overrides: [String: String],
-        result: inout [String: [LiveTVPrototypeChannel]], assignments: inout [String: LiveTVGuideMatch]
+        channels: [LiveTVChannel], guideChannels: [String: [String]], overrides: [String: String],
+        result: inout [String: [LiveTVChannel]], assignments: inout [String: LiveTVGuideMatch]
     ) {
         let pending = channels.filter {
             guard assignments[$0.id] == nil, overrides[$0.id] == nil,
@@ -373,23 +426,11 @@ public struct LiveTVGuideMatcher: Sendable {
         }
     }
 
-    /// Artwork only: a numbered affiliate can share the network's own logo but never its listings.
-    /// Require the guide to supply the same image for the network and at least two distinct affiliates.
     func channelIcons(
-        channels: [LiveTVPrototypeChannel], names: [String: [String]], icons: [String: URL], trustsGuideIDs: Bool
+        channels: [LiveTVChannel], names: [String: [String]], icons: [String: URL], trustsGuideIDs: Bool
     ) throws -> [String: URL] {
         let matches = matching(channels: channels, guideChannels: names, trustsGuideIDs: trustsGuideIDs)
         var result = matches.assignments.compactMapValues { icons[$0.guideChannelID] }
-        // Different schedules may still have one unambiguous logo. Never infer a programme
-        // assignment from this index, and keep numbers, '+' and language words significant.
-        func artworkKey(_ title: String) -> String? {
-            let primary = LiveTVTMDbLogoMatcher.primaryKey(title)
-            let key = LiveTVGuideStationIndex.words(of: primary.replacingOccurrences(of: "+", with: " plus ")).joined()
-            guard key.count >= 2, key.contains(where: \.isLetter),
-                  !LiveTVGuideStationData.genericCategoryWords.contains(key),
-                  !(key.count == 2 && LiveTVGuideStationData.ambiguousShortArtworkKeys.contains(key)) else { return nil }
-            return key
-        }
         var titles: [String: Set<URL>] = [:]
         var titleKeysByCountry: [String: Set<String>] = [:]
         var hqTitles: [String: Set<URL>] = [:]
@@ -409,7 +450,7 @@ public struct LiveTVGuideMatcher: Sendable {
             let hqCountry = LiveTVGuideStationIndex.hqCountry(of: id)
             if country == "US" { markets.add(stem: stem.name, names: names[id] ?? [], icon: url) }
             for label in [stem.name] + (names[id] ?? []) {
-                if let title = artworkKey(label) {
+                if let title = Self.artworkKey(label) {
                     titles[country + title, default: []].insert(url)
                     titleKeysByCountry[country, default: []].insert(title)
                     if let hqCountry, hqCountry != country {
@@ -420,13 +461,11 @@ public struct LiveTVGuideMatcher: Sendable {
                     }
                 }
             }
-            // Count identifiable brands, not opaque station identifiers or the individual
-            // call signs sharing a national logo. Local station IDs often include dial numbers.
             if let network = LiveTVCallSignData.networks[key] {
                 brands[country + network, default: []].insert(url)
                 declaredBrands[url, default: []].insert(network)
             } else if LiveTVGuideStationIndex.callSign(ofStem: key) == nil,
-                      names[id]?.contains(where: { artworkKey($0) == key }) == true {
+                      names[id]?.contains(where: { Self.artworkKey($0) == key }) == true {
                 declaredBrands[url, default: []].insert(key)
             }
             for name in names[id] ?? [] {
@@ -442,97 +481,235 @@ public struct LiveTVGuideMatcher: Sendable {
                 affiliates[country + network, default: [:]][url, default: []].insert(sign.base)
             }
         }
-        var classifier = LiveTVLineupClassifier()
+        let sortedTitleKeysByCountry = titleKeysByCountry.mapValues { $0.sorted() }
+        let pass1BaseResult = result
+        let immutableTitles = titles
+        let immutableHQTitles = hqTitles
+        let immutableGlobalTitles = globalTitles
+        let immutableIconsByBaseID = iconsByBaseID
+        let immutableBrands = brands
+        let immutableAffiliates = affiliates
+        let immutableRegional = regional
+        let immutableMarkets = markets
+        let immutableDeclaredBrands = declaredBrands
+        let workers = min(6, ProcessInfo.processInfo.activeProcessorCount, channels.count / 2_048)
+
+        struct Pass1Chunk: Sendable {
+            var icons: [(id: String, url: URL)] = []
+            var marketAffiliates = Set<String>()
+            var ambiguousDomestic = Set<String>()
+            var resolvedCountries: [(id: String, country: String)] = []
+            var artworkKeys: [String?] = []
+            var cancelled = false
+        }
+
+        @Sendable func runPass1(range: Range<Int>) -> Pass1Chunk {
+            var chunk = Pass1Chunk()
+            chunk.artworkKeys = Array(repeating: nil, count: range.count)
+            var classifier = LiveTVLineupClassifier()
+            for (offset, index) in range.enumerated() {
+                if offset & 255 == 0, Task.isCancelled { chunk.cancelled = true; return chunk }
+                let row = channels[index]
+                guard pass1BaseResult[row.id] == nil else { continue }
+                if let affiliate = LiveTVMarketAffiliate(row.name) {
+                    chunk.marketAffiliates.insert(row.id)
+                    if row.eventSlot == nil, let icon = immutableMarkets.icon(for: affiliate),
+                       (immutableDeclaredBrands[icon] ?? []).isSubset(of: [affiliate.network]) {
+                        chunk.icons.append((row.id, icon))
+                    }
+                    continue
+                }
+                guard let country = LiveTVGuideStationIndex.country(of: row, classifier: &classifier) else { continue }
+                chunk.resolvedCountries.append((row.id, country))
+                let label = row.name
+                let title = Self.artworkKey(label)
+                chunk.artworkKeys[offset] = title
+                if let title, let candidates = immutableTitles[country + title] {
+                    if candidates.count == 1, let first = candidates.first {
+                        chunk.icons.append((row.id, first))
+                    } else {
+                        chunk.ambiguousDomestic.insert(row.id)
+                    }
+                    continue
+                }
+                guard row.eventSlot == nil, row.symbol != "radio", !label.contains("#") else { continue }
+                let facts = LiveTVGuideStationIndex.RowFacts(name: label, groups: row.categories)
+                guard !facts.shifted, !facts.repeatsGroupWord, facts.words.count >= 2 else { continue }
+                if country == "CA", let icon = immutableRegional.canadianIcon(for: label) {
+                    chunk.icons.append((row.id, icon))
+                    continue
+                }
+                guard !facts.words.dropFirst(2).contains(where: { $0.first?.isNumber == true }),
+                      !facts.words.contains(where: LiveTVGuideStationData.genericCategoryWords.contains),
+                      let network = LiveTVCallSignData.networks[facts.words[0]],
+                      let number = Int(facts.words[1]), (1...99).contains(number),
+                      LiveTVCallSignData.networks(inWords: facts.words).count == 1 else { continue }
+                if country == "US", let sign = facts.callSign, sign.full == sign.base,
+                   let local = immutableRegional.affiliateIcon(network: network, sign: sign.full) {
+                    chunk.icons.append((row.id, local))
+                    continue
+                }
+                let key = country + network
+                guard let urls = immutableBrands[key], urls.count == 1, let icon = urls.first,
+                      let signs = immutableAffiliates[key]?[icon], signs.count >= 2 else { continue }
+                if let sign = facts.callSign {
+                    guard sign.full == sign.base, signs.contains(sign.base) else { continue }
+                }
+                chunk.icons.append((row.id, icon))
+            }
+            return chunk
+        }
+
         var marketAffiliates = Set<String>()
         var ambiguousDomestic = Set<String>()
         var resolvedCountry: [String: String] = [:]
-        for row in channels where result[row.id] == nil {
-            try Task.checkCancellation()
-            if let affiliate = LiveTVMarketAffiliate(row.name) {
-                marketAffiliates.insert(row.id)
-                if row.eventSlot == nil, let icon = markets.icon(for: affiliate),
-                   (declaredBrands[icon] ?? []).isSubset(of: [affiliate.network]) {
-                    result[row.id] = icon
+        var cachedArtworkKeys = [String?](repeating: nil, count: channels.count)
+
+        if workers > 1 && channels.count >= 4_096 {
+            let chunkBox = OSAllocatedUnfairLock(initialState: [Pass1Chunk?](repeating: nil, count: workers))
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                let start = channels.count * worker / workers
+                let end = channels.count * (worker + 1) / workers
+                let chunk = runPass1(range: start..<end)
+                chunkBox.withLock { $0[worker] = chunk }
+            }
+            let chunks = chunkBox.withLock { $0 }
+            for (worker, maybeChunk) in chunks.enumerated() {
+                guard let chunk = maybeChunk else { continue }
+                if chunk.cancelled { throw CancellationError() }
+                let start = channels.count * worker / workers
+                for offset in chunk.artworkKeys.indices {
+                    cachedArtworkKeys[start + offset] = chunk.artworkKeys[offset]
                 }
-                continue
+                for id in chunk.marketAffiliates { marketAffiliates.insert(id) }
+                for id in chunk.ambiguousDomestic { ambiguousDomestic.insert(id) }
+                for (id, country) in chunk.resolvedCountries where resolvedCountry[id] == nil {
+                    resolvedCountry[id] = country
+                }
+                for (id, url) in chunk.icons where result[id] == nil {
+                    result[id] = url
+                }
             }
-            guard let country = LiveTVGuideStationIndex.country(of: row, classifier: &classifier) else { continue }
-            resolvedCountry[row.id] = country
-            let label = row.name
-            if let title = artworkKey(label), let candidates = titles[country + title] {
-                if candidates.count == 1 { result[row.id] = candidates.first } else { ambiguousDomestic.insert(row.id) }
-                continue
+        } else {
+            let chunk = runPass1(range: 0..<channels.count)
+            if chunk.cancelled { throw CancellationError() }
+            cachedArtworkKeys = chunk.artworkKeys
+            marketAffiliates = chunk.marketAffiliates
+            ambiguousDomestic = chunk.ambiguousDomestic
+            for (id, country) in chunk.resolvedCountries where resolvedCountry[id] == nil {
+                resolvedCountry[id] = country
             }
-            guard row.eventSlot == nil, row.symbol != "radio", !label.contains("#") else { continue }
-            let facts = LiveTVGuideStationIndex.RowFacts(name: label, groups: row.categories)
-            guard !facts.shifted, !facts.repeatsGroupWord, facts.words.count >= 2 else { continue }
-            if country == "CA", let icon = regional.canadianIcon(for: label) {
-                result[row.id] = icon
-                continue
+            for (id, url) in chunk.icons where result[id] == nil {
+                result[id] = url
             }
-            guard !facts.words.dropFirst(2).contains(where: { $0.first?.isNumber == true }),
-                  !facts.words.contains(where: LiveTVGuideStationData.genericCategoryWords.contains),
-                  let network = LiveTVCallSignData.networks[facts.words[0]],
-                  let number = Int(facts.words[1]), (1...99).contains(number),
-                  LiveTVCallSignData.networks(inWords: facts.words).count == 1 else { continue }
-            if country == "US", let sign = facts.callSign, sign.full == sign.base,
-               let local = regional.affiliateIcon(network: network, sign: sign.full) {
-                result[row.id] = local
-                continue
-            }
-            let key = country + network
-            guard let urls = brands[key], urls.count == 1, let icon = urls.first,
-                  let signs = affiliates[key]?[icon], signs.count >= 2 else { continue }
-            if let sign = facts.callSign {
-                guard sign.full == sign.base, signs.contains(sign.base) else { continue }
-            }
-            result[row.id] = icon
         }
-        // Secondary artwork-only fallbacks run strictly after every domestic match and never alter an existing result.
-        for row in channels where result[row.id] == nil && !marketAffiliates.contains(row.id) {
-            try Task.checkCancellation()
-            // A2: stem-only guide ID when playlist omits `@feed` (including `@Art` for artwork only).
-            if let guideID = row.guideID, !Self.foldedGuideID(guideID).isEmpty,
-               !guideID.contains("@"), !LiveTVGuideStationIndex.isPlaceholderID(guideID),
-               let candidates = iconsByBaseID[Self.foldedGuideID(guideID)], candidates.count == 1,
-               let targetID = candidates.first {
-                let facts = LiveTVGuideStationIndex.RowFacts(name: row.guideName ?? row.name, groups: row.categories)
-                if !LiveTVGuideStationIndex.idContradictsName(id: targetID, facts: facts),
-                   !LiveTVGuideStationIndex.idCallSignDiffers(id: targetID, facts: facts),
-                   !LiveTVGuideStationIndex.idIsSiblingOfName(id: targetID, facts: facts),
-                   facts.shifted == LiveTVGuideStationIndex.isTimeShiftedStation(targetID),
-                   let icon = icons[targetID] {
-                    result[row.id] = icon
+
+        try Task.checkCancellation()
+        let pass2BaseResult = result
+        let immutableMarketAffiliates = marketAffiliates
+        let immutableAmbiguousDomestic = ambiguousDomestic
+        let immutableResolvedCountry = resolvedCountry
+        let immutableCachedArtworkKeys = cachedArtworkKeys
+
+        struct Pass2Chunk: Sendable {
+            var icons: [(id: String, url: URL)] = []
+            var cancelled = false
+        }
+
+        @Sendable func runPass2(range: Range<Int>) -> Pass2Chunk {
+            var chunk = Pass2Chunk()
+            for (offset, index) in range.enumerated() {
+                if offset & 255 == 0, Task.isCancelled { chunk.cancelled = true; return chunk }
+                let row = channels[index]
+                guard pass2BaseResult[row.id] == nil, !immutableMarketAffiliates.contains(row.id) else { continue }
+                if let guideID = row.guideID, !Self.foldedGuideID(guideID).isEmpty,
+                   !guideID.contains("@"), !LiveTVGuideStationIndex.isPlaceholderID(guideID),
+                   let candidates = immutableIconsByBaseID[Self.foldedGuideID(guideID)], candidates.count == 1,
+                   let targetID = candidates.first {
+                    let facts = LiveTVGuideStationIndex.RowFacts(name: row.guideName ?? row.name, groups: row.categories)
+                    if !LiveTVGuideStationIndex.idContradictsName(id: targetID, facts: facts),
+                       !LiveTVGuideStationIndex.idCallSignDiffers(id: targetID, facts: facts),
+                       !LiveTVGuideStationIndex.idIsSiblingOfName(id: targetID, facts: facts),
+                       facts.shifted == LiveTVGuideStationIndex.isTimeShiftedStation(targetID),
+                       let icon = icons[targetID] {
+                        chunk.icons.append((row.id, icon))
+                        continue
+                    }
+                }
+                guard !immutableAmbiguousDomestic.contains(row.id),
+                      row.eventSlot == nil, row.symbol != "radio", !row.name.contains("#") else { continue }
+                let country = immutableResolvedCountry[row.id]
+                let title = country != nil ? immutableCachedArtworkKeys[index] : Self.artworkKey(row.name)
+                if let country, let title,
+                   let candidates = immutableHQTitles[country + title], candidates.count == 1,
+                   let first = candidates.first {
+                    chunk.icons.append((row.id, first))
                     continue
                 }
+                if country == "GB", let plus1Key = Self.ukRegionalPlus1ArtworkKey(row.name),
+                   let candidates = immutableTitles["GB" + plus1Key], candidates.count == 1,
+                   let first = candidates.first {
+                    chunk.icons.append((row.id, first))
+                    continue
+                }
+                if let title, Self.isEligibleForGlobalTitle(row.name, artworkKey: title) {
+                    let hasConflict = country.flatMap { sortedTitleKeysByCountry[$0] }.map {
+                        Self.hasPrefixConflict(title: title, in: $0)
+                    } ?? false
+                    if !hasConflict, let candidates = immutableGlobalTitles[title], candidates.count == 1,
+                       let first = candidates.first {
+                        chunk.icons.append((row.id, first))
+                    }
+                }
             }
-            guard !ambiguousDomestic.contains(row.id),
-                  row.eventSlot == nil, row.symbol != "radio", !row.name.contains("#") else { continue }
-            let title = artworkKey(row.name)
-            // A1: HQ country before `@feed` remapping (e.g. `.us@UK` remains eligible for `US` artwork).
-            if let country = resolvedCountry[row.id], let title,
-               let candidates = hqTitles[country + title], candidates.count == 1 {
-                result[row.id] = candidates.first
-                continue
+            return chunk
+        }
+
+        if workers > 1 && channels.count >= 4_096 {
+            let chunkBox = OSAllocatedUnfairLock(initialState: [Pass2Chunk?](repeating: nil, count: workers))
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                let start = channels.count * worker / workers
+                let end = channels.count * (worker + 1) / workers
+                let chunk = runPass2(range: start..<end)
+                chunkBox.withLock { $0[worker] = chunk }
             }
-            // A6: UK regional `+1` fallback stripping UK regional descriptors before `+1`.
-            if resolvedCountry[row.id] == "GB", let plus1Key = Self.ukRegionalPlus1ArtworkKey(row.name),
-               let candidates = titles["GB" + plus1Key], candidates.count == 1 {
-                result[row.id] = candidates.first
-                continue
+            for maybeChunk in chunkBox.withLock({ $0 }) {
+                guard let chunk = maybeChunk else { continue }
+                if chunk.cancelled { throw CancellationError() }
+                for (id, url) in chunk.icons where result[id] == nil {
+                    result[id] = url
+                }
             }
-            // A3: cross-country exact-title fallback for unambiguous non-generic titles when the destination country
-            // has no prefix-related sub-brand station (e.g. UK `Spark TV` must not cross into US beside `Spark TV Light & Love`).
-            if let title, Self.isEligibleForGlobalTitle(row.name, artworkKey: title),
-               !(resolvedCountry[row.id].flatMap { titleKeysByCountry[$0]?.contains { $0.hasPrefix(title) && $0 != title } } ?? false),
-               let candidates = globalTitles[title], candidates.count == 1 {
-                result[row.id] = candidates.first
+        } else {
+            let chunk = runPass2(range: 0..<channels.count)
+            if chunk.cancelled { throw CancellationError() }
+            for (id, url) in chunk.icons where result[id] == nil {
+                result[id] = url
             }
         }
         return result.filter { (declaredBrands[$0.value]?.count ?? 0) < LiveTVLogoPlaceholders.minimumBrandKeys }
     }
 
-    /// Rejects short and generic collapsed brand keys (e.g. `"HARD"`, `"ONE TV"`) from cross-country exact-title fallback.
+    static func hasPrefixConflict(title: String, in sortedKeys: [String]) -> Bool {
+        var low = 0
+        var high = sortedKeys.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if sortedKeys[mid] < title { low = mid + 1 } else { high = mid }
+        }
+        if low < sortedKeys.count && sortedKeys[low] == title { low += 1 }
+        return low < sortedKeys.count && sortedKeys[low].hasPrefix(title)
+    }
+
+    private static func artworkKey(_ title: String) -> String? {
+        let primary = LiveTVTMDbLogoMatcher.primaryKey(title)
+        let key = LiveTVGuideStationIndex.words(of: primary.replacingOccurrences(of: "+", with: " plus ")).joined()
+        guard key.count >= 2, key.contains(where: \.isLetter),
+              !LiveTVGuideStationData.genericCategoryWords.contains(key),
+              !(key.count == 2 && LiveTVGuideStationData.ambiguousShortArtworkKeys.contains(key)) else { return nil }
+        return key
+    }
+
     private static func isEligibleForGlobalTitle(_ label: String, artworkKey: String) -> Bool {
         guard artworkKey.count >= 4 else { return false }
         let collapsed = LiveTVTMDbLogoMatcher.collapsedKey(LiveTVTMDbLogoMatcher.primaryKey(label))
@@ -559,20 +736,17 @@ public struct LiveTVGuideMatcher: Sendable {
         return key
     }
 
-    /// Gives each matched channel the icon its guide declares for the matched guide channel.
-    /// `guideFor` names the guide that supplies a channel's programmes; no matching rule is involved.
     static func channels(
-        _ channels: [LiveTVPrototypeChannel],
-        withGuideIconsFrom guideFor: (LiveTVPrototypeChannel) -> LiveTVGuideImport?
-    ) -> [LiveTVPrototypeChannel] {
-        // Copy only when a channel gains an icon: an unchanged lineup keeps its storage, so comparing it later is immediate.
-        var result: [LiveTVPrototypeChannel]?
+        _ channels: [LiveTVChannel],
+        withGuideIconsFrom guideFor: (LiveTVChannel) -> LiveTVGuideImport?
+    ) -> [LiveTVChannel] {
+        var result: [LiveTVChannel]?
         for (index, channel) in channels.enumerated() {
             guard let guide = guideFor(channel), !guide.guideIcons.isEmpty,
                   let guideID = guide.matches[channel.id]?.guideChannelID,
                   let icon = guide.guideIcons[guideID], icon != channel.guideLogoURL else { continue }
             if result == nil { result = channels }
-            result?[index] = LiveTVPrototypeChannel(
+            result?[index] = LiveTVChannel(
                 id: channel.id, number: channel.number, name: channel.name, category: channel.category,
                 symbol: channel.symbol, accent: channel.accent, source: channel.source,
                 tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
@@ -581,13 +755,15 @@ public struct LiveTVGuideMatcher: Sendable {
                 playlistSourceID: channel.playlistSourceID, language: channel.language,
                 country: channel.country, groups: channel.groups,
                 plozzChannelMood: channel.plozzChannelMood, tags: channel.tags, eventSlot: channel.eventSlot,
-                guideLogoURL: icon, loopTitle: channel.loopTitle
+                guideLogoURL: icon, loopTitle: channel.loopTitle,
+                replayAvailability: channel.replayAvailability, providerNumber: channel.providerNumber,
+                isAdult: channel.isAdult
             )
         }
         return result ?? channels
     }
 
-    private struct BroadcastStation: Hashable {
+    fileprivate struct BroadcastStation: Hashable, Sendable {
         let country: String
         let callSign: String
     }
@@ -599,7 +775,7 @@ public struct LiveTVGuideMatcher: Sendable {
         pattern: #"^(?:[KW][A-Z]{3}(?:-?(?:DT|TV))?|C[A-Z]{2,4}-?(?:DT|TV))$"#
     )
 
-    private func broadcastStation(in identifier: String) -> BroadcastStation? {
+    private static func parseBroadcastStation(in identifier: String) -> BroadcastStation? {
         guard let expression = Self.broadcastID,
               let match = expression.firstMatch(in: identifier, range: NSRange(identifier.startIndex..., in: identifier)),
               let stemRange = Range(match.range(at: 1), in: identifier),
@@ -619,18 +795,17 @@ public struct LiveTVGuideMatcher: Sendable {
             guard stemStation == nil || stemStation == suffixStation else { return nil }
             station = suffixStation
         } else if let stemStation {
-            // An unknown suffix could be a language, territory, relay or shifted feed.
             guard suffix == nil || suffix.map(Self.resolutionQualifiers.contains) == true else { return nil }
             station = stemStation
         } else { return nil }
         return BroadcastStation(country: identifier[countryRange].lowercased(), callSign: station)
     }
 
-    private func shareOneIdentity(_ channels: [LiveTVPrototypeChannel]) -> Bool {
+    private func shareOneIdentity(_ channels: [LiveTVChannel]) -> Bool {
         guard !channels.isEmpty else { return false }
         guard channels.count != 1 else { return true }
         guard let guideID = channels.first?.guideID, !guideID.isEmpty else { return false }
-        func variantName(_ channel: LiveTVPrototypeChannel) -> String {
+        func variantName(_ channel: LiveTVChannel) -> String {
             normalizedDisplayName(channel.guideName ?? channel.name).replacingOccurrences(
                 of: #"\s+(?:uhd|fhd|hd|sd)$"#, with: "", options: .regularExpression
             )
@@ -643,7 +818,7 @@ public struct LiveTVGuideMatcher: Sendable {
     }
 
     private func hasIndependentIdentityEvidence(
-        channel: LiveTVPrototypeChannel, guideID: String, guideName: String
+        channel: LiveTVChannel, guideID: String, guideName: String
     ) -> Bool {
         if let callSign = affiliateCallSign(in: channel.guideID ?? ""),
            callSign == affiliateCallSign(in: guideID) { return true }
@@ -660,10 +835,9 @@ public struct LiveTVGuideMatcher: Sendable {
         return false
     }
 
-    /// Exact spellings win; alternatives are considered only if the reader found no rows.
     static func stationReads(
-        matches: [String: [LiveTVPrototypeChannel]], trustsGuideIDs: Bool
-    ) -> [(guideID: String, channels: [LiveTVPrototypeChannel])] {
+        matches: [String: [LiveTVChannel]], trustsGuideIDs: Bool
+    ) -> [(guideID: String, channels: [LiveTVChannel])] {
         let stations = matches.keys.sorted()
         if trustsGuideIDs {
             return stations.map { id in (id, (matches[id] ?? []).filter { $0.guideID == id }) }
@@ -672,7 +846,6 @@ public struct LiveTVGuideMatcher: Sendable {
         return stations.map { ($0, matches[$0] ?? []) }
     }
 
-    /// Station IDs grouped by their folded form; callers that look up repeatedly keep it.
     static func spellings(of guideChannels: [String: [String]]) -> [String: [String]] {
         Dictionary(grouping: guideChannels.keys.sorted(), by: foldedGuideID)
     }
@@ -692,7 +865,6 @@ public struct LiveTVGuideMatcher: Sendable {
         return id[id.index(after: at)...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "art"
     }
 
-    /// The same station names are normalised on every guide lookup; remember the answers.
     private static let normalizedNames = NormalizedNames()
 
     final class NormalizedNames: @unchecked Sendable {
@@ -712,6 +884,10 @@ public struct LiveTVGuideMatcher: Sendable {
     }
 
     public func normalizedDisplayName(_ input: String) -> String {
+        Self.normalizeDisplayName(input)
+    }
+
+    static func normalizeDisplayName(_ input: String) -> String {
         Self.normalizedNames.value(for: input, make: Self.normalize)
     }
 
@@ -845,8 +1021,6 @@ public struct LiveTVGuideMatcher: Sendable {
     }
 }
 
-/// Opt-in, versioned aliases for one verified playlist/guide pair. Generic user
-/// playlists never inherit aliases merely because a station name resembles one.
 public enum LiveTVGuideAliasSet: Equatable, Sendable {
     case iptvOrgToEPGShareUS2Version1
 }

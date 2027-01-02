@@ -1,12 +1,7 @@
 import CoreModels
 import Foundation
 
-/// Where one live start spent its time, as milliseconds only: no URLs, hosts or channel names.
-/// `selectedAt` is when the model took the channel; `addressAt` is when it handed the delivery
-/// address to the engine; the relay reports its root request's first-byte latency measured from that request's own start,
-/// which begins when the engine asks for the address, so it is never compared with the relay's age.
 struct LiveStartTiming {
-    /// Opaque correlation id for one start.
     let id: String
     private let selectedAt: TimeInterval
     private var addressAt: TimeInterval?
@@ -19,20 +14,16 @@ struct LiveStartTiming {
         self.id = id
     }
 
-    /// A request's first-byte latency on its own clock. `startedMilliseconds` is an offset from the
-    /// relay's creation, which can long precede the tune, so it is deliberately not added.
     static func requestFirstByteMilliseconds(of request: PlaybackDeliveryEvidence.Request?) -> Int? {
         request?.firstByteMilliseconds
     }
 
     var hasPresentedFirstFrame: Bool { firstFrameAt != nil }
 
-    /// The first address wins: a retry does not move the start of the address-to-byte span.
     mutating func markAddressResolved(at uptime: TimeInterval) {
         if addressAt == nil { addressAt = uptime }
     }
 
-    /// Returns the summary line the first time a frame is presented, otherwise nil.
     mutating func markFirstFrame(at uptime: TimeInterval, relayRequestFirstByteMilliseconds: Int?) -> String? { // l10n:content — LIVE_START log fields, not UI copy.
         guard firstFrameAt == nil else { return nil }
         firstFrameAt = uptime
@@ -51,7 +42,6 @@ struct LiveStartTiming {
             + " address→firstFrame=\(afterAddress)ms total=\(total)ms rebuffers=\(rebuffers)"
     }
 
-    /// Feeds the buffering state after the first frame. Returns a line when a stall ends.
     mutating func observeBuffering(_ isBuffering: Bool, at uptime: TimeInterval) -> String? { // l10n:content — LIVE_STALL log fields, not UI copy.
         guard firstFrameAt != nil else { return nil }
         if isBuffering {

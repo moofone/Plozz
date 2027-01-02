@@ -64,13 +64,13 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
     }
 
     func testExpiredLiveRedirectRenewsOnceAndDoesNotHideAnActualRefusal() async throws {
-        for status in [401, 403, 404, 410, 503] {
+        for status in [401, 403, 404, 407, 410, 503] {
             for allowsRenewal in [true, false] {
                 let expired = OSAllocatedUnfairLock(initialState: false)
                 let opens = OSAllocatedUnfairLock(initialState: 0)
                 let delivery = try IPTVTestHTTPServer { request in
                     XCTAssertFalse(request.lowercased().contains("x-provider-key:"))
-                    if request.contains("/session-1/"), expired.withLock({ $0 }) {
+                    if (request.contains("/session-1/") || (status == 407 && !allowsRenewal)), expired.withLock({ $0 }) {
                         return .init(status: status)
                     }
                     return .init(data: Data("""
@@ -85,7 +85,7 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
                 let source = try IPTVTestHTTPServer { request in
                     XCTAssertTrue(request.lowercased().contains("x-provider-key: fixture-key"))
                     let number = opens.withLock { $0 += 1; return $0 }
-                    if number > 1, !allowsRenewal { return .init(status: 403) }
+                    if number > 1, !allowsRenewal, status != 407 { return .init(status: 403) }
                     return .init(status: 302, headers: [
                         "Location": deliveryURL.appendingPathComponent("session-\(number)/live.m3u8").absoluteString
                     ])
@@ -103,11 +103,11 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
                 let shouldRenew = status != 503
                 XCTAssertEqual(
                     (response as? HTTPURLResponse)?.statusCode,
-                    shouldRenew ? (allowsRenewal ? 200 : 403) : 503
+                    shouldRenew ? (allowsRenewal ? 200 : status == 407 ? 407 : 403) : 503
                 )
                 XCTAssertEqual(opens.withLock { $0 }, shouldRenew ? 2 : 1)
                 let failure = PlaybackDeliveryFailure.state(for: url)
-                if shouldRenew, !allowsRenewal {
+                if shouldRenew, !allowsRenewal, status != 407 {
                     XCTAssertEqual(failure?.error, .unauthorized)
                     XCTAssertEqual(failure?.diagnostic?.httpStatus, 403)
                     _ = try await session.data(from: url)
@@ -169,6 +169,107 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         XCTAssertEqual(s3072, 200)
         let renewed = await panel.requestCount
         XCTAssertEqual(renewed, 2)
+    }
+
+    func testMultiPortalVODSeeksReuseRedirectedEdgeRenewOnExpiryAndClearOnFailover() async throws {
+        let lease1 = OSAllocatedUnfairLock(initialState: 0)
+        let expireLease1 = OSAllocatedUnfairLock(initialState: false)
+        let portal1Down = OSAllocatedUnfairLock(initialState: false)
+        let media1 = Data(repeating: 7, count: 4_096)
+        let media2 = Data(repeating: 9, count: 4_096)
+
+        let edge1 = try IPTVTestHTTPServer { request in
+            if portal1Down.withLock({ $0 }) { return .init(status: 500) }
+            if request.contains("/lease-1/"), expireLease1.withLock({ $0 }) { return .init(status: 500) }
+            XCTAssertFalse(request.lowercased().contains("x-provider-key:"))
+            return .init(data: media1, headers: ["Content-Type": "video/x-matroska"])
+        }
+        let edge1URL = try await edge1.start()
+        addTeardownBlock { await edge1.stop() }
+
+        let edge2 = try IPTVTestHTTPServer { request in
+            XCTAssertFalse(request.lowercased().contains("x-provider-key:"))
+            return .init(data: media2, headers: ["Content-Type": "video/x-matroska"])
+        }
+        let edge2URL = try await edge2.start()
+        addTeardownBlock { await edge2.stop() }
+
+        let portal1 = try IPTVTestHTTPServer { _ in
+            if portal1Down.withLock({ $0 }) { return .init(status: 502) }
+            let n = lease1.withLock { $0 += 1; return $0 }
+            return .init(status: 302, headers: [
+                "Location": edge1URL.appendingPathComponent("lease-\(n)/10.mkv").absoluteString
+            ])
+        }
+        let portal1Base = try await portal1.start()
+        addTeardownBlock { await portal1.stop() }
+
+        let portal2 = try IPTVTestHTTPServer { _ in
+            .init(status: 302, headers: [
+                "Location": edge2URL.appendingPathComponent("lease-b/10.mkv").absoluteString
+            ])
+        }
+        let portal2Base = try await portal2.start()
+        addTeardownBlock { await portal2.stop() }
+
+        let pool = IPTVPortalPool(portals: [portal1Base, portal2Base])
+        let proxy = try IPTVPlaybackProxy(
+            origin: portal1Base.appendingPathComponent("movie/u/p/10.mkv"),
+            headers: ["X-Provider-Key": "fixture-key"],
+            originPortal: portal1Base,
+            alternateOrigins: [.init(portal: portal2Base, url: portal2Base.appendingPathComponent("movie/u/p/10.mkv"))],
+            portalPool: pool,
+            content: .onDemand
+        )
+        addTeardownBlock { await proxy.stop() }
+        let url = try await proxy.start()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        func get(_ range: String) async throws -> (Int, Data) {
+            var request = URLRequest(url: url)
+            request.setValue(range, forHTTPHeaderField: "Range")
+            let (data, response) = try await session.data(for: request)
+            return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, data)
+        }
+
+        let (s0, d0) = try await get("bytes=0-")
+        XCTAssertEqual(s0, 200)
+        XCTAssertEqual(d0, media1)
+        let (s1, _) = try await get("bytes=1024-")
+        XCTAssertEqual(s1, 200)
+        let (s2, _) = try await get("bytes=2048-")
+        XCTAssertEqual(s2, 200)
+        let p1CountAfterSeeks = await portal1.requestCount
+        let p2CountAfterSeeks = await portal2.requestCount
+        XCTAssertEqual(p1CountAfterSeeks, 1, "Multi-portal VOD seeks must reuse resolvedFileURL instead of re-entering the panel.")
+        XCTAssertEqual(p2CountAfterSeeks, 0)
+
+        // Expiring edge1 renews once through portal1 without failing over to portal2.
+        expireLease1.withLock { $0 = true }
+        let (s3, d3) = try await get("bytes=3072-")
+        XCTAssertEqual(s3, 200)
+        XCTAssertEqual(d3, media1)
+        let p1AfterRenew = await portal1.requestCount
+        let p2AfterRenew = await portal2.requestCount
+        let activeAfterRenew = await pool.activePortal()
+        XCTAssertEqual(p1AfterRenew, 2)
+        XCTAssertEqual(p2AfterRenew, 0)
+        XCTAssertEqual(activeAfterRenew, portal1Base)
+
+        // When both edge1 and portal1 fail, proxy fails over to portal2, clears old resolvedFileURL, and caches edge2.
+        portal1Down.withLock { $0 = true }
+        let (s4, d4) = try await get("bytes=4096-")
+        XCTAssertEqual(s4, 200)
+        XCTAssertEqual(d4, media2)
+        let activeAfterFailover = await pool.activePortal()
+        XCTAssertEqual(activeAfterFailover, portal2Base)
+
+        let (s5, d5) = try await get("bytes=8192-")
+        XCTAssertEqual(s5, 200)
+        XCTAssertEqual(d5, media2)
+        let p2AfterFailoverSeeks = await portal2.requestCount
+        XCTAssertEqual(p2AfterFailoverSeeks, 1, "After portal promotion, subsequent seeks must reuse portal2's redirected edge.")
     }
 
     func testPlaybackRedirectsPreserveProviderURLsButNeverCrossOriginAccountHeaders() throws {
@@ -403,6 +504,26 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         XCTAssertEqual(received, 0)
     }
 
+    func testCorruptScalingListIsRejectedInsteadOfOverflowing() {
+        // High profile, then a delta_scale of Int32.max: 31 zeros, a one, and the suffix of ue(v) 4294967293.
+        let parts: [String] = [
+            "01100100", "00000000", "00101000", "1", "010", "1", "1", "0", "1", "1",
+            String(repeating: "0", count: 31), "1", String(repeating: "1", count: 29), "10",
+            String(repeating: "1", count: 64),
+        ]
+        let bits = parts.joined()
+        var payload: [UInt8] = []
+        var zeros = 0
+        for start in stride(from: 0, to: bits.count - 7, by: 8) {
+            let from = bits.index(bits.startIndex, offsetBy: start)
+            let byte = UInt8(bits[from..<bits.index(from, offsetBy: 8)], radix: 2)!
+            if zeros == 2, byte <= 3 { payload.append(3); zeros = 0 }
+            payload.append(byte)
+            zeros = byte == 0 ? zeros + 1 : 0
+        }
+        XCTAssertNil(IPTVStreamResolutionParser.parseH264SPS(payload))
+    }
+
     func testIPTVStreamResolutionParserDecodesH264HEVCMPEG2AndHLS() throws {
         // H.264 1920x1080 (with 1088 -> 1080 crop) inside 188-byte MPEG-TS.
         let h2641080 = Self.makeMPEGTS(nalUnits: [Self.makeH264SPS(width: 1920, height: 1080)], streamType: 0x1B)
@@ -565,11 +686,93 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         XCTAssertNil(deadResult.measuredHeight)
     }
 
+    /// Two channels: `busy.ts` answers with a plain-text refusal, `slow.ts` sends its headers after six seconds.
+    private func makeProbeProvider() async throws -> (IPTVProvider, IPTVTestHTTPServer) {
+        let address = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let server = try IPTVTestHTTPServer { request in
+            if request.contains("/channels.m3u"), let base = address.withLock({ $0 }) {
+                let playlist = """
+                #EXTM3U
+                #EXTINF:-1 tvg-id="slow",Slow
+                \(base.appendingPathComponent("slow.ts").absoluteString)
+                #EXTINF:-1 tvg-id="busy",Busy
+                \(base.appendingPathComponent("busy.ts").absoluteString)
+                """
+                return .init(data: Data(playlist.utf8), headers: ["Content-Type": "audio/x-mpegurl"])
+            }
+            if request.contains("/busy.ts") {
+                return .init(data: Data("Max connections reached".utf8), headers: ["Content-Type": "video/mp2t"])
+            }
+            return .init(status: 200, headers: ["Content-Type": "video/mp2t"], headerDelay: .seconds(6))
+        }
+        let url = try await server.start()
+        address.withLock { $0 = url }
+        addTeardownBlock { await server.stop() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iptv-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let session = try await IPTVProvider.signIn(
+            credential: try IPTVCredential(mode: .playlist, address: url.appendingPathComponent("channels.m3u")),
+            name: "Probe Fixture", deviceID: "fixture", cacheDirectory: directory
+        )
+        let provider = try IPTVProvider(context: ProviderResolutionContext(
+            session: session, accountID: "probe-account", credentialRevision: .init(),
+            localMediaContext: .init(accountID: "probe-account", profileID: "fixture", profileNamespace: nil)
+        ), cacheDirectory: directory)
+        addTeardownBlock { await provider.teardown() }
+        return (provider, server)
+    }
+
+    private func startSlowProbe(
+        _ provider: IPTVProvider, _ server: IPTVTestHTTPServer
+    ) async throws -> (id: String, probe: Task<ServerLiveTVChannelProbeResult, Error>) {
+        let channels = try await provider.liveTVChannels()
+        let id = try XCTUnwrap(channels.first { $0.name == "Slow" }?.id)
+        let before = await server.requestCount
+        let probe = Task { try await provider.probeLiveTVChannel(id: id) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await server.requestCount == before, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return (id, probe)
+    }
+
+    func testPlainTextRefusalIsNotAnOfflineChannel() async throws {
+        let (provider, _) = try await makeProbeProvider()
+        let channels = try await provider.liveTVChannels()
+        let id = try XCTUnwrap(channels.first { $0.name == "Busy" }?.id)
+        let result = try await provider.probeLiveTVChannel(id: id)
+        XCTAssertEqual(result.status, .uncertain)
+        XCTAssertFalse(result.reason.allowsScanHiding)
+    }
+
+    func testPlaybackStopsARunningChannelProbe() async throws {
+        let (provider, server) = try await makeProbeProvider()
+        let (id, probe) = try await startSlowProbe(provider, server)
+        let started = ContinuousClock.now
+        let lease = try await provider.openLiveTVChannel(id: id)
+        guard case .authenticatedHTTP(let locator) = lease.playbackSource else { return XCTFail("Expected private delivery.") }
+        _ = try await provider.resolveHTTPResource(locator)
+        let result = try await probe.value
+        XCTAssertEqual(result.status, .uncertain)
+        XCTAssertEqual(result.reason, .rateLimited)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(4))
+        await lease.close()
+    }
+
+    func testTeardownStopsARunningChannelProbe() async throws {
+        let (provider, server) = try await makeProbeProvider()
+        let (_, probe) = try await startSlowProbe(provider, server)
+        let started = ContinuousClock.now
+        await provider.teardown()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(4))
+        if case .success = await probe.result { XCTFail("A torn-down provider has no probe result.") }
+    }
+
     func testRedirectedEdge407RetriesOriginOnceWithoutRetryingDirectOrigin407() async throws {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
 
-        // Edge returns 407 on the first 302 target, then 200 on the retry target.
         let badEdge = try IPTVTestHTTPServer { _ in .init(status: 407) }
         let badEdgeURL = try await badEdge.start()
         addTeardownBlock { await badEdge.stop() }
@@ -595,7 +798,6 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         XCTAssertEqual(sourceOpens.withLock { $0 }, 2)
         await proxy.stop()
 
-        // A 407 from the origin itself (no redirect) must not retry.
         let directOpens = OSAllocatedUnfairLock(initialState: 0)
         let direct407 = try IPTVTestHTTPServer { _ in
             directOpens.withLock { $0 += 1 }
@@ -610,6 +812,36 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         XCTAssertEqual((directResponse as? HTTPURLResponse)?.statusCode, 407)
         XCTAssertEqual(directOpens.withLock { $0 }, 1)
         await directProxy.stop()
+
+        let repeatedOpens = OSAllocatedUnfairLock(initialState: 0)
+        let repeatedSource = try IPTVTestHTTPServer { _ in
+            repeatedOpens.withLock { $0 += 1 }
+            return .init(status: 302, headers: ["Location": badEdgeURL.appendingPathComponent("live.ts").absoluteString])
+        }
+        let repeatedOrigin = try await repeatedSource.start().appendingPathComponent("live.ts")
+        addTeardownBlock { await repeatedSource.stop() }
+        let repeatedProxy = try IPTVPlaybackProxy(origin: repeatedOrigin, headers: [:], content: .live)
+        addTeardownBlock { await repeatedProxy.stop() }
+        let repeatedURL = try await repeatedProxy.start()
+        let (_, repeatedResponse) = try await session.data(from: repeatedURL)
+        XCTAssertEqual((repeatedResponse as? HTTPURLResponse)?.statusCode, 407)
+        XCTAssertEqual(repeatedOpens.withLock { $0 }, 2)
+        await repeatedProxy.stop()
+
+        let vodOpens = OSAllocatedUnfairLock(initialState: 0)
+        let vodSource = try IPTVTestHTTPServer { _ in
+            vodOpens.withLock { $0 += 1 }
+            return .init(status: 302, headers: ["Location": badEdgeURL.appendingPathComponent("movie.mp4").absoluteString])
+        }
+        let vodOrigin = try await vodSource.start().appendingPathComponent("movie.mp4")
+        addTeardownBlock { await vodSource.stop() }
+        let vodProxy = try IPTVPlaybackProxy(origin: vodOrigin, headers: [:], content: .onDemand)
+        addTeardownBlock { await vodProxy.stop() }
+        let vodURL = try await vodProxy.start()
+        let (_, vodResponse) = try await session.data(from: vodURL)
+        XCTAssertEqual((vodResponse as? HTTPURLResponse)?.statusCode, 407)
+        XCTAssertEqual(vodOpens.withLock { $0 }, 1)
+        await vodProxy.stop()
     }
 
     // MARK: - Bitstream fixture builders (PAT + PMT + PES + SPS)

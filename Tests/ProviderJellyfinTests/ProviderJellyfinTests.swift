@@ -44,6 +44,15 @@ private struct RecencyCancellationHTTPClient: HTTPClient {
 }
 
 final class JellyfinDeviceProfileTests: XCTestCase {
+    func testDeviceNameCannotSplitTheAuthorizationHeader() {
+        let device = "Renée's iPad, \"A+B\" 100%\r\n"
+        let header = JellyfinDeviceProfile(device: device, deviceID: "DID").authorizationHeaderValue()
+        let fields = header.components(separatedBy: ", ")
+        XCTAssertEqual(fields.count, 4)
+        XCTAssertEqual(fields[1].removingPercentEncoding, "Device=\"\(device)\"")
+        XCTAssertTrue(header.utf8.allSatisfy { (32...126).contains($0) })
+    }
+
     func testAuthorizationHeaderFormat() {
         let profile = JellyfinDeviceProfile(client: "Plozz", device: "Apple TV", deviceID: "DID", version: "1.0")
         let header = profile.authorizationHeaderValue()
@@ -72,6 +81,15 @@ final class JellyfinTicksTests: XCTestCase {
 }
 
 final class JellyfinProviderMappingTests: XCTestCase {
+    func testServerDatesPreserveMillisecondsAndTimeZone() throws {
+        let plain = try XCTUnwrap(JellyfinProvider.parseDate("2026-03-03T08:00:00Z"))
+        for raw in ["2026-03-03T08:00:00.1239876Z", "2026-03-03T10:00:00.123+02:00"] {
+            let parsed = try XCTUnwrap(JellyfinProvider.parseDate(raw))
+            XCTAssertEqual(parsed.timeIntervalSince(plain), 0.123, accuracy: 0.000001)
+        }
+        XCTAssertNil(JellyfinProvider.parseDate("not-a-date"))
+    }
+
     func testGroupedLatestSortsTelevisionCardsByShowWithoutChangingTheirIdentity() async throws {
         for kind in [ProviderKind.jellyfin, .emby] {
             var session = makeSession()
@@ -251,6 +269,64 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(stub.sentPaths.count, 1, "Existing listing response must supply all counts")
     }
 
+    func testSeriesBadgesSubtractOnlyVerifiedSpecialsAndKeepSeasonCounts() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/Items", requiring: [
+            .init(name: "UserId", value: "u1"), .init(name: "IndexNumber", value: "0"),
+            .init(name: "IncludeItemTypes", value: "Season")
+        ], json: """
+        {"TotalRecordCount":4,"Items":[
+          {"Id":"a","Type":"Season","IndexNumber":0,"SeriesId":"done"},
+          {"Id":"b","Type":"Season","IndexNumber":0,"ParentId":"partial"},
+          {"Id":"c","Type":"Season","IndexNumber":0,"SeriesId":"only"},
+          {"Id":"d","Type":"Season","IndexNumber":0,"SeriesId":"stale"}]}
+        """)
+        stub.stub(pathSuffix: "/Users/u1/Items", requiring: [.init(name: "Ids", value: "a,b,c,d")], json: """
+        {"Items":[
+          {"Id":"a","Type":"Season","IndexNumber":0,"SeriesId":"done","RecursiveItemCount":3,"UserData":{"UnplayedItemCount":2}},
+          {"Id":"b","Type":"Season","IndexNumber":0,"ParentId":"partial","RecursiveItemCount":3,"UserData":{"UnplayedItemCount":2}},
+          {"Id":"c","Type":"Season","IndexNumber":0,"SeriesId":"only","RecursiveItemCount":3,"UserData":{"UnplayedItemCount":2}},
+          {"Id":"d","Type":"Season","IndexNumber":0,"SeriesId":"stale","RecursiveItemCount":3,"UserData":{"UnplayedItemCount":2}}]}
+        """)
+        stub.stub(pathSuffix: "/Users/u1/Items/Latest", json: """
+        [{"Id":"done","Type":"Series","RecursiveItemCount":13,"UserData":{"UnplayedItemCount":2}},
+         {"Id":"partial","Type":"Series","RecursiveItemCount":13,"UserData":{"UnplayedItemCount":6}},
+         {"Id":"only","Type":"Series","RecursiveItemCount":3,"UserData":{"UnplayedItemCount":2}},
+         {"Id":"stale","Type":"Series","RecursiveItemCount":13,"UserData":{"UnplayedItemCount":1}},
+         {"Id":"a","Type":"Season","IndexNumber":0,"UserData":{"UnplayedItemCount":2}}]
+        """)
+        let provider = JellyfinProvider(session: makeSession(), http: stub)
+        _ = try await HomeRecommendationScope.$isPreparingHero.withValue(true) {
+            try await provider.latest(limit: 5)
+        }
+        XCTAssertEqual(stub.sentPaths, ["/Users/u1/Items/Latest"], "Artwork warming must not wait for badge reads.")
+        XCTAssertFalse(stub.sentQueryItems[0].contains { $0.name == "Fields" && $0.value?.contains("RecursiveItemCount") == true })
+        let items = try await provider.latest(limit: 5)
+        XCTAssertTrue(stub.sentQueryItems[1].contains { $0.name == "Fields" && $0.value?.contains("RecursiveItemCount") == true })
+        XCTAssertEqual(items.map(\.unwatchedEpisodeCount), [0, 4, 2, 1, 2])
+        XCTAssertEqual(items.map(\.isPlayed), [true, false, false, false, false])
+        XCTAssertEqual(items[1].playedPercentage, 0.6)
+        _ = try await provider.latest(limit: 5)
+        XCTAssertEqual(stub.sentPaths.filter { $0 == "/Items" }.count, 1)
+        XCTAssertEqual(stub.sentPaths.filter { $0 == "/Users/u1/Items" }.count, 2)
+    }
+
+    func testEmbyKeepsNativeRegularCountAndJellyfinPropagatesViewerDenial() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/Users/u1/Items/Latest", json: """
+        [{"Id":"show","Type":"Series","RecursiveItemCount":10,"UserData":{"UnplayedItemCount":1}}]
+        """)
+        stub.stub(pathSuffix: "/Items", json: "{}", status: 403)
+        let emby = JellyfinProvider(session: makeSession(provider: .emby), http: stub)
+        let items = try await emby.latest(limit: 1)
+        XCTAssertEqual(items.first?.unwatchedEpisodeCount, 1)
+        XCTAssertEqual(stub.sentPaths.count, 1)
+        do {
+            _ = try await JellyfinProvider(session: makeSession(), http: stub).latest(limit: 1)
+            XCTFail("A denied viewer must not receive a stale card")
+        } catch AppError.unauthorized {}
+    }
+
     private func makeSession(
         baseURL: URL = URL(string: "http://host:8096")!,
         token: String = "TOKEN",
@@ -375,10 +451,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testImageURLsIncludeCacheBustingTag() async throws {
-        // When the server advertises an image tag (a content hash that changes
-        // whenever the art changes), Plozz must include it in the image URL so a
-        // client-side cache busts when art is replaced server-side. Without the
-        // tag, the URL never changes and stale art keeps showing.
+        // Artwork replacement must change the URL through the revision tag to invalidate
+        // cached images.
         let stub = StubHTTPClient()
         stub.stubPresentation("i1", json: """
         {"Id":"i1","Name":"Hero","Type":"Movie",
@@ -398,8 +472,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testImageURLOmitsTagWhenServerAdvertisesNone() async throws {
-        // No advertised tag -> no tag query item (and the gated art fields stay nil
-        // so the fallback chain runs instead of pointing at a guaranteed 404).
+        // Without an advertised tag, leave gated art nil so fallback can run rather than
+        // requesting a missing image.
         let stub = StubHTTPClient()
         stub.stubPresentation("i2", json: """
         {"Id":"i2","Name":"NoArt","Type":"Movie"}
@@ -506,12 +580,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testContinueWatchingStampsNextUpWithSeriesLastPlayedDate() async throws {
-        // A just-finished show surfaces ONLY in NextUp (its next episode), after the
-        // whole Resume block, and its episode carries no LastPlayedDate. Without the
-        // series-recency stamp it has no timestamp and sinks to the bottom of a
-        // merged Continue Watching row — the "doesn't reflect what I watched last"
-        // bug. The provider must stamp it with its SERIES' LastPlayedDate (when the
-        // previous episode was watched) so it sorts by real recency.
+        // A finished show's next episode has no play timestamp. Its series date supplies
+        // recency across merged feeds.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"resume1","Name":"In Progress","Type":"Movie",
@@ -521,8 +591,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         {"Items":[{"Id":"next1","Name":"Episode 6","Type":"Episode","SeriesId":"series-x",
         "IndexNumber":6,"UserData":{"Played":false}}],"TotalRecordCount":1}
         """)
-        // recentlyWatchedSeries → GET /Users/u1/Items (Series). Suffix "/Items"
-        // never collides with "/Items/Resume".
         stub.stub(pathSuffix: "/Users/u1/Items", json: """
         {"Items":[{"Id":"series-x","Name":"My Show","Type":"Series",
         "UserData":{"Played":false,"LastPlayedDate":"2026-06-15T10:00:00Z"}}],"TotalRecordCount":1}
@@ -547,9 +615,7 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testContinueWatchingLeavesInProgressTimestampUntouchedBySeriesStamp() async throws {
-        // The stamp is scoped to untimestamped NextUp suggestions: an in-progress
-        // episode already carrying its own LastPlayedDate must NOT be overwritten by
-        // its series' (possibly different) date.
+        // A real episode play timestamp takes precedence over the series date.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"ep5","Name":"Episode 5","Type":"Episode","SeriesId":"series-x",
@@ -574,8 +640,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testContinueWatchingDegradesToResumeWhenNextUpFails() async throws {
-        // /Shows/NextUp is intentionally not stubbed -> StubHTTPClient throws notFound.
-        // The provider logs that endpoint failure and preserves Resume.
+        // Leave Next Up unstubbed to simulate a missing endpoint while Resume still
+        // succeeds.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"resume1","Name":"In Progress","Type":"Movie",
@@ -588,13 +654,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
                        "A NextUp failure must degrade to resume-only, never break Continue Watching")
     }
 
-    /// r6-jf-precap regression: Resume alone fills `limit`, and a just-finished
-    /// show surfaces only in NextUp (its next episode, untimestamped). The old code
-    /// capped `(resume + nextUp)` to `limit` BEFORE stamping series recency, so that
-    /// NextUp episode was dropped even though — once stamped — it's the single most
-    /// recently watched thing. The provider must stamp first, order by effective
-    /// recency, then cap, so the stamped NextUp survives and the oldest Resume item
-    /// is the one dropped.
+    /// Resume alone fills the limit. Stamp and rank Next Up before capping so it can displace
+    /// older progress.
     func testContinueWatchingStampedNextUpSurvivesCapOverOlderResume() async throws {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
@@ -609,7 +670,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         {"Items":[{"Id":"next1","Name":"Episode 6","Type":"Episode","SeriesId":"series-x",
         "IndexNumber":6,"UserData":{"Played":false}}],"TotalRecordCount":1}
         """)
-        // Series was watched most recently of all — newer than either Resume item.
         stub.stub(pathSuffix: "/Users/u1/Items", json: """
         {"Items":[{"Id":"series-x","Name":"My Show","Type":"Series",
         "UserData":{"Played":false,"LastPlayedDate":"2026-06-15T10:00:00Z"}}],"TotalRecordCount":1}
@@ -927,8 +987,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(url?.absoluteString, "http://host:8096/Items/i1/Images/Primary?maxWidth=400")
     }
 
-    /// The first backdrop keeps the bare path it has always used, so every URL
-    /// already built — and anything cached under it — stays byte-identical.
     func testFirstBackdropKeepsTheBarePath() async throws {
         let items = try await backdropItems(tags: #"["tagA","tagB"]"#)
         let home = items[0].artworkReferences(for: .homeHero)
@@ -938,9 +996,7 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(url.path, "/Items/m1/Images/Backdrop", "index 0 must not gain a path segment")
     }
 
-    /// The second backdrop is addressed by INDEX in the path. `tag` alone does not
-    /// select it — the server reads the tag for cache validation and still returns
-    /// index 0, which is how both screens ended up drawing the same picture.
+    /// The path index selects the backdrop. A revision tag alone still returns image zero.
     func testSecondBackdropIsAddressedByIndexInThePath() async throws {
         let items = try await backdropItems(tags: #"["tagA","tagB"]"#)
         let detail = items[0].artworkReferences(for: .detailBackdrop)
@@ -951,7 +1007,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertTrue(url.absoluteString.contains("tag=tagB"), "got \(url)")
     }
 
-    /// The whole point: the two screens no longer resolve to the same image.
     func testHomeAndDetailResolveToDifferentBackdrops() async throws {
         let items = try await backdropItems(tags: #"["tagA","tagB"]"#)
         let home = items[0].artworkReferences(for: .homeHero).first
@@ -961,8 +1016,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertNotEqual(home, detail)
     }
 
-    /// One backdrop means there is no second image to show. The detail page falls
-    /// back to the shared one rather than being given an index that would 404.
     func testASingleBackdropAddsNoDetailSelection() async throws {
         let items = try await backdropItems(tags: #"["tagA"]"#)
         XCTAssertTrue(
@@ -976,7 +1029,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(url.path, "/Items/m1/Images/Backdrop")
     }
 
-    /// An item with no backdrops at all is unaffected.
     func testNoBackdropsAddsNoDetailSelection() async throws {
         let items = try await backdropItems(tags: "[]")
         XCTAssertTrue(items[0].artworkSelections.isEmpty)
@@ -995,6 +1047,17 @@ final class JellyfinProviderMappingTests: XCTestCase {
                     }
                     XCTAssertEqual(thumb.path, "/Items/m1/Images/Thumb")
                     XCTAssertTrue(thumb.absoluteString.contains("maxWidth=3840"))
+                    if tags.contains("tagA") {
+                        for preference in ArtworkPreference.allCases {
+                            let detail = ArtworkSettings(preference: preference)
+                                .artworkReferences(for: item, placement: .detailBackdrop, in: .details)
+                            XCTAssertFalse(detail.contains(.remote(thumb)))
+                            guard case .remote(let hero)? = detail.first else { return XCTFail("Missing backdrop") }
+                            XCTAssertTrue(hero.absoluteString.contains("maxWidth=3840"))
+                            let alternate = tags.contains("tagB") && preference != .library
+                            XCTAssertEqual(hero.path, alternate ? "/Items/m1/Images/Backdrop/1" : "/Items/m1/Images/Backdrop")
+                        }
+                    }
                     if tags.contains("tagB") {
                         guard case .remote(let home)? = item.artworkReferences(for: .homeHero).first else {
                             return XCTFail("Expected the existing first backdrop")
@@ -1061,7 +1124,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(query.first(where: { $0.name == "StartIndex" })?.value, "60")
         XCTAssertEqual(query.first(where: { $0.name == "Limit" })?.value, "60")
         XCTAssertEqual(query.first(where: { $0.name == "SortBy" })?.value, "SortName")
-        // Movie libraries use the fast recursive/indexed query path.
         XCTAssertEqual(query.first(where: { $0.name == "Recursive" })?.value, "true")
         XCTAssertEqual(query.first(where: { $0.name == "IncludeItemTypes" })?.value, "Movie")
     }
@@ -1315,7 +1377,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
                 expected[direction],
                 "SortOrder mapping for \(direction)"
             )
-            // The chosen field must still be carried alongside the direction.
             XCTAssertEqual(query.first(where: { $0.name == "SortBy" })?.value, "PremiereDate")
         }
     }
@@ -1338,7 +1399,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(results[1].providerIDs["Tmdb"], "225634")
 
         let query = try XCTUnwrap(stub.queryItems(forPathSuffix: "/Users/u1/Items"))
-        // Whitespace is trimmed before the request is issued.
         XCTAssertEqual(query.first(where: { $0.name == "searchTerm" })?.value, "dune")
         XCTAssertEqual(query.first(where: { $0.name == "Recursive" })?.value, "true")
         XCTAssertEqual(query.first(where: { $0.name == "IncludeItemTypes" })?.value, "Movie,Series,Episode")
@@ -1353,9 +1413,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
     }
 
     func testSearchMapsOriginalTitleAndRequestsItInFields() async throws {
-        // Problem B: a foreign film whose display Name is localised but whose
-        // OriginalTitle is the other server's title. The mapping must carry
-        // OriginalTitle, and the search request must ask for it.
+        // A localized name can differ from another server's title. Request and retain
+        // OriginalTitle for matching.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items", json: """
         {"Items":[
@@ -1466,10 +1525,8 @@ final class JellyfinProviderMappingTests: XCTestCase {
 
         let critic = item.ratings.first { $0.source == .rottenTomatoes }
         XCTAssertEqual(critic?.value, 74)
-        // Percent, not out-of-hundred: only one provider in Jellyfin's source
-        // writes CriticRating, and it copies the entry named "Rotten Tomatoes"
-        // from OMDb — the Tomatometer, which is a percentage of positive reviews.
-        // It must therefore read "74%" and not "74/100".
+        // The Tomatometer measures the percentage of positive reviews, not points out of
+        // 100.
         XCTAssertEqual(critic?.scale, .percent)
         XCTAssertEqual(critic?.displayValue, "74%")
         XCTAssertFalse(item.ratings.contains { $0.source == .critic })
@@ -1494,6 +1551,96 @@ final class JellyfinProviderMappingTests: XCTestCase {
             XCTAssertEqual(page.totalCount, 202)
             XCTAssertFalse(page.hasMore)
         }
+    }
+
+    func testPlaybackNeighborsUseTheSeasonRosterNotFutureFolderEntries() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/Users/u1/Items", json: """
+        {"Items":[{"Id":"two","Type":"Episode","IndexNumber":2},
+            {"Id":"three","Type":"Episode","IndexNumber":3,"LocationType":"FileSystem","PlayAccess":"Full"}]}
+        """)
+        stub.stub(pathSuffix: "/Shows/show/Episodes", requiring: [
+            .init(name: "SeasonId", value: "season"), .init(name: "IsMissing", value: "false")
+        ], json: """
+        {"Items":[{"Id":"one","Type":"Episode","IndexNumber":1},
+            {"Id":"two","Type":"Episode","IndexNumber":2}]}
+        """)
+        let provider = JellyfinProvider(session: makeSession(), http: stub)
+        let current = MediaItem(id: "two", title: "Two", kind: .episode, seriesID: "show", seasonID: "season")
+        let pair = try await EpisodeSequence.playbackNeighbors(of: current.taggingSource("account"), from: provider)
+        XCTAssertEqual(pair.previous?.id, "one")
+        XCTAssertEqual(pair.previous?.sourceAccountID, "account")
+        XCTAssertNil(pair.next)
+        XCTAssertEqual(stub.sentQueryItems.count, 1)
+    }
+
+    func testPlayerDoesNotOfferEarlyDatedFinaleUntilVerified() async throws {
+        let now = Date()
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        let day = yesterday.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        let current = MediaItem(id: "nine", title: "Nine", kind: .episode, seriesID: "show", seasonID: "season")
+        for verified in [false, true] {
+            let stub = StubHTTPClient()
+            stub.stub(pathSuffix: "/Shows/show/Episodes", json: """
+            {"Items":[{"Id":"nine","Type":"Episode","ParentIndexNumber":2,"IndexNumber":9},
+                {"Id":"ten","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":10,
+                 "LocationType":"FileSystem","PlayAccess":"Full","PremiereDate":"\(day)T00:00:00Z",
+                 "Remux":{"StremioId":"tt1234567:2:10","HasVerifiedSource":\(verified)}}]}
+            """)
+            let provider = JellyfinProvider(session: makeSession(), http: stub, catalogSchedule: { _, refresh in
+                XCTAssertTrue(refresh)
+                return [UpcomingEpisode(seriesIdentity: .external(source: "imdb", value: "tt1234567"),
+                                        seasonNumber: 2, episodeNumber: 10, airDate: now.addingTimeInterval(3600),
+                                        datePrecision: .dateAndTime, source: .tvmaze, refreshedAt: now)]
+            })
+            let pair = try await EpisodeSequence.playbackNeighbors(of: current, from: provider)
+            XCTAssertEqual(pair.next?.id, verified ? "ten" : nil)
+        }
+    }
+
+    func testCatalogEpisodesUseScheduleOnDetailButHomeTrustsServerHistory() async throws {
+        let stub = StubHTTPClient()
+        let day = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        let future = Date.now.addingTimeInterval(3600)
+        let listing = """
+        {"Items":[
+            {"Id":"ordinary","Type":"Episode","IndexNumber":1,"LocationType":"FileSystem","PremiereDate":"2099-01-01T00:00:00Z"},
+            {"Id":"early","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":2,
+             "Remux":{"HasVerifiedSource":true,"StremioId":"tt1234567:2:2"},"PremiereDate":"2099-01-01T00:00:00Z"},
+            {"Id":"boundary","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":3,
+             "LocationType":"FileSystem","PlayAccess":"Full","Remux":{"StremioId":"tt1234567:2:3"},"PremiereDate":"\(day)T00:00:00Z"},
+            {"Id":"future","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":4,
+             "LocationType":"Virtual","IsPlaceHolder":true,"PlayAccess":"None","Remux":{"HasVerifiedSource":false},"PremiereDate":"2099-01-02T00:00:00Z"},
+            {"Id":"released","Type":"Episode","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":5,
+             "Remux":{"HasVerifiedSource":false},"PremiereDate":"2020-01-01T00:00:00Z"}
+        ]}
+        """
+        stub.stub(pathSuffix: "/Shows/show/Episodes", json: listing)
+        stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: #"{"Items":[]}"#)
+        stub.stub(pathSuffix: "/Shows/NextUp", json: listing)
+        let provider = JellyfinProvider(session: makeSession(), http: stub, catalogSchedule: { series, _ in
+            XCTAssertEqual(series.providerID(.imdb), "tt1234567")
+            return [2, 3].map {
+                UpcomingEpisode(seriesIdentity: .external(source: "imdb", value: "tt1234567"),
+                                seasonNumber: 2, episodeNumber: $0, airDate: future,
+                                datePrecision: .dateAndTime, source: .tvmaze, refreshedAt: .now)
+            }
+        })
+        stub.stub(pathSuffix: "/Views", json: #"{"Items":[{"Id":"tv","CollectionType":"tvshows","Remux":{}}]}"#)
+        stub.stub(pathSuffix: "/Items", json: #"{"Items":[],"TotalRecordCount":0}"#)
+        _ = try await provider.libraries()
+        let rows = try await provider.episodeListing(containerID: "s2", seriesID: "show")
+        XCTAssertFalse(try XCTUnwrap(stub.sentQueryItems.last).contains { $0.name == "IsMissing" })
+        XCTAssertEqual(rows.items.map(\.id), ["ordinary", "early", "released"])
+        XCTAssertEqual(rows.upcoming.compactMap(\.episodeNumber), [3, 4])
+        XCTAssertEqual(rows.upcoming.first?.airDate, future)
+        XCTAssertEqual(rows.upcoming.last?.datePrecision, .dateOnly)
+        let history = try await provider.continueWatching(limit: 10, includeSeriesRecency: false)
+        XCTAssertEqual(Set(history.map(\.id)), ["ordinary", "early", "boundary", "released"])
+        let next = try await provider.homeNextUp(libraryID: "tv", limit: 10)
+        XCTAssertFalse(next.contains { $0.id == "future" })
+        XCTAssertTrue(next.contains { $0.id == "boundary" })
+        XCTAssertTrue(next.contains { $0.id == "early" })
     }
 
     func testSeasonChildrenOmitFiveVirtualEpisodesButKeepAllFiveLibraryIDs() async throws {
@@ -1708,7 +1855,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         stub.stub(pathSuffix: "/Users/u1/Items/i1", json: """
         {"Id":"i1","Name":"Movie","Type":"Movie","RunTimeTicks":0}
         """)
-        // MKV that the server decided to remux: it returns a relative HLS URL.
         stub.stub(pathSuffix: "/Items/i1/PlaybackInfo", json: """
         {"MediaSources":[{"Id":"src1","Container":"mkv","SupportsDirectPlay":false,
         "SupportsTranscoding":true,"TranscodingSubProtocol":"hls",
@@ -1776,7 +1922,6 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(manifest.tileRows, 10)
         XCTAssertEqual(manifest.thumbnailCount, 250)
         XCTAssertEqual(manifest.intervalMs, 10000)
-        // 250 thumbs / 100 per tile -> 3 tiles.
         XCTAssertEqual(manifest.tileResources.count, 3)
         guard case .authenticatedHTTP(let first) =
             manifest.tileResources[0] else {
@@ -2014,7 +2159,6 @@ final class JellyfinRemoteSubtitleTests: XCTestCase {
         """)
         let provider = JellyfinProvider(session: makeSession(), http: stub)
 
-        // Pass a 2-letter code; the client must convert it to the 3-letter path.
         let results = try await provider.remoteSubtitleSearch(itemID: "i1", language: "en")
         XCTAssertEqual(results.count, 1)
         XCTAssertEqual(results[0].id, "sub-1")
@@ -2085,10 +2229,8 @@ final class JellyfinWatchStateTests: XCTestCase {
         XCTAssertEqual(stub.method(forPathSuffix: "/Users/u1/PlayedItems/i1"), .delete)
     }
 
-    /// The out-of-band resume write must update the saved position via the
-    /// session-less user-data endpoint and must NOT post to
-    /// `/Sessions/Playing/Stopped` (which terminates a live now-playing session
-    /// and zeroes the server dashboard — the reproduced bug).
+    /// A stop report would terminate a live session. Out-of-band resume writes should use
+    /// session-less user data.
     func testSetResumePositionUsesSessionlessUserDataEndpoint() async throws {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/UserItems/i1/UserData", json: "{}")
@@ -2098,15 +2240,13 @@ final class JellyfinWatchStateTests: XCTestCase {
 
         XCTAssertTrue(stub.sentPaths.contains { $0.hasSuffix("/UserItems/i1/UserData") })
         XCTAssertEqual(stub.method(forPathSuffix: "/UserItems/i1/UserData"), .post)
-        // Never a session-ending stop report.
         XCTAssertFalse(stub.sentPaths.contains { $0.hasSuffix("/Sessions/Playing/Stopped") })
-        // userId carried as a query param.
         XCTAssertEqual(
             stub.queryItems(forPathSuffix: "/UserItems/i1/UserData")?.first(where: { $0.name == "userId" })?.value,
             "u1"
         )
-        // Body sends only the position (120s → 1_200_000_000 ticks), preserving
-        // played/favorite via the server's field-by-field merge.
+        // Jellyfin merges supplied fields. Omitting Played and Favorite preserves their
+        // existing values.
         let body = try XCTUnwrap(stub.sentBodies.first { $0.key.hasSuffix("/UserItems/i1/UserData") }?.value)
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         let ticks = try XCTUnwrap(json["PlaybackPositionTicks"] as? NSNumber)
@@ -2115,8 +2255,6 @@ final class JellyfinWatchStateTests: XCTestCase {
         XCTAssertNil(json["IsFavorite"])
     }
 
-    /// Clearing the resume point (position 0) still goes through the session-less
-    /// endpoint, never a stop report.
     func testSetResumePositionZeroUsesUserDataNotStop() async throws {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/UserItems/i1/UserData", json: "{}")
@@ -2128,9 +2266,8 @@ final class JellyfinWatchStateTests: XCTestCase {
         XCTAssertFalse(stub.sentPaths.contains { $0.hasSuffix("/Sessions/Playing/Stopped") })
     }
 
-    /// On Jellyfin < 10.9 the user-data endpoint 404s; the write falls back to the
-    /// legacy stop report so the position still converges (durability / never
-    /// silently drop a watch).
+    /// Jellyfin versions before 10.9 can return 404 for user data. Only then fall back to the
+    /// legacy stop report.
     func testSetResumePositionFallsBackToStopWhenUserDataUnavailable() async throws {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/UserItems/i1/UserData", json: "{}", status: 404)
@@ -2190,7 +2327,7 @@ final class JellyfinHvc1RemuxTests: XCTestCase {
     }
 
     func testHev1InMatroskaIsNotRemuxed() throws {
-        // hev1 in MKV routes to the on-device hybrid engine instead.
+        // Matroska hev1 uses on-device decoding rather than the MP4 repair path.
         let s = try source(#"""
         {"Container":"mkv","MediaStreams":[
           {"Index":0,"Type":"Video","Codec":"hevc","CodecTag":"hev1"}]}
@@ -2207,8 +2344,8 @@ final class JellyfinHvc1RemuxTests: XCTestCase {
     }
 
     func testHev1WithIncompatibleAudioIsNotRemuxed() throws {
-        // DTS can't be stream-copied into fMP4 → forcing the remux would transcode
-        // audio, so we leave it for the on-device engine net instead.
+        // Copying DTS into this fMP4 route is unsupported. Forcing remux would convert
+        // audio instead.
         let s = try source(#"""
         {"Container":"mp4","MediaStreams":[
           {"Index":0,"Type":"Video","Codec":"hevc","CodecTag":"hev1"},
@@ -2228,11 +2365,9 @@ final class JellyfinRemoteTrailersTests: XCTestCase {
 
     func testTrailersMergeLocalAndRemoteYouTube() async throws {
         let stub = StubHTTPClient()
-        // Local trailer file (own server item).
         stub.stub(pathSuffix: "/Users/u1/Items/i1/LocalTrailers", json: """
         [{"Id":"local1","Name":"Local Trailer","Type":"Trailer"}]
         """)
-        // Server-resolved remote trailer (YouTube watch URL).
         stub.stubPresentation("i1", json: """
         {"Id":"i1","Name":"Dune","Type":"Movie",
          "RemoteTrailers":[{"Url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","Name":"Dune Trailer"}]}
@@ -2250,7 +2385,6 @@ final class JellyfinRemoteTrailersTests: XCTestCase {
 
     func testTrailersSurviveLocalFailure() async throws {
         let stub = StubHTTPClient()
-        // No LocalTrailers stub -> notFound thrown for that path, but remote still works.
         stub.stubPresentation("i1", json: """
         {"Id":"i1","Name":"Dune","Type":"Movie",
          "RemoteTrailers":[{"Url":"https://youtu.be/dQw4w9WgXcQ","Name":"Trailer"}]}
@@ -2260,6 +2394,17 @@ final class JellyfinRemoteTrailersTests: XCTestCase {
         let trailers = try await provider.trailers(for: "i1")
         XCTAssertEqual(trailers.count, 1)
         XCTAssertEqual(trailers.first?.youTubeTrailerVideoID, "dQw4w9WgXcQ")
+    }
+
+    func testRemuxExtrasUseLocalTrailerRowsEvenWithZeroCount() async throws {
+        let stub = StubHTTPClient()
+        stub.stubPresentation("i1", json: #"{"Id":"i1","Remux":{},"LocalTrailerCount":0,"SpecialFeatureCount":0}"#)
+        stub.stub(pathSuffix: "/Items/i1/LocalTrailers", json: #"[{"Id":"clip","Type":"Trailer","MediaType":"Video"}]"#)
+        let provider = JellyfinProvider(session: makeSession(), http: stub)
+
+        let extras = try await provider.extras(for: "i1")
+        XCTAssertEqual(extras.map(\.item.id), ["clip"])
+        XCTAssertEqual(stub.sentPaths, ["/Users/u1/Items", "/Users/u1/Items/i1/LocalTrailers"])
     }
 
     func testTrailersEmptyWhenNoneAvailable() async throws {
@@ -2277,12 +2422,8 @@ final class JellyfinRemoteTrailersTests: XCTestCase {
     }
 }
 
-/// Regression coverage for the cross-server "Continue Watching" surfacing bug:
-/// the session-less resume write (`POST /UserItems/{id}/UserData`) used for
-/// fan-out convergence must stamp `LastPlayedDate` so the title lands in
-/// Jellyfin's date-ordered Resume row — not just become resumable when opened
-/// directly. Build 690 omitted it, so fan-out targets stored the position but
-/// never appeared in the row.
+/// Position alone permits direct resume, but LastPlayedDate is also needed for the server's
+/// recency-ordered Resume row.
 final class JellyfinResumeWriteTests: XCTestCase {
     private func makeSession() -> UserSession {
         UserSession(
@@ -2320,9 +2461,7 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
     }
 
     func testLocalityIsUnknownUntilAReachableRequestConfirms() async throws {
-        // A LAN-shaped Jellyfin URL must NOT report `.local` before we've proven
-        // the server actually answers — otherwise a dead local server would beat a
-        // reachable remote twin in best-source selection. (r7-jf-locality)
+        // A LAN address alone must not outrank a reachable remote copy.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"i1","Name":"Movie","Type":"Movie"}],"TotalRecordCount":1}
@@ -2339,8 +2478,6 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
     }
 
     func testLocalityStaysUnknownWhenServerIsUnreachable() async throws {
-        // A saved LAN server that no longer answers keeps reporting `.unknown`, so
-        // best-source selection prefers a reachable remote copy over the dead LAN one.
         let stub = StubHTTPClient()
         stub.error = .serverUnreachable
         let provider = JellyfinProvider(session: makeSession(host: "http://192.168.1.50:8096"), http: stub)
@@ -2352,10 +2489,8 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
     }
 
     func testLocalityRevertsToUnknownWhenConfirmedServerDiesMidSession() async throws {
-        // r8-stale-reachability-locality: the reachability signal is no longer
-        // one-way. Once a confirmed LAN server stops answering mid-session, its
-        // locality must drop back to `.unknown` so a reachable remote twin can win
-        // best-source selection instead of the selector clinging to the dead LAN box.
+        // Withdraw local preference if a confirmed server stops answering mid-session so a
+        // reachable peer can take over.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"i1","Name":"Movie","Type":"Movie"}],"TotalRecordCount":1}
@@ -2365,7 +2500,6 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
         _ = try await provider.continueWatching(limit: 10)
         XCTAssertEqual(provider.connectionLocality, .local, "A reachable LAN server confirms local")
 
-        // The server goes down mid-session.
         stub.error = .serverUnreachable
         _ = try? await provider.continueWatching(limit: 10)
 
@@ -2374,9 +2508,8 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
     }
 
     func testHttpStatusErrorDoesNotInvalidateConfirmedLocality() async throws {
-        // Only a transport-level failure (the server not answering) invalidates the
-        // latch. A 404/401 proves the server DID answer, so a confirmed connection
-        // must stay `.local` — reachability is about the transport, not the resource.
+        // HTTP errors prove the server answered. Only transport unreachability invalidates
+        // confirmation.
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: """
         {"Items":[{"Id":"i1","Name":"Movie","Type":"Movie"}],"TotalRecordCount":1}
@@ -2386,7 +2519,6 @@ final class JellyfinConnectionLocalityTests: XCTestCase {
         _ = try await provider.continueWatching(limit: 10)
         XCTAssertEqual(provider.connectionLocality, .local)
 
-        // The server answers, but with a 404 (resource gone) — still reachable.
         stub.error = .notFound
         _ = try? await provider.continueWatching(limit: 10)
 

@@ -10,7 +10,7 @@ enum SimklHistoryKind: String, CaseIterable, Sendable {
     }
 }
 
-struct SimklHistoryActivity: Decodable, Equatable, Sendable {
+struct SimklHistoryActivity: Codable, Equatable, Sendable {
     let all: String?
     private let tvShows: [String: String?]
     private let movies: [String: String?]
@@ -23,7 +23,7 @@ struct SimklHistoryActivity: Decodable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        // Simkl sends explicit nulls for activity that has never occurred; omitted keys aren't evidence.
+        // Explicit null means activity never occurred. Missing keys do not establish that.
         all = try fields.decode(String?.self, forKey: .all)
         tvShows = try fields.decode([String: String?].self, forKey: .tvShows)
         movies = try fields.decode([String: String?].self, forKey: .movies)
@@ -48,6 +48,22 @@ struct SimklHistoryActivity: Decodable, Equatable, Sendable {
                 if let value { _ = try SimklHistoryDate.parse(value) }
             }
         }
+    }
+
+    func canApplyDelta(from previous: Self) throws -> Bool {
+        guard let all, let stamp = previous.all else { return false }
+        let since = try SimklHistoryDate.parse(stamp)
+        guard try SimklHistoryDate.parse(all) > since else { return false }
+        // A newer global stamp can mask a category reset. A date-filtered delta would miss
+        // the affected titles.
+        for kind in SimklHistoryKind.allCases {
+            let current = self[kind]
+            let old = previous[kind]
+            for field in kind.listFields where current[field] != old[field] {
+                guard let value = current[field] ?? nil, try SimklHistoryDate.parse(value) > since else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -185,7 +201,7 @@ struct SimklHistoryPlayback: Decodable, Sendable {
         guard id > 0 else { throw TrackerHistoryError.invalidObservation }
         let paused = try pausedAt.map(SimklHistoryDate.parse)
         if let watchedAt { _ = try SimklHistoryDate.parse(watchedAt) }
-        // Older schema examples call a timestamp watched_at. Do not relabel it as a pause.
+        // A legacy watched_at timestamp is not evidence of a pause.
         let fact = TrackerHistoryObservation.Fact.pausedProgress(progress, at: paused)
         if let movie {
             guard show == nil, anime == nil, episode == nil, type == nil || type == "movie", let ids = movie.ids else {
@@ -239,11 +255,8 @@ extension SimklResponseIDs {
 
 enum SimklHistoryDate {
     static func parse(_ value: String) throws -> Date {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        guard let date = formatter.date(from: value) else { throw TrackerHistoryError.invalidObservation }
+        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains("."))
+        guard let date = try? style.parse(value) else { throw TrackerHistoryError.invalidObservation }
         return date
     }
 

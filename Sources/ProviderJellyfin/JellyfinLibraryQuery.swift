@@ -1,16 +1,80 @@
 import CoreModels
 import Foundation
 
+extension JellyfinProvider: TrackerEpisodeWindowProviding {
+    // Match the default session's per-host limit without expanding its connection pool.
+    package var trackerWindowConcurrency: Int? { 8 }
+
+    package func trackerWindow(
+        seriesID: String, at position: EpisodePresenceIndex.SeasonEpisode
+    ) async throws -> [MediaItem] {
+        guard position.season >= 0, position.episode > 0 else { throw AppError.invalidResponse }
+        var lower = 0
+        var upper = Int.max
+        var offset = position.episode - 1
+        while lower < upper {
+            try Task.checkCancellation()
+            let page = try await client.episodeWindow(userID: session.userID, seriesID: seriesID,
+                                                      .season(position.season, offset: offset))
+            guard let total = page.TotalRecordCount, total >= 0,
+                  page.Items.count <= max(0, total - offset),
+                  page.Items.allSatisfy({ $0.ParentIndexNumber == position.season }),
+                  zip(page.Items, page.Items.dropFirst()).allSatisfy({ ($0.IndexNumber ?? 0) < ($1.IndexNumber ?? 0) })
+            else { throw AppError.invalidResponse }
+            if total == 0, offset > 0 {
+                guard lower == 0 else { throw AppError.invalidResponse }
+                upper = offset
+                offset = 0
+                continue
+            }
+            upper = min(upper, total)
+            if let index = page.Items.firstIndex(where: { $0.IndexNumber == position.episode }) {
+                return page.Items[index...].map(map(item:))
+            }
+            if offset >= total || (page.Items.first?.IndexNumber ?? 0) > position.episode {
+                upper = min(upper, offset)
+            } else {
+                guard let last = page.Items.last?.IndexNumber else { throw AppError.invalidResponse }
+                if last > position.episode { return [] }
+                lower = offset + page.Items.count
+            }
+            if lower >= upper { return [] }
+            offset = lower + (upper - lower) / 2
+        }
+        return []
+    }
+
+    package func trackerWindow(seriesID: String, startingAt episodeID: String, extended: Bool) async throws -> [MediaItem] {
+        let page = try await client.episodeWindow(userID: session.userID, seriesID: seriesID,
+                                                 .startingAt(episodeID, extended: extended))
+        guard let first = page.Items.first else { throw AppError.notFound }
+        guard first.Id == episodeID else { throw AppError.invalidResponse }
+        return page.Items.map(map(item:))
+    }
+}
+
 extension JellyfinProvider: TrackerLibraryTitlesProviding, TrackerSeriesRosterProviding {
+    package var trackerRosterConcurrency: Int { 4 }
+
     package func trackerTitles(ids: [String], in libraryID: String) async throws -> [MediaItem] {
-        let records = try await client.libraryItems(userID: session.userID, ids: ids)
-        // Jellyfin's explicit Ids route can bypass ParentId filtering, and a physical
-        // folder id can differ from its user-view id. Prove one lineage per parent.
-        let groups = Dictionary(grouping: records) { record in
+        let records = try await client.libraryItems(userID: session.userID, ids: ids, parentID: libraryID)
+        var verified = Set(records.filter { $0.ParentId == libraryID }.map(\.Id))
+        // Some servers ignore ParentId with Ids. For a title without lineage, verify the
+        // scoped query excludes the view itself, which cannot be its own child.
+        if let title = records.first(where: { ($0.ParentId ?? "").isEmpty && $0.Id != libraryID }) {
+            let control = [libraryID, title.Id]
+            let root = try await client.libraryItems(userID: session.userID, ids: control)
+            if Set(root.map(\.Id)) == Set(control) {
+                let scoped = try await client.libraryItems(userID: session.userID, ids: control, parentID: libraryID)
+                if scoped.map(\.Id) == [title.Id] {
+                    verified.formUnion(records.filter { ($0.ParentId ?? "").isEmpty && $0.Id != libraryID }.map(\.Id))
+                }
+            }
+        }
+        let groups = Dictionary(grouping: records.filter { !verified.contains($0.Id) }) { record in
             record.ParentId.flatMap { $0.isEmpty ? nil : "parent:\($0)" } ?? "item:\(record.Id)"
         }
-        var verified = Set(records.filter { $0.ParentId == libraryID }.map(\.Id))
-        let unverified = groups.values.filter { $0.first?.ParentId != libraryID }
+        let unverified = Array(groups.values)
         for start in stride(from: 0, to: unverified.count, by: 4) {
             try Task.checkCancellation()
             let slice = unverified[start..<min(start + 4, unverified.count)]
@@ -63,7 +127,10 @@ extension JellyfinProvider: MediaLibraryQueryProviding {
         return LibraryQueryCapabilities(
             filters: LibraryFilter.allCases, nativeFilters: nativeFilters, nativeSortFields: fields,
             supportsGenres: true, supportsYears: true, nativeFacets: true
-        ).projected(using: trackerWatchHistory)
+        ).projected(
+            using: trackerWatchHistory,
+            regularEpisodeCounts: self.kind == .jellyfin && (kind == .series || kind == .mixedLibrary)
+        )
     }
 
     public func libraryQueryFacets(in containerID: String, kind: MediaItemKind) async throws -> LibraryQueryFacets {
@@ -90,8 +157,9 @@ extension JellyfinProvider: MediaLibraryQueryProviding {
                 + (page.filters.filter.needsFileMetadata ? ",MediaSources,MediaStreams" : "")
         )
         guard let total = response.TotalRecordCount, total >= 0 else { throw AppError.invalidResponse }
-        return MediaPage(items: response.Items.map { dto in
-            var item = map(item: dto)
+        let cards = try await mapCards(response.Items)
+        return MediaPage(items: zip(response.Items, cards).map { dto, card in
+            var item = card
             if page.filters.filter.needsFileMetadata {
                 let streams = (dto.MediaStreams ?? []) + (dto.MediaSources ?? []).flatMap { $0.MediaStreams ?? [] }
                 item.librarySortValues?.hasAtmos = streams.contains { stream in
@@ -109,9 +177,8 @@ extension JellyfinProvider: MediaLibraryQueryProviding {
     }
 
     public func libraryQueryLetterIndex(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> [LibraryLetterIndexEntry] {
-        if trackerWatchHistory?.enabled == true, page.usesWatchHistory { return [] }
+        if needsWatchProjection(in: containerID, kind: kind, page: page) { return [] }
         if page.usesServerCollections(for: kind) {
-            // Released servers can apply name predicates before collapsing into differently named box sets.
             return LibraryLetterIndex.deferredEntries(direction: page.sort.direction)
         }
         return try await filteredLetterIndex(in: containerID, kind: kind, sort: page.sort, filters: page.filters)

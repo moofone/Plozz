@@ -72,7 +72,6 @@ final class PlaybackInfoRequestCoordinatorTests: XCTestCase {
             }
         }
         await waitForReaders(2, in: coordinator)
-        // A different server remains independent while this one is blocked.
         _ = try await coordinator.run(server: "other") { try Self.response() }
         let startsBeforeRelease = await nextStarted.value
         XCTAssertEqual(startsBeforeRelease, 0)
@@ -81,6 +80,29 @@ final class PlaybackInfoRequestCoordinatorTests: XCTestCase {
         _ = try await next.value
         let inventoryCalls = await calls.value
         XCTAssertEqual(inventoryCalls, 1)
+    }
+
+    func testDetailPreparationNeverQueuesBehindExplicitWork() async throws {
+        let coordinator = PlaybackInfoRequestCoordinator()
+        let release = Gate()
+        let active = Task {
+            try await coordinator.run(server: "server") {
+                await release.wait()
+                return try Self.response()
+            }
+        }
+        await waitForReaders(1, in: coordinator)
+        do {
+            _ = try await coordinator.inventory(
+                server: "server", key: .init(scope: UUID(), userID: "user", itemID: "next"), onlyIfIdle: true
+            ) {
+                XCTFail("A speculative read must not start on a busy server.")
+                return try Self.response()
+            }
+            XCTFail("Expected busy admission.")
+        } catch is PlaybackInfoRequestCoordinator.ServerBusy {}
+        await release.open()
+        _ = try await active.value
     }
 
     func testQueuedWorkKeepsItsOwnTaskLocalContext() async throws {

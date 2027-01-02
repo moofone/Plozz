@@ -20,13 +20,8 @@ final class PreparedChannelLogoStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func fixture(_ name: String) throws -> Data {
-        let dir = try XCTUnwrap(Bundle.module.url(forResource: "LogoRule", withExtension: nil, subdirectory: "Fixtures"))
-        return try Data(contentsOf: dir.appendingPathComponent(name))
-    }
-
     func testASavedResultReadsBackIdenticallyForBothThemes() throws {
-        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: try fixture("CBC_16644.png")))
+        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: SyntheticLogo.darkWordmark.png))
         let url = URL(string: "https://example.test/roundtrip.png")!
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {
             let prepared = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: theme)
@@ -47,7 +42,7 @@ final class PreparedChannelLogoStoreTests: XCTestCase {
     }
 
     func testWritingManyFilesListsTheDirectoryOnce() throws {
-        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: try fixture("CBC_16644.png")))
+        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: SyntheticLogo.darkWordmark.png))
         let prepared = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: .dark)
         let before = PreparedChannelLogoStore.directoryScanCount
         for index in 0..<250 {
@@ -59,7 +54,7 @@ final class PreparedChannelLogoStoreTests: XCTestCase {
     }
 
     func testTrimKeepsProtectedFilesAndRemovesOthers() throws {
-        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: try fixture("CBC_16644.png")))
+        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: SyntheticLogo.darkWordmark.png))
         let prepared = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: .dark)
         let keys = (0..<4).map {
             PreparedChannelLogoStore.key(
@@ -91,7 +86,7 @@ final class PreparedChannelLogoStoreTests: XCTestCase {
     /// The relaunch: a result saved by an earlier launch is served by the loader with no decode and no preparation, and asking for
     /// it does not prepare the other theme.
     func testARelaunchServesTheSavedResultWithoutAnyPixelWork() async throws {
-        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: try fixture("CBC_16644.png")))
+        let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: SyntheticLogo.darkWordmark.png))
         let url = URL(string: "https://example.test/relaunch-\(UUID().uuidString).png")!
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {
             let prepared = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: theme)

@@ -7,14 +7,14 @@ import XCTest
 
 /// The DEBUG probe's sampling rule and pacing, and the DEBUG station dump on the import path the app takes.
 final class LiveTVEPGProbeTests: XCTestCase {
-    private func row(_ id: String, _ name: String, country: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func row(_ id: String, _ name: String, country: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
             guideID: nil, country: country)
     }
 
     func testSampleSpreadsOverCountriesAndNameStylesAndSkipsOtherCountries() {
-        var rows: [LiveTVPrototypeChannel] = []
+        var rows: [LiveTVChannel] = []
         for index in 0..<30 { rows.append(row("us-local-\(index)", "US: KABC\(index) ABC", country: "US")) }
         for index in 0..<30 { rows.append(row("ca-other-\(index)", "CA: Channel \(index)", country: "CA")) }
         rows.append(row("gb-1", "UK: Sky Sports Main Event", country: "GB"))
@@ -109,8 +109,8 @@ final class LiveTVStationDumpImportPathTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func channel(_ id: String) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String) -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: "News", category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "news")
     }
 

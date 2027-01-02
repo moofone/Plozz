@@ -31,7 +31,7 @@ final class NavigationRailPresentationTests: XCTestCase {
     func testSearchCapsuleCannotWinEntryOrNavigationDismissal() {
         let search = make(.search)
         XCTAssertFalse(search.isPageButtonEnabled(hasEnteredContent: false))
-        XCTAssertTrue(search.isPageButtonEnabled(hasEnteredContent: true))
+        XCTAssertFalse(search.isPageButtonEnabled(hasEnteredContent: true))
         XCTAssertFalse(make(.search, opening: true).isPageButtonEnabled(hasEnteredContent: true))
         XCTAssertFalse(make(.search, expanded: true).isPageButtonEnabled(hasEnteredContent: true))
         XCTAssertFalse(make(.search).isPageButtonEnabled(hasEnteredContent: false))

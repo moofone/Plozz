@@ -2,12 +2,6 @@ import XCTest
 import CoreModels
 @testable import RatingsService
 
-/// Lookup-strategy tests for ``TMDbRatingsProvider``.
-///
-/// These cover the decisions made *before* any request goes out — which is the
-/// part that decides whether a title gets a rating at all, and the part a live
-/// API can't tell you is wrong. A bad lookup doesn't error; it silently returns
-/// somebody else's score.
 final class TMDbRatingsProviderTests: XCTestCase {
     private func item(
         kind: MediaItemKind,
@@ -40,7 +34,7 @@ final class TMDbRatingsProviderTests: XCTestCase {
     }
 
     func testProviderIDLookupIsCaseInsensitive() {
-        // Jellyfin sends "Tmdb", Plex sends "tmdb" — both must resolve.
+        // Jellyfin sends the provider key as `Tmdb`, while Plex sends `tmdb`.
         for key in ["Tmdb", "tmdb", "TMDB"] {
             let lookup = TMDbRatingsProvider.lookup(
                 for: item(kind: .movie, providerIDs: [key: "27205"])
@@ -52,13 +46,14 @@ final class TMDbRatingsProviderTests: XCTestCase {
         }
     }
 
-    func testNonNumericProviderIDFallsBackToSearch() {
-        // A malformed id would 404 and waste the request, so it must not be used.
-        let lookup = TMDbRatingsProvider.lookup(
-            for: item(kind: .movie, providerIDs: ["Tmdb": "not-an-id"])
-        )
-        guard case .search = lookup else {
-            return XCTFail("expected search fallback, got \(String(describing: lookup))")
+    func testNonNumericOrZeroProviderIDFallsBackToSearch() {
+        for bad in ["not-an-id", "0", "-7"] {
+            let lookup = TMDbRatingsProvider.lookup(
+                for: item(kind: .movie, providerIDs: ["Tmdb": bad])
+            )
+            guard case .search = lookup else {
+                return XCTFail("expected search fallback for \(bad), got \(String(describing: lookup))")
+            }
         }
     }
 
@@ -73,8 +68,6 @@ final class TMDbRatingsProviderTests: XCTestCase {
     }
 
     func testSeriesSearchOmitsYear() {
-        // A series' productionYear is often the *season's*, which would filter
-        // out the correct show entirely.
         let lookup = TMDbRatingsProvider.lookup(
             for: item(kind: .series, title: "Severance", year: 2025)
         )
@@ -86,10 +79,6 @@ final class TMDbRatingsProviderTests: XCTestCase {
     }
 
     func testEpisodesAndSeasonsGetNoRating() {
-        // Jellyfin scopes its own CommunityRating to the individual episode, so a
-        // series-level TMDb score on the same page would sit in an identical tile
-        // while describing something else entirely. Better to show nothing than
-        // to silently mix scopes.
         for kind in [MediaItemKind.episode, .season] {
             XCTAssertNil(
                 TMDbRatingsProvider.lookup(
@@ -106,9 +95,6 @@ final class TMDbRatingsProviderTests: XCTestCase {
     }
 
     func testUnsupportedKindsAreSkippedEntirely() {
-        // A folder or collection has no TMDb equivalent, and a loose video file
-        // has no reliable title to match on — a lookup would be a wasted request
-        // that can only ever return a wrong match.
         for kind in [MediaItemKind.folder, .collection, .video, .unknown] {
             XCTAssertNil(
                 TMDbRatingsProvider.lookup(for: item(kind: kind)),
@@ -143,8 +129,7 @@ final class TMDbRatingsProviderTests: XCTestCase {
     }
 
     func testYearParameterDiffersByKind() {
-        // TMDb silently ignores the wrong year parameter rather than rejecting
-        // it, which would return an unfiltered first match.
+        // TMDb silently ignores the wrong year parameter and returns unfiltered matches.
         XCTAssertEqual(TMDbRatingsProvider.Kind.movie.yearParameter, "year")
         XCTAssertEqual(TMDbRatingsProvider.Kind.tv.yearParameter, "first_air_date_year")
     }

@@ -2,14 +2,15 @@
 import SwiftUI
 
 public extension EnvironmentValues {
-    /// Cross hosting boundaries without copying SwiftUI's private accessibility tree.
-    mutating func copyHostedPresentation(from source: EnvironmentValues) {
+    /// Read `isEnabled` on the host. A hosted transform subscribes only on first render and can
+    /// miss a focus gate opening before then.
+    mutating func copyHostedPresentation(from source: EnvironmentValues, isEnabled: Bool) {
         colorScheme = source.colorScheme
         locale = source.locale
         layoutDirection = source.layoutDirection
         dynamicTypeSize = source.dynamicTypeSize
         displayScale = source.displayScale
-        isEnabled = source.isEnabled
+        self.isEnabled = isEnabled
         redactionReasons = source.redactionReasons
         scenePhase = source.scenePhase
         themePalette = source.themePalette

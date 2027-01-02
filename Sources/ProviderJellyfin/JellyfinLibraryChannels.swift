@@ -2,6 +2,10 @@ import CoreModels
 import Foundation
 
 extension JellyfinProvider: LibraryChannelCatalogProviding, LibraryChannelPlaybackProviding {
+    public var libraryChannelPaging: (limit: Int, concurrency: Int) {
+        kind == .emby ? (400, 6) : (100, 4)
+    }
+
     public func libraryChannelItems(
         in libraryID: String, kind: MediaItemKind, page: PageRequest
     ) async throws -> MediaPage {
@@ -12,22 +16,39 @@ extension JellyfinProvider: LibraryChannelCatalogProviding, LibraryChannelPlayba
             userID: session.userID, parentID: libraryID,
             includeItemTypes: [kind == .movie ? "Movie" : (kind == .series ? "Series" : "Episode")],
             recursive: true, startIndex: page.startIndex, limit: page.limit, sort: page.sort,
-            fields: "Genres,OfficialRating,RunTimeTicks,MediaSources,SeriesId,ParentId,Studios,People"
+            fields: kind == .series ? "Genres,OfficialRating,Studios"
+                : "Genres,OfficialRating,RunTimeTicks,MediaSources,SeriesId,ParentId,Studios,People",
+            includeImages: false
         )
         guard let total = response.TotalRecordCount else { throw LibraryChannelError.invalidSnapshot }
         let items = response.Items.map { dto in
-            var item = map(item: dto)
-            item.libraryID = libraryID
-            if let source = dto.MediaSources?.first, let sourceID = source.Id {
-                item.selectedVersionID = sourceID
-                item.versions = [MediaVersion(
-                    id: sourceID, sizeBytes: Self.fileSizeBytes(for: source),
-                    duration: source.RunTimeTicks.map { Double($0) / 10_000_000 },
-                    sourceMetadata: MediaSourceMetadata(sourceRevision: source.ETag)
-                )]
-                if let ticks = source.RunTimeTicks { item.runtime = Double(ticks) / 10_000_000 }
+            guard let source = dto.MediaSources?.first, let sourceID = source.Id else {
+                var item = map(item: dto)
+                item.libraryID = libraryID
+                return item
             }
-            return item
+            let duration = source.RunTimeTicks.map { Double($0) / 10_000_000 }
+            let itemKind = Self.kind(forItemType: dto.Type)
+            let directors = (dto.People ?? []).compactMap { person -> MediaPerson? in
+                guard person.Type?.lowercased() == "director",
+                      let id = person.Id, let name = person.Name, !name.isEmpty else { return nil }
+                return MediaPerson(id: id, name: name, kind: person.Type)
+            }
+            return MediaItem(
+                id: dto.Id, title: dto.Name ?? "Untitled", kind: itemKind,
+                parentTitle: dto.SeriesName ?? dto.SeasonName,
+                seasonNumber: itemKind == .episode ? dto.ParentIndexNumber : nil,
+                episodeNumber: itemKind == .episode ? dto.IndexNumber : nil,
+                productionYear: dto.ProductionYear,
+                releaseDate: MediaItem.calendarDayReleaseDate(snapping: Self.parseDate(dto.PremiereDate)),
+                officialRating: dto.OfficialRating, genres: dto.Genres ?? [], people: directors,
+                studios: dto.Studios?.compactMap(\.Name).filter { !$0.isEmpty } ?? [],
+                seriesID: dto.SeriesId, runtime: duration ?? map(item: dto).runtime,
+                libraryID: libraryID, versions: [MediaVersion(
+                    id: sourceID, sizeBytes: Self.fileSizeBytes(for: source), duration: duration,
+                    sourceMetadata: MediaSourceMetadata(sourceRevision: source.ETag)
+                )], selectedVersionID: sourceID
+            )
         }
         return MediaPage(items: items, startIndex: page.startIndex, totalCount: total)
     }
@@ -35,12 +56,6 @@ extension JellyfinProvider: LibraryChannelCatalogProviding, LibraryChannelPlayba
     public func libraryChannelPlayback(for item: LibraryChannelItem) async throws -> PlaybackRequest {
         guard item.library.accountID == accountID, item.serverID == session.server.id,
               item.userID == session.userID else { throw LibraryChannelError.authorizationChanged }
-        // VideosController.GetVideoStream returns original static files, except
-        // disc/infinite sources. SessionManager.OnPlaybackProgress/Stopped mutate
-        // user data; Emby's Playback-Check-ins docs specify the same check-ins.
-        // https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/VideosController.cs
-        // https://github.com/jellyfin/jellyfin/blob/master/Emby.Server.Implementations/Session/SessionManager.cs
-        // https://github.com/MediaBrowser/Emby/wiki/Playback-Check-ins
         let detail = try await client.item(userID: session.userID, id: item.itemID)
         let sources = detail.MediaSources ?? []
         let source = item.mediaSourceID.flatMap { id in sources.first { $0.Id == id } }

@@ -71,6 +71,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         scope.recordStall()
         let adapted = engine.liveLoadOptions(httpHeaders: [:])
         XCTAssertEqual(adapted.liveEdgeCushionSeconds, 4, "a stall must raise the next tune's cushion")
+        XCTAssertFalse(adapted.liveFastJoin, "adaptive cushion must disable fast join so the software host honors it")
         XCTAssertEqual(engine.liveStartupCushionSeconds, 4)
         XCTAssertEqual(engine.liveStartupBuffer, .automatic)
 
@@ -86,7 +87,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         XCTAssertNil(fastTS.liveEdgeCushionSeconds, "fast-join MPEG-TS uses Aether adaptive rebuffer escalation instead of a DVR cushion ring")
         XCTAssertNil(engine.liveStartupCushionSeconds)
         XCTAssertTrue(fastTS.liveFastJoin)
-        XCTAssertEqual(fastTS.preferredDecodePath, .software)
+        XCTAssertEqual(fastTS.preferredDecodePath, .automatic)
 
         preference = .tenSeconds
         let manualTS = engine.liveLoadOptions(httpHeaders: [:], url: tsURL)
@@ -187,6 +188,23 @@ final class PlozzigenLiveOutputTests: XCTestCase {
             }
         }
     }
+
+    /// Rewind may not change how a preview joins: same route, same fast join, same decoder, no DVR window.
+    func testRewindReadyPreviewJoinsExactlyLikeAPlainOne() {
+        for format in [PlozzigenLiveSourceProbe.Format.transportStream, .hls, .other] {
+            for buffer in [LivePlaybackBuffer.automatic, .tenSeconds] {
+                let plain = PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], sourceFormat: format, buffer: buffer)
+                var ready = PlozzigenVideoEngine.liveLoadOptions(
+                    httpHeaders: [:], sourceFormat: format, preparesRewind: true, buffer: buffer
+                )
+                let arms = format == .transportStream && buffer == .automatic
+                XCTAssertEqual(ready.softwareDVRRetention?.promotionWindowSeconds, arms ? 1_800 : nil)
+                ready.softwareDVRRetention = nil
+                XCTAssertEqual(ready, plain)
+            }
+        }
+    }
+
     func testOutputPoliciesLeavePanelModeInferenceToAether() {
         for var options in [
             LoadOptions(matchContentEnabled: true),
@@ -235,7 +253,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         XCTAssertFalse(options.suppressDisplayCriteria)
     }
 
-    func testSingleChannelLiveTransportStreamRoutesToSoftwareHostAndMultiviewStaysAutomatic() throws {
+    func testSingleChannelFastJoinDoesNotForceTheDecoderAndMultiviewStaysAutomatic() throws {
         let tsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.ts"))
         let hlsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.m3u8"))
         let singleChannelPolicy = LiveChannelOutputPolicy(
@@ -250,7 +268,12 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         )
         PlozzigenVideoEngine.applyLiveOutputPolicy(singleChannelPolicy, to: &singleTS)
         XCTAssertTrue(singleTS.liveFastJoin)
-        XCTAssertEqual(singleTS.preferredDecodePath, .software)
+        XCTAssertEqual(singleTS.preferredDecodePath, .automatic)
+        #if os(tvOS)
+        XCTAssertTrue(singleTS.prefersDirectLiveH264)
+        #else
+        XCTAssertFalse(singleTS.prefersDirectLiveH264)
+        #endif
         XCTAssertNil(singleTS.liveStartupSingleSegmentMinimumSeconds)
 
         var multiviewTS = PlozzigenVideoEngine.liveLoadOptions(
@@ -258,6 +281,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         )
         PlozzigenVideoEngine.applyLiveOutputPolicy(multiviewPolicy, to: &multiviewTS)
         XCTAssertFalse(multiviewTS.liveFastJoin)
+        XCTAssertFalse(multiviewTS.prefersDirectLiveH264)
         XCTAssertEqual(multiviewTS.preferredDecodePath, .automatic)
 
         let singleHLS = PlozzigenVideoEngine.liveLoadOptions(
@@ -266,6 +290,25 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         XCTAssertTrue(singleHLS.liveFastJoin)
         XCTAssertTrue(singleHLS.nativeRemoteHLS)
         XCTAssertEqual(singleHLS.preferredDecodePath, .automatic)
+    }
+
+    func testAdaptiveCushionDisablesLiveFastJoinUnderAutomaticBuffer() {
+        for format in [PlozzigenLiveSourceProbe.Format.transportStream, .hls, .other] {
+            let unadapted = PlozzigenVideoEngine.liveLoadOptions(
+                httpHeaders: [:], sourceFormat: format, buffer: .automatic, adaptiveCushionSeconds: nil
+            )
+            XCTAssertTrue(unadapted.liveFastJoin)
+            XCTAssertNil(unadapted.liveEdgeCushionSeconds)
+
+            let adapted = PlozzigenVideoEngine.liveLoadOptions(
+                httpHeaders: [:], sourceFormat: format, buffer: .automatic, adaptiveCushionSeconds: 6
+            )
+            XCTAssertEqual(adapted.liveEdgeCushionSeconds, 6)
+            XCTAssertFalse(adapted.liveFastJoin)
+            #if os(tvOS)
+            XCTAssertFalse(adapted.prefersDirectLiveH264)
+            #endif
+        }
     }
 
     @MainActor
@@ -282,7 +325,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         )
         XCTAssertNil(defaultTSOptions.dvrWindowSeconds)
         XCTAssertTrue(defaultTSOptions.liveFastJoin)
-        XCTAssertEqual(defaultTSOptions.preferredDecodePath, .software)
+        XCTAssertEqual(defaultTSOptions.preferredDecodePath, .automatic)
 
         var windowSeconds: TimeInterval? = 180
         let engine = try PlozzigenVideoEngine(liveDVRWindowPreference: { windowSeconds })
@@ -293,7 +336,7 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         let clearedTSOptions = engine.liveLoadOptions(httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy)
         XCTAssertNil(clearedTSOptions.dvrWindowSeconds)
         XCTAssertTrue(clearedTSOptions.liveFastJoin)
-        XCTAssertEqual(clearedTSOptions.preferredDecodePath, .software)
+        XCTAssertEqual(clearedTSOptions.preferredDecodePath, .automatic)
         XCTAssertEqual(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], dvrWindowSeconds: 90).dvrWindowSeconds, 90)
         XCTAssertNil(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], dvrWindowSeconds: 0).dvrWindowSeconds)
     }

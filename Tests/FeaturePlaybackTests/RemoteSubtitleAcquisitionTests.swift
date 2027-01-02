@@ -7,9 +7,6 @@ import OpenSubtitlesService
 @testable import TestSupportNetworking
 @testable import FeaturePlayback
 
-/// A subtitle-focused fake `MediaProvider` whose subtitle-search/download/track
-/// surface is scriptable, so `RemoteSubtitleAcquisition` can be driven without a
-/// real server. Advertises `.remoteSubtitles` unless constructed otherwise.
 private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
     nonisolated let kind: ProviderKind = .jellyfin
     nonisolated let session = UserSession(
@@ -22,8 +19,7 @@ private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
     nonisolated let capabilities: ProviderCapability
 
     private let searchResults: [RemoteSubtitle]
-    /// Tracks the server exposes only *after* a successful download.
-    private let tracksAfterDownload: [MediaTrack]
+    private var trackSnapshots: [[MediaTrack]]
     private(set) var searchCallCount = 0
     private(set) var downloadedIDs: [String] = []
     private var didDownload = false
@@ -38,7 +34,7 @@ private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
     init(
         capabilities: ProviderCapability = [.video, .remoteSubtitles],
         searchResults: [RemoteSubtitle] = [],
-        tracksAfterDownload: [MediaTrack] = [],
+        trackSnapshots: [[MediaTrack]] = [],
         receiptTrack: MediaTrack? = nil,
         requiredContext: RemoteSubtitleContext? = nil,
         holdDownload: Bool = false,
@@ -46,7 +42,7 @@ private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
     ) {
         self.capabilities = capabilities
         self.searchResults = searchResults
-        self.tracksAfterDownload = tracksAfterDownload
+        self.trackSnapshots = trackSnapshots
         self.receiptTrack = receiptTrack
         self.requiredContext = requiredContext
         self.holdDownload = holdDownload
@@ -63,7 +59,9 @@ private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
         didDownload = true
     }
     func subtitleTracks(forItemID itemID: String) async throws -> [MediaTrack] {
-        didDownload ? tracksAfterDownload : []
+        guard didDownload else { return [] }
+        if trackSnapshots.count > 1 { return trackSnapshots.removeFirst() }
+        return trackSnapshots.first ?? []
     }
 
     func remoteSubtitleSearch(context: RemoteSubtitleContext, language: String, preference: SubtitleSearchPreference) async throws -> [RemoteSubtitle] {
@@ -91,7 +89,6 @@ private actor FakeSubtitleProvider: MediaProvider, CapabilityReporting {
         downloadContinuation = nil
     }
 
-    // Unused MediaProvider surface.
     func libraries() async throws -> [MediaLibrary] { [] }
     func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
     func latest(limit: Int) async throws -> [MediaItem] { [] }
@@ -297,10 +294,6 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         XCTAssertFalse(try viewer.hasViewer())
     }
 
-    /// Builds the subject with the post-download poll delay collapsed to zero.
-    /// Production waits ~0.7s between the 4 poll attempts because a real server
-    /// attaches the sidecar asynchronously; paying that here cost these tests
-    /// ~2.5s of pure sleeping and proved nothing the fake can't prove instantly.
     private func makeAcquisition(
         provider: any MediaProvider,
         host: RemoteSubtitleAcquisitionHost
@@ -310,9 +303,6 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         )
     }
 
-    /// Spins until `cond` holds, and FAILS if it never does — a silent return on
-    /// timeout would turn a real regression into a green test that merely takes
-    /// `timeout` seconds.
     private func waitUntil(
         timeout: TimeInterval = 2,
         file: StaticString = #filePath,
@@ -327,9 +317,6 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         XCTAssertTrue(held, "condition never became true within \(timeout)s", file: file, line: line)
     }
 
-    /// Lets an already-unblocked task drain its remaining continuations, so a
-    /// "this must NOT have happened" assertion has actually given the code under
-    /// test the chance to do the thing. Bounded yields, not a wall-clock sleep.
     private func settle() async {
         for _ in 0..<20 { await Task.yield() }
     }
@@ -423,7 +410,7 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
 
     func testDownloadHotLoadsSelectsAndReportsAdded() async {
         let sidecar = textSidecar(id: 42, language: "eng")
-        let provider = FakeSubtitleProvider(tracksAfterDownload: [sidecar])
+        let provider = FakeSubtitleProvider(trackSnapshots: [[sidecar]])
         let host = SpyAcquisitionHost()
         let acq = makeAcquisition(provider: provider, host: host)
 
@@ -439,15 +426,57 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         XCTAssertEqual(downloaded, ["dl1"])
     }
 
-    func testDownloadWithNoNewTrackStillReportsAddedAndDoesNotSelect() async {
-        // Server never surfaces a new sidecar → poll returns nil.
-        let provider = FakeSubtitleProvider(tracksAfterDownload: [])
+    func testDownloadWaitsForRequestedLanguageBeforeSelecting() async {
+        let spanish = textSidecar(id: 41, language: "es")
+        let english = textSidecar(id: 42, language: "en")
+        for first in [spanish, textSidecar(id: 43, language: nil)] {
+            let provider = FakeSubtitleProvider(trackSnapshots: [[first], [first, english]])
+            let host = SpyAcquisitionHost()
+            let acq = makeAcquisition(provider: provider, host: host)
+
+            acq.download(RemoteSubtitle(id: "dl1", name: "English", language: "eng"), preference: .default)
+            await waitUntil { host.downloadStates.last == .added }
+
+            XCTAssertEqual(host.hotLoaded.map(\.track.id), [english.id])
+            XCTAssertEqual(host.selected.map(\.id), [host.hotLoadReturnID])
+        }
+    }
+
+    func testDownloadFallsBackOnlyToUntaggedTrackWhenRequestedLanguageNeverArrives() async {
+        let untagged = textSidecar(id: 40, language: nil)
+        let provider = FakeSubtitleProvider(trackSnapshots: [[untagged, textSidecar(id: 41, language: "es")]])
+        let host = SpyAcquisitionHost()
+        let acq = makeAcquisition(provider: provider, host: host)
+
+        acq.download(RemoteSubtitle(id: "dl1", name: "English", language: "eng"), preference: .default)
+        await waitUntil { host.downloadStates.last == .added }
+
+        XCTAssertEqual(host.hotLoaded.map(\.track.id), [untagged.id])
+        XCTAssertEqual(host.selected.map(\.id), [host.hotLoadReturnID])
+    }
+
+    func testDownloadDoesNotSelectMismatchedLanguage() async {
+        let provider = FakeSubtitleProvider(trackSnapshots: [[textSidecar(id: 41, language: "es")]])
+        let host = SpyAcquisitionHost()
+        let acq = makeAcquisition(provider: provider, host: host)
+
+        acq.download(RemoteSubtitle(id: "dl1", name: "English", language: "eng"), preference: .default)
+        await waitUntil { host.downloadStates.count == 2 }
+
+        XCTAssertEqual(host.downloadStates.last, .unavailable(RemoteSubtitleError.uncertainDownload.userMessage))
+        XCTAssertTrue(host.hotLoaded.isEmpty)
+        XCTAssertTrue(host.selected.isEmpty)
+    }
+
+    func testDownloadWithNoNewTrackReportsUnconfirmedInsteadOfAdded() async {
+        let provider = FakeSubtitleProvider()
         let host = SpyAcquisitionHost()
         let acq = makeAcquisition(provider: provider, host: host)
 
         acq.download(RemoteSubtitle(id: "dl1", name: "n", language: "eng"), preference: .default)
-        await waitUntil { host.downloadStates.last == .added }
+        await waitUntil { host.downloadStates.count == 2 }
 
+        XCTAssertEqual(host.downloadStates.last, .unavailable(RemoteSubtitleError.uncertainDownload.userMessage))
         XCTAssertTrue(host.hotLoaded.isEmpty)
         XCTAssertTrue(host.selected.isEmpty)
     }
@@ -530,7 +559,7 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         let sidecar = textSidecar(id: 7, language: "eng")
         let provider = FakeSubtitleProvider(
             searchResults: [RemoteSubtitle(id: "auto1", name: "English.srt", language: "eng")],
-            tracksAfterDownload: [sidecar]
+            trackSnapshots: [[sidecar]]
         )
         let host = SpyAcquisitionHost()
         host.primaryOff = true
@@ -542,7 +571,6 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         XCTAssertEqual(host.hotLoaded.first?.track.id, 7)
         XCTAssertEqual(host.selected.map(\.id), [host.hotLoadReturnID])
         XCTAssertEqual(host.selected.first?.userInitiated, false)
-        // Auto path never publishes a manual download UI state.
         XCTAssertTrue(host.downloadStates.isEmpty)
     }
 
@@ -550,7 +578,7 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
         let sidecar = textSidecar(id: 7, language: "eng")
         let provider = FakeSubtitleProvider(
             searchResults: [RemoteSubtitle(id: "auto1", name: "English.srt", language: "eng")],
-            tracksAfterDownload: [sidecar]
+            trackSnapshots: [[sidecar]]
         )
         let host = SpyAcquisitionHost()
         host.primaryOff = false
@@ -577,19 +605,14 @@ final class RemoteSubtitleAcquisitionTests: XCTestCase {
     }
 
     func testAutoDownloadRequiresLanguageMatch() async {
-        // Only a non-matching-language result exists → requireLanguageMatch drops it.
         let provider = FakeSubtitleProvider(
             searchResults: [RemoteSubtitle(id: "auto1", name: "Spanish.srt", language: "spa")],
-            tracksAfterDownload: [textSidecar(id: 7, language: "spa")]
+            trackSnapshots: [[textSidecar(id: 7, language: "spa")]]
         )
         let host = SpyAcquisitionHost()
         let acq = makeAcquisition(provider: provider, host: host)
 
         acq.autoDownload(language: "eng", mode: .all, preference: .default)
-        // The auto path IS observable: it consults the server, then the
-        // language-match guard drops the only (Spanish) result. Waiting on that
-        // real signal — instead of sleeping a fixed 0.5s and hoping the task got
-        // far enough — makes this deterministic and instant.
         await waitUntil { await provider.searchCallCount == 1 }
         await settle()
 

@@ -1,8 +1,8 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import CoreModels
+import SharedRendering
 
-/// Keeps sparse metadata inline and separates ratings only when the content needs it.
 public struct AdaptiveMediaMetadataRow: View {
     private let facts: [String]
     private let ratings: [ExternalRating]
@@ -31,13 +31,13 @@ public struct AdaptiveMediaMetadataRow: View {
                 WrappingHStackLayout(spacing: 12 * textScale, lineSpacing: 8 * textScale) {
                     MetadataFactsText(facts: facts)
                     if let familyGuidanceAge {
-                        FamilyGuidanceAgeBadge(age: familyGuidanceAge)
+                        FamilyGuidanceAgeBadge(age: familyGuidanceAge).heroFactArrival(HeroFactID.familyGuidance)
                     }
                     ForEach(ratings) { rating in
-                        RatingBadge(rating: rating)
+                        RatingBadge(rating: rating).heroFactArrival(rating.id)
                     }
                     ForEach(badges) { badge in
-                        MetadataMediaBadgeChip(badge: badge)
+                        MetadataMediaBadgeChip(badge: badge).heroFactArrival(badge.id)
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -58,10 +58,10 @@ public struct AdaptiveMediaMetadataRow: View {
                             balancesLastRow: true
                         ) {
                             if let familyGuidanceAge {
-                                FamilyGuidanceAgeBadge(age: familyGuidanceAge)
+                                FamilyGuidanceAgeBadge(age: familyGuidanceAge).heroFactArrival(HeroFactID.familyGuidance)
                             }
                             ForEach(ratings) { rating in
-                                RatingBadge(rating: rating)
+                                RatingBadge(rating: rating).heroFactArrival(rating.id)
                             }
                         }
                     }
@@ -83,7 +83,7 @@ private struct MetadataFactsAndFormats: View {
             WrappingHStackLayout(spacing: 12 * textScale, lineSpacing: 8 * textScale) {
                 MetadataFactsText(facts: facts)
                 ForEach(badges) { badge in
-                    MetadataMediaBadgeChip(badge: badge)
+                    MetadataMediaBadgeChip(badge: badge).heroFactArrival(badge.id)
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -99,7 +99,7 @@ private struct MetadataFactsAndFormats: View {
                         balancesLastRow: true
                     ) {
                         ForEach(badges) { badge in
-                            MetadataMediaBadgeChip(badge: badge)
+                            MetadataMediaBadgeChip(badge: badge).heroFactArrival(badge.id)
                         }
                     }
                 }

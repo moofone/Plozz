@@ -12,14 +12,14 @@ public struct LiveTVLibraryChannelReference: Equatable, Sendable {
     }
 }
 
-/// Runtime-only player input. Resolved URLs and headers may contain credentials.
+/// Keep prepared streams in memory only because resolved URLs and headers can contain credentials.
 public struct LiveTVPreparedStream: Identifiable, Equatable, Sendable {
     public let id: UUID
-    public let channel: LiveTVPrototypeChannel
+    public let channel: LiveTVChannel
     public let input: LiveChannelInput
     public let authorizationID: String?
     public let serverReference: LiveTVServerChannelReference?
-    public var archiveProgram: LiveTVPrototypeProgram? = nil
+    public var archiveProgram: LiveTVProgram? = nil
 
     public var resolvedURL: URL? {
         switch input {
@@ -35,7 +35,6 @@ public struct LiveTVPreparedStream: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// The account whose tuner lease this stream owns; nil for IPTV and library channels.
     public var accountID: String? { serverReference?.accountID }
 }
 
@@ -156,15 +155,10 @@ public enum LiveTVPlaybackPreparationError: Error, Equatable, Sendable {
     }
 }
 
-/// Own one player preparation, independently of preview/fullscreen presentation.
-/// No resolution result becomes current until its synchronous acceptance succeeds.
 @MainActor
 @Observable
 public final class LiveTVPlaybackPreparation {
     public private(set) var current: LiveTVPreparedStream?
-    /// Previous stream retained briefly only while an IPTV replacement drains its old proxy
-    /// (when `current` is nil so the replacement cannot reach the player before cleanup, yet
-    /// keeping the player view mounted avoids destroying and recreating the engine & audio session).
     public private(set) var retainedForReplacement: LiveTVPreparedStream?
     public private(set) var preparingChannelID: String?
     public private(set) var failure: LiveTVPlaybackPreparationError?
@@ -174,16 +168,15 @@ public final class LiveTVPlaybackPreparation {
     @ObservationIgnored private var serverProviderResolver: LiveTVServerProviderResolver
     @ObservationIgnored private var authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)?
     @ObservationIgnored private let playlistReplayResolver: (@MainActor @Sendable (
-        LiveTVPrototypeChannel, LiveTVPrototypeProgram, Date
+        LiveTVChannel, LiveTVProgram, Date
     ) throws -> LiveChannelInput)?
     @ObservationIgnored private let libraryChannelResolver: @MainActor @Sendable (
-        LiveTVPrototypeChannel
+        LiveTVChannel
     ) throws -> LiveTVLibraryChannelReference?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var currentBinding: Binding?
     @ObservationIgnored private var preparingBinding: Binding?
     @ObservationIgnored private var currentLease: PreparedLiveTVLeaseOwner?
-    // Native Mac renderers report and drain through the same idempotent owner as preparation.
     package var rendererLease: (any LiveTVStreamLease)? { currentLease }
     @ObservationIgnored private var pendingLeases: [UUID: PreparedLiveTVLeaseOwner] = [:]
     @ObservationIgnored private var leaseCloseTasks: [UUID: Task<Void, Never>] = [:]
@@ -195,10 +188,10 @@ public final class LiveTVPlaybackPreparation {
         serverProviderResolver: @escaping LiveTVServerProviderResolver = { _ in nil },
         authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)? = nil,
         playlistReplayResolver: (@MainActor @Sendable (
-            LiveTVPrototypeChannel, LiveTVPrototypeProgram, Date
+            LiveTVChannel, LiveTVProgram, Date
         ) throws -> LiveChannelInput)? = nil,
         libraryChannelResolver: @escaping @MainActor @Sendable (
-            LiveTVPrototypeChannel
+            LiveTVChannel
         ) throws -> LiveTVLibraryChannelReference? = { _ in nil }
     ) {
         self.serverProviderResolver = serverProviderResolver
@@ -216,30 +209,13 @@ public final class LiveTVPlaybackPreparation {
         }
     }
 
-    /// Rebinding an owner is an authority boundary, not a credential fallback.
-    public func setResolvers(
-        serverProviderResolver: @escaping LiveTVServerProviderResolver,
-        authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)?
-    ) {
-        stop()
-        self.serverProviderResolver = serverProviderResolver
-        self.authenticatedHTTPResolver = authenticatedHTTPResolver
-    }
-
-    /// `isAuthorized` must consult live source/profile membership, not a captured
-    /// Boolean or merely the filtered/visible guide rows. It is rechecked after
-    /// every awaited open/resolve. Capture the initiating profile identity too.
-    /// The closure is retained while current: capture the needed models weakly
-    /// and profile identity by value, not the owning view or this owner.
-    ///
-    /// `accept` checks intent before disturbing the current stream; rejection
-    /// preserves it. `commit` rechecks and applies presentation changes after
-    /// cleanup, without suspending before publication. There are no automatic retries.
+    /// Capture the initiating profile ID by value but check live source and profile membership
+    /// after each await. Visible guide rows are not proof of authorization.
     @discardableResult
     public func prepare(
-        _ channel: LiveTVPrototypeChannel,
+        _ channel: LiveTVChannel,
         serverReference: LiveTVServerChannelReference? = nil,
-        archiveProgram: LiveTVPrototypeProgram? = nil,
+        archiveProgram: LiveTVProgram? = nil,
         isAuthorized: @escaping @MainActor @Sendable () -> Bool,
         commit: @MainActor () -> Bool = { true },
         accept: @MainActor () -> Bool
@@ -266,9 +242,9 @@ public final class LiveTVPlaybackPreparation {
     }
 
     private func prepareCandidate(
-        _ channel: LiveTVPrototypeChannel,
+        _ channel: LiveTVChannel,
         serverReference: LiveTVServerChannelReference?,
-        archiveProgram: LiveTVPrototypeProgram?,
+        archiveProgram: LiveTVProgram?,
         requestID: UUID,
         isAuthorized: @escaping @MainActor @Sendable () -> Bool,
         commit: @MainActor () -> Bool,
@@ -384,8 +360,6 @@ public final class LiveTVPlaybackPreparation {
                     retireCurrent()
                     retainedForReplacement = previousStream
                 }
-                // A replacement URL must not reach the player while a previous
-                // IPTV proxy is still draining its provider connection.
                 let pendingCloseIDs = Array(iptvCleanupIDs)
                 let pendingCloseTasks = pendingCloseIDs.compactMap { leaseCloseTasks[$0] }
                 for closeTask in pendingCloseTasks { await closeTask.value }
@@ -411,8 +385,6 @@ public final class LiveTVPlaybackPreparation {
             finishPreparation(requestID)
             if let previous { release(previous) }
             if let candidate {
-                // Detached at userInitiated priority so the upstream connect begins immediately
-                // without waiting behind SwiftUI's fullscreen mount on @MainActor.
                 Task.detached(priority: .userInitiated) {
                     await candidate.preconnectIfSupported()
                 }
@@ -432,13 +404,10 @@ public final class LiveTVPlaybackPreparation {
         }
     }
 
-    /// Cancel an uncommitted handoff without stopping the current stream.
     public func cancelPendingPreparation() {
         cancelPreparation()
     }
 
-    /// Clears observable player input immediately. Even a non-cooperative open
-    /// returning later is fenced by generation and its returned lease is closed.
     public func stop() {
         cancelPreparation()
         retireCurrent()
@@ -446,11 +415,8 @@ public final class LiveTVPlaybackPreparation {
         playbackFailure = nil
     }
 
-    /// Handle a terminal player failure by prepared identity, never channel ID:
-    /// an older player can report failure after the same channel was reopened.
-    /// Unlike `stop`, this does not change the preparation generation or release
-    /// another pending candidate. The caller returns to the guide only for
-    /// `.stopped`; `.awaitingReplacement` preserves the user's in-flight zap.
+    /// A late player failure can arrive after the same channel reopens, so match the prepared
+    /// stream ID rather than the channel ID.
     @discardableResult
     public func failCurrent(
         id: UUID,
@@ -467,26 +433,16 @@ public final class LiveTVPlaybackPreparation {
         return .stopped
     }
 
-    /// Drains the operations/leases owned at this call's stop boundary. A new
-    /// explicit prepare started afterwards remains independent of this drain.
     public func close() async {
         let work = stopForDrain()
         await drain(work)
     }
 
-    /// Capture only work that already exists. Waiting must not stop a subsequent tune.
     public func pendingCleanup() -> Task<Void, Never> {
         let work = StoppedWork(generation: generation, operations: Array(operations.values), cleanups: Array(cleanups.values))
         return Task { await drain(work) }
     }
 
-    /// Explicit, consented one-tuner recovery. The caller must match the current
-    /// prepared ID and target account, then separately call `prepare` only when
-    /// this returns true. No channel is automatically opened or retried.
-    ///
-    /// Waits for owned cleanup attempts, not a guarantee that the remote server
-    /// released its tuner. A newer action, cancellation, or authorization change
-    /// prevents an older confirmation from opening its target afterwards.
     @discardableResult
     public func stopAndWait(currentID: UUID, accountID: String) async -> Bool {
         guard !Task.isCancelled, !isPreparing,
@@ -506,9 +462,6 @@ public final class LiveTVPlaybackPreparation {
         return generation == work.generation && !Task.isCancelled
     }
 
-    /// Call on source/profile/account changes as well as stopping on background.
-    /// Cancelling an unauthorized candidate does not discard an authorized current
-    /// stream belonging to a different source.
     @discardableResult
     public func validateAuthorization() -> Bool {
         let pendingError = preparingBinding.flatMap { authorizationFailure($0) }
@@ -534,7 +487,7 @@ public final class LiveTVPlaybackPreparation {
     }
 
     private struct Binding: Sendable {
-        let channel: LiveTVPrototypeChannel
+        let channel: LiveTVChannel
         let reference: LiveTVServerChannelReference?
         let context: LiveTVAuthorizedServerProvider?
         let library: LiveTVLibraryChannelReference?
@@ -563,7 +516,7 @@ public final class LiveTVPlaybackPreparation {
     }
 
     private func makeBinding(
-        channel: LiveTVPrototypeChannel,
+        channel: LiveTVChannel,
         reference: LiveTVServerChannelReference?,
         isAuthorized: @escaping @MainActor @Sendable () -> Bool
     ) throws -> Binding {
@@ -634,7 +587,6 @@ public final class LiveTVPlaybackPreparation {
         try Task.checkCancellation()
         discardUnauthorizedCurrent()
         if let error = authorizationFailure(binding) { throw error }
-        // Injected MainActor callbacks can themselves invalidate this owner.
         guard generation == requestID else { throw CancellationError() }
         try Task.checkCancellation()
     }
@@ -725,7 +677,7 @@ public final class LiveTVPlaybackPreparation {
         iptvCleanupIDs.remove(id)
     }
 
-    private static func source(for provider: ProviderKind) -> LiveTVPrototypeSource? {
+    private static func source(for provider: ProviderKind) -> LiveTVSource? {
         switch provider {
         case .jellyfin: .jellyfin
         case .emby: .emby
@@ -744,7 +696,8 @@ public final class LiveTVPlaybackPreparation {
         let tokenCharacters = CharacterSet(
             charactersIn: "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
         )
-        // CRLF is one Swift Character; HTTP control-byte checks must not use graphemes.
+        // Swift treats CRLF as one Character, so checking individual characters for CR or
+        // LF can miss the pair.
         for (name, value) in headers {
             guard !name.isEmpty, !value.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
                 throw LiveTVPlaybackPreparationError.invalidResponse

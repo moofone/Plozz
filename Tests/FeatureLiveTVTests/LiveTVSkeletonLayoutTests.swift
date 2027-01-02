@@ -18,7 +18,7 @@ final class LiveTVSkeletonLayoutTests: XCTestCase {
                 width: 1920 - safeArea.leading - safeArea.trailing,
                 height: 1080 - safeArea.top
             )
-            let layout = PrototypePreviewLayout(
+            let layout = LiveTVPreviewLayout(
                 size: size, safeAreaInsets: safeArea,
                 nativeNavigation: true, topNavigationInsets: keylines
             )
@@ -28,7 +28,7 @@ final class LiveTVSkeletonLayoutTests: XCTestCase {
             XCTAssertEqual(frame.maxX, 1840)
             XCTAssertEqual(layout.bounds.offsetBy(dx: safeArea.leading, dy: safeArea.top),
                            CGRect(x: 0, y: 0, width: 1920, height: 1080))
-            let skeleton = PrototypePreviewLayout(
+            let skeleton = LiveTVPreviewLayout(
                 size: size, safeAreaInsets: safeArea,
                 topNavigationInsets: keylines
             )
@@ -39,10 +39,10 @@ final class LiveTVSkeletonLayoutTests: XCTestCase {
     func testPinnedGuideHorizontalGeometryIgnoresTransientTitleSafeInsets() {
         let screen = CGSize(width: 1920, height: 1080)
         for navigationInset: CGFloat in [0, 64] {
-            let reference = PrototypePreviewLayout(size: screen, navigationInset: navigationInset)
+            let reference = LiveTVPreviewLayout(size: screen, navigationInset: navigationInset)
             for leading: CGFloat in [0, 32, 64, 80, 90] {
                 for trailing: CGFloat in [0, 80, 90] {
-                    let layout = PrototypePreviewLayout(
+                    let layout = LiveTVPreviewLayout(
                         size: CGSize(width: screen.width - leading - trailing, height: screen.height),
                         safeAreaInsets: EdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing),
                         navigationInset: navigationInset
@@ -61,8 +61,8 @@ final class LiveTVSkeletonLayoutTests: XCTestCase {
         for size in [CGSize(width: 1920, height: 1080), CGSize(width: 1024, height: 768),
                      CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)] {
             for largeText in [false, true] {
-                let layout = PrototypePreviewLayout(size: size, largeText: largeText)
-                let expectedHeight = max(0, min(layout.heroHeight - PrototypeLayout.smallGap, layout.compact ? 92 : 220))
+                let layout = LiveTVPreviewLayout(size: size, largeText: largeText)
+                let expectedHeight = max(0, min(layout.heroHeight - LiveTVLayout.smallGap, layout.compact ? 92 : 220))
                 XCTAssertEqual(layout.heroArtworkSize.height, expectedHeight.rounded())
                 XCTAssertEqual(layout.heroArtworkSize.width, (expectedHeight * 16 / 9).rounded())
                 XCTAssertGreaterThan(layout.guideWidth, 0)
@@ -74,38 +74,38 @@ final class LiveTVSkeletonLayoutTests: XCTestCase {
     func testSkeletonAndNativeRowsShareDensityAndColumnMetrics() {
         for width: CGFloat in [320, 600, 1000, 1500] {
             for scale: CGFloat in [1, 1.4, 2] {
-                let height = PrototypeLayout.rowHeight(for: width, scaledHeight: PrototypeLayout.rowHeight * scale)
-                let base = PrototypeLayout.baseRowHeight(for: width)
+                let height = LiveTVLayout.rowHeight(for: width, scaledHeight: LiveTVLayout.rowHeight * scale)
+                let base = LiveTVLayout.baseRowHeight(for: width)
                 XCTAssertEqual(height, base * scale, accuracy: 0.001)
-                XCTAssertEqual(PrototypeLayout.stationWidth(for: width)
-                    + PrototypeLayout.columnGap + PrototypeLayout.timelineWidth(for: width), width, accuracy: 0.001)
-                XCTAssertEqual(PrototypeLayout.timelineX(1800, for: width),
-                               PrototypeLayout.timelineWidth(for: width) * 1800 / PrototypeLayout.viewportSeconds(for: width))
+                XCTAssertEqual(LiveTVLayout.stationWidth(for: width)
+                    + LiveTVLayout.columnGap + LiveTVLayout.timelineWidth(for: width), width, accuracy: 0.001)
+                XCTAssertEqual(LiveTVLayout.timelineX(1800, for: width),
+                               LiveTVLayout.timelineWidth(for: width) * 1800 / LiveTVLayout.viewportSeconds(for: width))
             }
         }
     }
 
     func testSkeletonRowHeightMatchesGuideRule() {
-        let scaled = PrototypeLayout.rowHeight
+        let scaled = LiveTVLayout.rowHeight
         for width: CGFloat in [320, 1000, 1500] {
-            let base = PrototypeLayout.rowHeight(for: width, scaledHeight: scaled)
+            let base = LiveTVLayout.rowHeight(for: width, scaledHeight: scaled)
             // A phone, and the TV, keep the layout's height whatever the room.
-            XCTAssertEqual(PrototypeGuideSkeletonRows.rowHeight(
+            XCTAssertEqual(LiveTVGuideSkeletonRows.rowHeight(
                 width: width, scaledHeight: scaled, room: 900, scale: 2, isTablet: false), base)
             #if os(iOS)
             for room: CGFloat in [0, 400, 700.6, 900] {
-                let expected = PrototypeLayout.pixelAligned(
-                    max(base, PrototypeLayout.touchRowHeight(filling: room.rounded(.down), width: width, scale: 2)), scale: 2)
-                XCTAssertEqual(PrototypeGuideSkeletonRows.rowHeight(
+                let expected = LiveTVLayout.pixelAligned(
+                    max(base, LiveTVLayout.touchRowHeight(filling: room.rounded(.down), width: width, scale: 2)), scale: 2)
+                XCTAssertEqual(LiveTVGuideSkeletonRows.rowHeight(
                     width: width, scaledHeight: scaled, room: room, scale: 2, isTablet: true), expected)
             }
             #endif
         }
         #if os(iOS)
         // A tall tablet room: nine whole rows fill it, so the skeleton's rows are taller than the base.
-        let tall = PrototypeGuideSkeletonRows.rowHeight(
+        let tall = LiveTVGuideSkeletonRows.rowHeight(
             width: 1000, scaledHeight: scaled, room: 900, scale: 2, isTablet: true)
-        XCTAssertGreaterThan(tall, PrototypeLayout.rowHeight(for: 1000, scaledHeight: scaled))
+        XCTAssertGreaterThan(tall, LiveTVLayout.rowHeight(for: 1000, scaledHeight: scaled))
         #endif
     }
 }

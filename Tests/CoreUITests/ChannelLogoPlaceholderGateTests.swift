@@ -15,7 +15,7 @@ final class ChannelLogoPlaceholderGateTests: XCTestCase {
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: directory) }
 
-    // MARK: Fixtures. Flags are drawn flat; logos are stand-ins for the real CBC/CTV/Global/TSN artwork.
+    // MARK: Fixtures. Flags are drawn flat; logos are plain shapes.
 
     private func image(_ width: Int, _ height: Int, transparent: Bool = false, _ draw: (CGContext) -> Void) -> CGImage {
         let context = CGContext(

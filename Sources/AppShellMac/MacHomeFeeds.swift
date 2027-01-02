@@ -6,8 +6,12 @@ import HeroKit
 import HomeBrowseKit
 import Observation
 
-/// One activation owns the UI publications. Feed selection, ordering, history
-/// membership and persistence are shared with the other Home surfaces.
+extension MacLibrary {
+    var serverFeedAccounts: [ResolvedAccount] {
+        customRowAccounts.filter { source($0.account.id)?.hasServerGrant == true }
+    }
+}
+
 @MainActor @Observable
 final class MacHomeFeeds {
     var recent: [MediaItem] = []
@@ -33,7 +37,6 @@ final class MacHomeFeeds {
     private(set) var nextMDBListRefresh: Date?
 
     func noteMDBListLoad(now: Date = Date()) {
-        // Reopening Home can reuse cached pages. Don't extend their deadline.
         if nextMDBListRefresh == nil {
             nextMDBListRefresh = now.addingTimeInterval(MDBListHomeContext.refreshInterval)
         }
@@ -60,7 +63,6 @@ final class MacHomeFeeds {
         guard root.active, !Task.isCancelled, preparedRevision != revision, heroRefresh.revision == revision else { return }
         preparedRevision = revision
         exposureStore = store
-        // Freeze ranking between refreshes; showing a slide must not move it.
         let seed = heroFreshness?.sessionSeed ?? .random(in: .min ... .max)
         heroFreshness = HeroFreshnessSnapshot(history: history, sessionSeed: seed)
     }
@@ -140,9 +142,8 @@ final class MacHomeFeeds {
         return loader
     }
 
-    /// The player drawer and unsaved custom rows can request a feed hidden on Home.
     func snapshot(_ kind: HomeRowKind, in root: MacLibrary, visibility: HomeLibraryVisibility) async throws -> FanoutResult<[MediaItem]> {
-        let accounts = root.customRowAccounts
+        let accounts = root.serverFeedAccounts
         let revision = root.revision
         let result = await aggregator([kind], accounts: accounts, viewer: root.viewer)
             .feeds(from: accounts, visibility: visibility)
@@ -170,10 +171,24 @@ final class MacHomeFeeds {
         let request = root.homeRequest
         confirmedHistory = nil
         let tracker = root.playback.trackerWatchHistory.exportScope
+        let history = root.playback.trackerWatchHistory
+        let refresh = history.enabled ? history.diagnosticRefresh : nil
+        let start = ContinuousClock.now
+        let revision = history.revision
+        var reportedHistory = false
+        defer {
+            if let refresh, !reportedHistory {
+                LibraryDiagnosticJournal.shared.recordContinuing(
+                    generation != id || history.revision != revision ? .superseded : .cancelled,
+                    refresh: refresh, since: start
+                )
+            }
+        }
         let visibility = root.home.visibility
         let owners = [root] + root.additional
-        let accounts = owners.filter(\.authorized).map(\.resolvedAccount)
-        let completeRoster = accounts.count == owners.count && !root.unavailableSource
+        let authorizedOwners = owners.filter(\.authorized)
+        let completeRoster = authorizedOwners.count == owners.count && !root.unavailableSource
+        let accounts = authorizedOwners.filter(\.hasServerGrant).map(\.resolvedAccount)
         if !completeRoster {
             let allowed = Set(accounts.map(\.account.id))
             for owner in owners where !allowed.contains(owner.account.id) { owner.libraries = [] }
@@ -183,10 +198,6 @@ final class MacHomeFeeds {
         }
         let store = completeRoster && !root.playback.trackerWatchHistory.enabled
             ? launchStore(root, accounts: accounts, request: request) : nil
-        if root.hero.effectiveSettings.isActive, heroFreshness == nil {
-            await prepareExposureHistory(in: root)
-            guard isCurrent(id, root, request) else { return }
-        }
         root.failure = nil
         var rows: Set<HomeRowKind> = [.libraries]
         if request.history { rows.insert(.continueWatching) }
@@ -196,6 +207,10 @@ final class MacHomeFeeds {
         var loader = aggregator(rows, accounts: accounts, viewer: root.viewer)
         loadingRows = root.loaded ? [] : rows
         defer { if generation == id { loadingRows = [] } }
+        if root.hero.effectiveSettings.isActive, heroFreshness == nil {
+            await prepareExposureHistory(in: root)
+            guard isCurrent(id, root, request) else { return }
+        }
         if lastVisibility == visibility { loader.previousHistory = previousHistory }
         if !root.loaded, let store {
             let cached = await HomeContentPrewarmer.shared.rows(from: store)
@@ -205,7 +220,7 @@ final class MacHomeFeeds {
         let result = await loader.feeds(from: accounts, visibility: visibility) {
             [weak self, weak root] update in
             guard let self, let root else { return }
-            await self.publish(update, id: id, root: root, request: request)
+            await self.publish(update, id: id, root: root, request: request, visibility: visibility)
         }
         guard isCurrent(id, root, request) else { return }
         let authorized = completeRoster && owners.allSatisfy(\.authorized)
@@ -218,16 +233,21 @@ final class MacHomeFeeds {
             confirmedHistory = continuing
         }
         rowFailures = result.failures
+        if let refresh {
+            reportedHistory = true
+            LibraryDiagnosticJournal.shared.recordContinuing(.home(
+                revision: revision, accounts: accounts.count, continuing: continuing.count,
+                failed: accessDenied || result.failures[.continueWatching] != nil || result.sourceFailures[.continueWatching]?.isEmpty == false
+            ), refresh: refresh, since: start)
+        }
         if !authorized || !result.failures.isEmpty { root.failure = "Some server rows couldn’t load." }
-        previousHistory = authorized && !denied ? result.sourceHistory ?? [:] : [:]
-        lastVisibility = visibility
+        if accessDenied || result.sourceHistory == nil { previousHistory = [:] }
         snapshotRevision = UUID()
         root.loaded = true
         guard let store else { return }
         if denied || !authorized {
             await HomeContentPrewarmer.shared.replaceRows(nil, in: store)
         } else if result.failures.isEmpty {
-            // Never bootstrap progress or playback ownership from yesterday's history.
             let content = HomeContent(latest: result.content.latest, libraries: result.content.libraries,
                                       recentlyAddedCandidates: result.content.recentlyAddedCandidates)
             await HomeContentPrewarmer.shared.replaceRows(content, in: store)
@@ -238,7 +258,8 @@ final class MacHomeFeeds {
         !Task.isCancelled && generation == id && root.active && root.homeRequest == request
     }
 
-    private func publish(_ update: HomeAggregator.Progress, id: UUID, root: MacLibrary, request: MacLibrary.HomeRequest) async {
+    private func publish(_ update: HomeAggregator.Progress, id: UUID, root: MacLibrary, request: MacLibrary.HomeRequest,
+                         visibility: HomeLibraryVisibility) async {
         guard isCurrent(id, root, request) else { return }
         let mutations = await root.trackers?.pendingHomeMutations() ?? []
         guard isCurrent(id, root, request) else { return }
@@ -249,15 +270,23 @@ final class MacHomeFeeds {
         var allowed = Set<String>()
         for owner in [root] + root.additional {
             let key = owner.account.id
-            guard !denied.contains(key), owner.authorized else { owner.libraries = []; continue }
+            guard owner.hasServerGrant, !denied.contains(key), owner.authorized else { owner.libraries = []; continue }
             allowed.insert(key)
             if let libraries = update.inventories[key] {
                 if owner.libraries != libraries { owner.libraries = libraries }
             } else if update.sourceFailures[.libraries]?[key] != nil { owner.libraries = [] }
         }
-        if request.history, update.sourceHistory != nil || !update.loadingRows.contains(.continueWatching) || !denied.isEmpty {
-            let items = update.content.continueWatching.filter { $0.belongsToHomeAccounts(allowed) }
-            continuing = reconciled(items, with: mutations)
+        if request.history {
+            if update.sourceHistory != nil || !update.loadingRows.contains(.continueWatching) {
+                previousHistory = update.sourceHistory?.filter { allowed.contains($0.key) } ?? [:]
+                lastVisibility = visibility
+                let items = update.content.continueWatching.filter { $0.belongsToHomeAccounts(allowed) }
+                continuing = reconciled(items, with: mutations)
+                if update.sourceHistory != nil { DroppedShowsModel.shared.noteServerWatches(items) }
+            } else if !denied.isEmpty {
+                previousHistory = previousHistory.filter { allowed.contains($0.key) }
+                continuing.removeAll { !$0.belongsToHomeAccounts(allowed) }
+            }
         }
         let candidates = update.content.recentlyAddedCandidates ?? update.content.latest
         if request.recent, !candidates.isEmpty || !update.loadingRows.contains(.recentlyAdded) || !denied.isEmpty {

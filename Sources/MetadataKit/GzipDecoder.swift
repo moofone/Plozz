@@ -1,13 +1,7 @@
 import Foundation
 import zlib
 
-/// Bounded gzip decoding for small public data exports.
-///
-/// Uses the system zlib, which is available on every Plozz platform. The output is
-/// capped so a corrupt or hostile archive cannot grow without limit.
 enum GzipDecoder {
-    /// The expanded bytes of `data`, or `nil` when it is not a valid gzip stream
-    /// or would expand past `maximumBytes`.
     static func inflate(_ data: Data, maximumBytes: Int) -> Data? {
         guard data.starts(with: [0x1f, 0x8b]), maximumBytes > 0 else { return nil }
         var stream = z_stream()
@@ -36,7 +30,6 @@ enum GzipDecoder {
                 switch status {
                 case Z_STREAM_END: return output
                 case Z_OK:
-                    // A truncated archive stops making progress before Z_STREAM_END.
                     if produced == 0, stream.avail_in == 0 { return nil }
                 default: return nil
                 }

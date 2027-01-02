@@ -4,20 +4,13 @@ import CoreUI
 import FeatureProfiles
 import SwiftUI
 
-/// The household's Parental PIN: create it, change it, or remove it.
-///
-/// Lives in the **Everyone** section rather than on any one profile, because
-/// that's what it is — one PIN for the household, not a property of a person.
-/// Putting it on a profile is what would push someone toward setting a PIN on
-/// every grown-up account.
 struct ParentalPINDetailView: View {
     let context: SettingsContext
 
     @Environment(\.themePalette) private var palette
-    /// Setup is a pushed page, not a modal — modals asked for from inside the
-    /// Settings tab are unreliable (see the Edit button note in `SettingsView`).
     @State private var isSettingPIN = false
     @State private var confirmRemove = false
+    @State private var saveFailed = false
 
     private var hasPIN: Bool { context.hasParentalPIN }
 
@@ -72,8 +65,9 @@ struct ParentalPINDetailView: View {
             ParentalPINSetupView(
                 isReplacing: hasPIN,
                 onComplete: { pin in
-                    context.onSetParentalPIN(pin)
+                    guard context.onSetParentalPIN(pin) else { return false }
                     isSettingPIN = false
+                    return true
                 },
                 onCancel: { isSettingPIN = false }
             )
@@ -84,13 +78,16 @@ struct ParentalPINDetailView: View {
             isPresented: $confirmRemove
         ) {
             Button(role: .destructive) {
-                context.onSetParentalPIN(nil)
+                saveFailed = !context.onSetParentalPIN(nil)
             } label: {
                 Text(KidsProfileCopy.parentalPINRemove)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(KidsProfileCopy.parentalPINRemoveDetail)
+        }
+        .alert("Couldn't save changes", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
         }
     }
 }

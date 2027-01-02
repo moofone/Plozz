@@ -6,17 +6,12 @@ import Foundation
 public struct LiveTVGuideIndexState: Codable, Equatable, Sendable {
     let generation: UUID
     let projection: String
-    /// What the lineup alone contributed to `projection` (its guided channels and the language), saved with the index. A
-    /// saved index whose lineup is unchanged but whose rules or parser version differ may still answer while it is indexed
-    /// again; one saved without it (or for another lineup) may not.
     var lineupKey: String? = nil
     let digest: String
     let lowerBound: Date
     let upperBound: Date
     var expiresAt: Date
     var cacheMetadata: XMLTVGuideCacheMetadata? = nil
-    /// Set on read (never saved) when the saved feed held no programmes at all: an empty feed is asked again after
-    /// `XMLTVGuideCacheMetadata.emptyResultMaximumAge`. Nil for every feed that has programmes.
     var emptyFeedRetryAt: Date? = nil
 
     private enum CodingKeys: String, CodingKey {
@@ -27,15 +22,10 @@ public struct LiveTVGuideIndexState: Codable, Equatable, Sendable {
         range.start >= lowerBound && range.end <= upperBound
     }
 
-    /// Whether the saved listings may be read without asking the server again. Saved listings never lapse by age
-    /// (fetch once, refetch only on a refresh the user asks for or the profile's automatic update); only an empty feed
-    /// is asked again, and a window the listings no longer cover is a miss in `contains`.
     func isReusable(at now: Date) -> Bool {
         emptyFeedRetryAt.map { now < $0 } ?? true
     }
 
-    /// When an automatic update next falls due. Shorter lifetimes stated by the server are
-    /// honoured when listings are requested, not by updating in the background more often.
     func updateDue(interval: TimeInterval) -> Date {
         cacheMetadata?.checkedAt.addingTimeInterval(interval) ?? expiresAt
     }
@@ -43,10 +33,8 @@ public struct LiveTVGuideIndexState: Codable, Equatable, Sendable {
 
 enum LiveTVGuideIndexError: Error { case generationChanged }
 
-/// One account/authorization's XMLTV documents. The cache owns synchronous SQLite
-/// work; this actor stays available to cancel or invalidate an in-flight import.
 public actor LiveTVGuideIndex {
-    public typealias PinnedCatalog = @Sendable () throws -> [LiveTVPrototypeChannel]
+    public typealias PinnedCatalog = @Sendable () throws -> [LiveTVChannel]
     public typealias Download = @Sendable () async throws -> XMLTVDownloadedDocument
     public typealias Revalidate = @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
     private let cache: LiveTVIndexedCache
@@ -54,22 +42,38 @@ public actor LiveTVGuideIndex {
     private let clock: @Sendable () -> Date
     private let updateInterval: @Sendable () -> TimeInterval?
     private var epoch = UUID()
+    private var revalidationEpoch = UUID()
     private var closed = false
     private var invalidating = false
     private var validated: [URL: UUID] = [:]
     private var requiresValidation = false
+    private var revalidated: [URL: UUID] = [:]
+    private var requiresRevalidation = false
     private var cachedProjection: (revision: String, value: String)?
+    private struct CachedIconsKey: Equatable {
+        let url: URL
+        let generation: UUID
+        let trustsGuideIDs: Bool
+        let catalogRevision: String
+    }
+    private var cachedChannelIconsEntries: [(key: CachedIconsKey, icons: [String: URL])] = []
+    private static let maximumCachedChannelIconEntries = 4
+    private struct ProjectionBuild {
+        let id: UUID
+        let epoch: UUID
+        let task: Task<Void, Never>
+        var cancelling = false
+        var waiters: [UUID: CheckedContinuation<String, any Error>] = [:]
+    }
+    private var projectionBuilds: [String: ProjectionBuild] = [:]
     private var flight: Flight?
-    /// Committed guide changes not yet reported by `refreshSaved`, so an import done for a foreground request is not lost.
     private var unreportedChanges: [URL: SavedGuideSourceChange] = [:]
-    private var transientTasks: [UUID: Task<[LiveTVPrototypeProgram], any Error>] = [:]
+    private var transientTasks: [UUID: Task<[LiveTVProgram], any Error>] = [:]
     private var admissionWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
-    /// Guides whose saved index is being built again behind reads that were answered from the older one.
     private var reindexTasks: [URL: Task<Void, Never>] = [:]
 
     private enum Resolution: Sendable {
         case indexed(LiveTVGuideIndexState)
-        /// A new index was committed; `change` says what differed from the previous commit.
         case imported(LiveTVGuideIndexState, change: SavedGuideSourceChange)
         case transient(Data)
     }
@@ -79,7 +83,7 @@ public actor LiveTVGuideIndex {
         let url: URL
         let projection: String
         let epoch: UUID
-        /// Started by a manual refresh: skipped the reuse check and went to the server.
+        let revalidationEpoch: UUID
         let forced: Bool
         let task: Task<Void, Never>
         let progress: GuideProgressRelay
@@ -115,48 +119,42 @@ public actor LiveTVGuideIndex {
     #endif
 
     public func programs(
-        from url: URL, catalog: [LiveTVPrototypeChannel], channels: [LiveTVPrototypeChannel],
+        from url: URL, catalog: [LiveTVChannel], channels: [LiveTVChannel],
         range: DateInterval, download: @escaping Download
-    ) async throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVProgram] {
         try await programs(from: url, catalog: catalog, channels: channels, range: range) { _ in
             .document(try await download())
         }
     }
 
-    /// `trustsGuideIDs`: the lineup and this guide come from the same provider account, so
-    /// a channel's guide ID alone decides its listings.
     public func programs(
-        from url: URL, catalog: [LiveTVPrototypeChannel], channels: [LiveTVPrototypeChannel],
+        from url: URL, catalog: [LiveTVChannel], channels: [LiveTVChannel],
         range: DateInterval, trustsGuideIDs: Bool = false, revalidate: @escaping Revalidate
-    ) async throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVProgram] {
         try await programs(from: url, channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
                            catalogRevision: nil, pinnedCatalog: { catalog }, revalidate: revalidate)
     }
 
-    /// An already loaded lineup with `forcing` / `answersFromOlderIndex` (see the pinned-catalog variant below).
     func programs(
-        from url: URL, catalog: [LiveTVPrototypeChannel], channels: [LiveTVPrototypeChannel],
+        from url: URL, catalog: [LiveTVChannel], channels: [LiveTVChannel],
         range: DateInterval, trustsGuideIDs: Bool, forcing: Bool, answersFromOlderIndex: Bool = true,
         revalidate: @escaping Revalidate
-    ) async throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVProgram] {
         try await programs(from: url, channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
                            catalogRevision: nil, pinnedCatalog: { catalog }, forcing: forcing,
                            answersFromOlderIndex: answersFromOlderIndex, revalidate: revalidate)
     }
 
-    /// `forcing` skips the reuse check once, so a saved guide is asked of the server even when it is not due.
-    /// It changes no stored setting and invalidates nothing. `answersFromOlderIndex` lets a saved index built for the
-    /// same lineup under older matcher rules answer while the current one is built in the background.
     public func programs(
-        from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
+        from url: URL, channels: [LiveTVChannel], range: DateInterval,
         trustsGuideIDs: Bool = false, catalogRevision: String?,
         pinnedCatalog: @escaping PinnedCatalog, forcing: Bool = false, answersFromOlderIndex: Bool = true,
         revalidate: @escaping Revalidate
-    ) async throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVProgram] {
         guard range.duration > 0, range.duration <= 172_800,
               range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite,
               channels.count <= 2_000 else { throw LiveTVCacheError.invalidRange }
-        let (projection, catalog) = try prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
+        let (projection, catalog) = try await prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
         let loadCatalog: PinnedCatalog
         if let catalog { loadCatalog = { catalog } } else { loadCatalog = pinnedCatalog }
         let sourceID = Self.sourceID(url)
@@ -219,19 +217,23 @@ public actor LiveTVGuideIndex {
         throw LiveTVGuideIndexError.generationChanged
     }
 
-    /// The listings of a saved index that was built for another lineup or under older matcher rules, when it still covers
-    /// `range`. A launch never waits for the whole guide to be parsed again: the older index answers (its stations are the
-    /// ones the old lineup kept) and `reindexInBackground` builds the current one. Nil when there is nothing usable to read.
     private func olderIndexAnswer(
         url: URL, projection: String, catalog: PinnedCatalog, range: DateInterval,
-        channels: [LiveTVPrototypeChannel], trustsGuideIDs: Bool, requestEpoch: UUID
-    ) async throws -> [LiveTVPrototypeProgram]? {
+        channels: [LiveTVChannel], trustsGuideIDs: Bool, requestEpoch: UUID
+    ) async throws -> [LiveTVProgram]? {
         guard !requiresValidation || validated[url] == epoch, !LiveTVGuideSnapshotWriter.stationDumpOwed() else { return nil }
         let sourceID = Self.sourceID(url)
         guard let saved = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
               saved.projection != projection, saved.contains(range), saved.isReusable(at: clock()),
-              let savedLineup = saved.lineupKey,
-              savedLineup == (try Self.lineupKey(try catalog(), language: language)) else { return nil }
+              let savedLineup = saved.lineupKey else { return nil }
+        let lineup = try catalog()
+        try checkRequest(requestEpoch)
+        let language = language
+        let computedLineup = try await Self.offActor {
+            try Self.lineupKey(lineup, language: language)
+        }
+        try checkRequest(requestEpoch)
+        guard savedLineup == computedLineup else { return nil }
         do {
             let result = try await cache.indexedAccountPrograms(
                 sourceID: sourceID, sourceURL: url, generation: saved.generation,
@@ -243,7 +245,6 @@ public actor LiveTVGuideIndex {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // The older index cannot be read (replaced meanwhile, or an older layout): the normal path builds the current one.
             try Task.checkCancellation()
             return nil
         }
@@ -262,34 +263,35 @@ public actor LiveTVGuideIndex {
         }
     }
 
-    /// Answers from a fresh saved index without starting or joining a download.
-    /// `nil` means only a source that can load the guide can answer. The lineup is
-    /// read only once a saved index could answer, so a miss costs no catalogue load.
-    /// A supplied revision must change whenever the catalog's matching fields change.
-    /// Without one, every lookup validates the full lineup.
     public func cachedPrograms(
-        from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
+        from url: URL, channels: [LiveTVChannel], range: DateInterval,
         trustsGuideIDs: Bool = false, catalogRevision: String? = nil,
-        catalog: @Sendable () async throws -> [LiveTVPrototypeChannel]
-    ) async throws -> [LiveTVPrototypeProgram]? {
+        catalog: @Sendable () async throws -> [LiveTVChannel]
+    ) async throws -> [LiveTVProgram]? {
         try await cachedPrograms(from: url, channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
                                  catalogRevision: catalogRevision, pinnedCatalog: nil, catalog: catalog)
     }
 
     public func cachedPrograms(
-        from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
-        trustsGuideIDs: Bool = false, catalogRevision: String?, pinnedCatalog: @escaping PinnedCatalog
-    ) async throws -> [LiveTVPrototypeProgram]? {
-        // Keep the pinned supplier synchronous through the projection memo check and install.
+        from url: URL, channels: [LiveTVChannel], range: DateInterval,
+        trustsGuideIDs: Bool = false, catalogRevision: String?, pinnedCatalog: @escaping PinnedCatalog,
+        allowingOlderProjection: Bool = false
+    ) async throws -> [LiveTVProgram]? {
         try await cachedPrograms(from: url, channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
-                                 catalogRevision: catalogRevision, pinnedCatalog: pinnedCatalog, catalog: pinnedCatalog)
+                                 catalogRevision: catalogRevision, pinnedCatalog: pinnedCatalog,
+                                 allowingOlderProjection: allowingOlderProjection, catalog: pinnedCatalog)
     }
 
-    /// Resolve artwork against the current lineup, never a previous catalog's row IDs.
-    /// Only a saved, eligible guide can contribute; this does not start a download or change listings.
     public func cachedChannelIcons(
         from url: URL, trustsGuideIDs: Bool,
-        lineup: @Sendable () throws -> [LiveTVPrototypeChannel]
+        lineup: @escaping @Sendable () throws -> [LiveTVChannel]
+    ) async throws -> [String: URL] {
+        try await cachedChannelIcons(from: url, trustsGuideIDs: trustsGuideIDs, catalogRevision: nil, lineup: lineup)
+    }
+
+    public func cachedChannelIcons(
+        from url: URL, trustsGuideIDs: Bool, catalogRevision: String?,
+        lineup: @escaping @Sendable () throws -> [LiveTVChannel]
     ) async throws -> [String: URL] {
         let requestEpoch = epoch
         try checkRequest(requestEpoch)
@@ -300,22 +302,81 @@ public actor LiveTVGuideIndex {
               let guide = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url),
               !guide.guideIcons.isEmpty else { return [:] }
         try checkRequest(requestEpoch)
-        let matcher = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: url))
-        let icons = try matcher.channelIcons(
-            channels: lineup(), names: guide.guideChannels, icons: guide.guideIcons, trustsGuideIDs: trustsGuideIDs
-        )
+        if let catalogRevision {
+            let key = CachedIconsKey(
+                url: url, generation: state.generation, trustsGuideIDs: trustsGuideIDs, catalogRevision: catalogRevision
+            )
+            if let hit = cachedChannelIconsEntries.first(where: { $0.key == key }) {
+                return hit.icons
+            }
+        }
+        let provider = LiveTVGuideSource.provider(for: url)
+        let knownEntries = cachedChannelIconsEntries
+        let generation = state.generation
+        let computed = try await Self.offActor { () -> (revision: String, icons: [String: URL], hit: Bool) in
+            let channels = try lineup()
+            let revision = catalogRevision ?? Self.iconLineupRevision(channels)
+            let key = CachedIconsKey(
+                url: url, generation: generation, trustsGuideIDs: trustsGuideIDs, catalogRevision: revision
+            )
+            if let hit = knownEntries.first(where: { $0.key == key }) {
+                return (revision, hit.icons, true)
+            }
+            let icons = try LiveTVGuideMatcher(provider: provider).channelIcons(
+                channels: channels, names: guide.guideChannels, icons: guide.guideIcons, trustsGuideIDs: trustsGuideIDs
+            )
+            return (revision, icons, false)
+        }
         try checkRequest(requestEpoch)
         let current = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
         try checkRequest(requestEpoch)
         guard current?.generation == state.generation, current?.isReusable(at: clock()) == true else { return [:] }
-        return icons
+        if !computed.hit {
+            let key = CachedIconsKey(
+                url: url, generation: state.generation, trustsGuideIDs: trustsGuideIDs, catalogRevision: computed.revision
+            )
+            cachedChannelIconsEntries.removeAll { $0.key == key || $0.key.url == url }
+            cachedChannelIconsEntries.append((key, computed.icons))
+            if cachedChannelIconsEntries.count > Self.maximumCachedChannelIconEntries {
+                cachedChannelIconsEntries.removeFirst(cachedChannelIconsEntries.count - Self.maximumCachedChannelIconEntries)
+            }
+        }
+        return computed.icons
     }
 
-    /// Returns row IDs whose matched station in this saved XMLTV index has only discontinued-channel
-    /// notices across its parsed schedule. Never starts a download or mutates state.
+    private static func iconLineupRevision(_ channels: [LiveTVChannel]) -> String {
+        var hasher = LiveTVStableHash()
+        hasher.add(String(channels.count))
+        for channel in channels {
+            hasher.add(channel.id)
+            hasher.add(channel.name)
+            hasher.add(channel.guideID ?? "")
+            hasher.add(channel.guideName ?? "")
+            hasher.add(channel.country ?? "")
+            hasher.add(channel.symbol)
+            hasher.add(channel.eventSlot == nil ? "0" : "1")
+            for group in channel.categories { hasher.add(group) }
+        }
+        return "auto-" + String(hasher.value, radix: 16)
+    }
+
+    public func savedIconRevision(from url: URL) async throws -> String? {
+        let requestEpoch = epoch
+        try checkRequest(requestEpoch)
+        guard !requiresValidation || validated[url] == requestEpoch else { return nil }
+        let state = try await cache.guideIndexState(sourceID: Self.sourceID(url), sourceURL: url)
+        try checkRequest(requestEpoch)
+        return state.flatMap { $0.isReusable(at: clock()) ? $0.generation.uuidString : nil }
+    }
+
+    private static func offActor<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let task = Task.detached(priority: Task.currentPriority) { try work() }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
     public func cachedDiscontinuedChannelIDs(
         from url: URL, trustsGuideIDs: Bool,
-        lineup: @Sendable () throws -> [LiveTVPrototypeChannel]
+        lineup: @escaping @Sendable () throws -> [LiveTVChannel]
     ) async throws -> Set<String> {
         let requestEpoch = epoch
         try checkRequest(requestEpoch)
@@ -326,15 +387,12 @@ public actor LiveTVGuideIndex {
               let guide = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url),
               !guide.discontinuedGuideChannelIDs.isEmpty else { return [] }
         try checkRequest(requestEpoch)
-        let matcher = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: url))
-        let matches = matcher.match(
-            channels: try lineup(), guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs
-        )
-        var ids = Set<String>()
-        for stationID in guide.discontinuedGuideChannelIDs {
-            for channel in matches[stationID] ?? [] {
-                ids.insert(channel.id)
-            }
+        let provider = LiveTVGuideSource.provider(for: url)
+        let ids = try await Self.offActor {
+            let matches = LiveTVGuideMatcher(provider: provider).match(
+                channels: try lineup(), guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs
+            )
+            return Set(guide.discontinuedGuideChannelIDs.flatMap { matches[$0] ?? [] }.map(\.id))
         }
         try checkRequest(requestEpoch)
         let current = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
@@ -343,64 +401,101 @@ public actor LiveTVGuideIndex {
         return ids
     }
 
+    public func cachedAiringChannelIDs(
+        from url: URL, trustsGuideIDs: Bool, channels: [LiveTVChannel]
+    ) async throws -> Set<String>? {
+        let requestEpoch = epoch
+        try checkRequest(requestEpoch)
+        guard !requiresValidation || validated[url] == epoch else { return nil }
+        let sourceID = Self.sourceID(url)
+        guard let state = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
+              state.isReusable(at: clock()),
+              let guide = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url) else { return nil }
+        let airing: Set<String>
+        if let recorded = guide.airingGuideChannelIDs {
+            airing = recorded
+        } else {
+            airing = try await cache.programmeStationIDs(sourceID: sourceID)
+                .subtracting(guide.discontinuedGuideChannelIDs)
+        }
+        try checkRequest(requestEpoch)
+        let provider = LiveTVGuideSource.provider(for: url)
+        let result = try await Self.offActor {
+            LiveTVGuideMatcher(provider: provider).channelIDs(
+                airingOnAnyFeed: channels, guideChannels: guide.guideChannels, airing: airing, trustsGuideIDs: trustsGuideIDs
+            )
+        }
+        try checkRequest(requestEpoch)
+        let current = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
+        try checkRequest(requestEpoch)
+        return current?.generation == state.generation && current?.isReusable(at: clock()) == true ? result : nil
+    }
+
     private func cachedPrograms(
-        from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
+        from url: URL, channels: [LiveTVChannel], range: DateInterval,
         trustsGuideIDs: Bool, catalogRevision: String?, pinnedCatalog: PinnedCatalog?,
-        catalog: @Sendable () async throws -> [LiveTVPrototypeChannel]
-    ) async throws -> [LiveTVPrototypeProgram]? {
+        allowingOlderProjection: Bool = false,
+        catalog: @Sendable () async throws -> [LiveTVChannel]
+    ) async throws -> [LiveTVProgram]? {
         guard range.duration > 0, range.duration <= 172_800,
               range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite,
               channels.count <= 2_000 else { throw LiveTVCacheError.invalidRange }
         try Task.checkCancellation()
         guard !closed, !invalidating else { throw CancellationError() }
-        // An explicit refresh must reach the provider before saved rows are trusted again.
         guard !requiresValidation || validated[url] == epoch else { return nil }
-        // DEBUG station dump owed: the saved guide must not answer before the XMLTV has been read once.
+        if !allowingOlderProjection {
+            guard !requiresRevalidation || revalidated[url] == revalidationEpoch else { return nil }
+        }
         guard !LiveTVGuideSnapshotWriter.stationDumpOwed() else { return nil }
         let requestEpoch = epoch
         let sourceID = Self.sourceID(url)
         let now = clock()
         let saved = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
-        var result: [LiveTVPrototypeProgram]?
+        var result: [LiveTVProgram]?
         if let state = saved, state.contains(range), state.isReusable(at: now) {
             try checkRequest(requestEpoch)
-            let projection: String
-            if let pinnedCatalog {
-                (projection, _) = try prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
-            } else if let catalogRevision, cachedProjection?.revision == catalogRevision,
-                      let value = cachedProjection?.value {
-                projection = value
-            } else {
-                let lineup = try await catalog()
-                try checkRequest(requestEpoch)
-                (projection, _) = try prepareProjection(revision: catalogRevision, catalog: { lineup })
-            }
-            if state.projection == projection {
+            if allowingOlderProjection {
                 do {
                     result = try await cache.indexedAccountPrograms(
                         sourceID: sourceID, sourceURL: url, generation: state.generation,
                         channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
-                        isEligible: { [clock] current in
-                            current.projection == projection && current.isReusable(at: clock())
-                        }
+                        isEligible: { [clock] current in current.isReusable(at: clock()) }
                     )
                 } catch LiveTVGuideIndexError.generationChanged { result = nil }
+            } else {
+                let projection: String
+                if let pinnedCatalog {
+                    (projection, _) = try await prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
+                } else if let catalogRevision, cachedProjection?.revision == catalogRevision,
+                          let value = cachedProjection?.value {
+                    projection = value
+                } else {
+                    let lineup = try await catalog()
+                    try checkRequest(requestEpoch)
+                    (projection, _) = try await prepareProjection(revision: catalogRevision, catalog: { lineup })
+                }
+                if state.projection == projection {
+                    do {
+                        result = try await cache.indexedAccountPrograms(
+                            sourceID: sourceID, sourceURL: url, generation: state.generation,
+                            channels: channels, range: range, trustsGuideIDs: trustsGuideIDs,
+                            isEligible: { [clock] current in
+                                current.projection == projection && current.isReusable(at: clock())
+                            }
+                        )
+                    } catch LiveTVGuideIndexError.generationChanged { result = nil }
+                }
             }
         }
-        // A miss is still an answer: it must not outlive cancellation or an invalidation.
         try Task.checkCancellation()
         guard epoch == requestEpoch, !closed, !invalidating else { throw CancellationError() }
         return result
     }
 
-    /// Programmes in the saved guide for `url` whose words match `query`, as listings of `channels`: name matches first,
-    /// then programmes matched only in other metadata. Reads only what is saved; never the network.
-    /// `nil` when the saved guide cannot answer (nothing saved, past its reuse limit, awaiting revalidation, or saved
-    /// for another lineup).
     public func searchPrograms(
-        from url: URL, channels: [LiveTVPrototypeChannel], query: String, range: DateInterval, limit: Int = 100,
+        from url: URL, channels: [LiveTVChannel], query: String, range: DateInterval, limit: Int = 100,
         trustsGuideIDs: Bool = false, catalogRevision: String?, pinnedCatalog: @escaping PinnedCatalog
-    ) async throws -> [LiveTVPrototypeProgram]? {
+    ) async throws -> [LiveTVProgram]? {
         guard range.duration > 0, range.duration <= 32 * 86_400,
               range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite,
               channels.count <= 100_000 else { throw LiveTVCacheError.invalidRange }
@@ -413,9 +508,9 @@ public actor LiveTVGuideIndex {
         guard let state = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
               state.isReusable(at: clock()) else { return nil }
         try checkRequest(requestEpoch)
-        let (projection, _) = try prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
+        let (projection, _) = try await prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
         guard state.projection == projection else { return nil }
-        var result: [LiveTVPrototypeProgram]?
+        var result: [LiveTVProgram]?
         do {
             result = try await cache.searchAccountPrograms(
                 sourceID: sourceID, sourceURL: url, generation: state.generation, channels: channels,
@@ -429,19 +524,134 @@ public actor LiveTVGuideIndex {
 
     private func prepareProjection(
         revision: String?, catalog: PinnedCatalog
-    ) throws -> (String, [LiveTVPrototypeChannel]?) {
-        try checkRequest(epoch)
+    ) async throws -> (String, [LiveTVChannel]?) {
+        let requestEpoch = epoch
+        try checkRequest(requestEpoch)
         if let revision, let cachedProjection, cachedProjection.revision == revision {
             return (cachedProjection.value, nil)
         }
-        // No suspension between memo lookup and publication. A second cold caller shares
-        // this result, but cancellation of the builder cannot cancel that caller's work.
+        if let revision, projectionBuilds[revision]?.epoch == requestEpoch,
+           projectionBuilds[revision]?.cancelling == false {
+            let value = try await joinProjectionBuild(revision: revision, epoch: requestEpoch)
+            try checkRequest(requestEpoch)
+            return (value, nil)
+        }
         let lineup = try catalog()
         guard lineup.count <= 100_000 else { throw LiveTVCacheError.invalidRange }
-        let projection = try Self.projection(lineup, language: language)
-        try Task.checkCancellation()
-        if let revision { cachedProjection = (revision, projection) }
-        return (projection, lineup)
+        try checkRequest(requestEpoch)
+        let language = language
+        #if DEBUG
+        let probe = IPTVLineupProbe.record
+        #endif
+        guard let revision else {
+            let projection = try await Self.offActor {
+                #if DEBUG
+                try IPTVLineupProbe.$record.withValue(probe) {
+                    try Self.projection(lineup, language: language)
+                }
+                #else
+                try Self.projection(lineup, language: language)
+                #endif
+            }
+            try checkRequest(requestEpoch)
+            return (projection, lineup)
+        }
+        let value = try await joinOrStartProjectionBuild(
+            revision: revision, epoch: requestEpoch, lineup: lineup, language: language
+        )
+        try checkRequest(requestEpoch)
+        return (value, lineup)
+    }
+
+    private func joinProjectionBuild(revision: String, epoch requestEpoch: UUID) async throws -> String {
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let cachedProjection, cachedProjection.revision == revision,
+                   self.epoch == requestEpoch, !closed, !invalidating {
+                    continuation.resume(returning: cachedProjection.value)
+                    return
+                }
+                guard projectionBuilds[revision]?.epoch == requestEpoch,
+                      projectionBuilds[revision]?.cancelling == false else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                projectionBuilds[revision]?.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelProjectionWaiter(revision: revision, waiterID: waiterID) }
+        }
+    }
+
+    private func joinOrStartProjectionBuild(
+        revision: String, epoch requestEpoch: UUID, lineup: [LiveTVChannel], language: String?
+    ) async throws -> String {
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let cachedProjection, cachedProjection.revision == revision,
+                   self.epoch == requestEpoch, !closed, !invalidating {
+                    continuation.resume(returning: cachedProjection.value)
+                    return
+                }
+                guard self.epoch == requestEpoch, !closed, !invalidating else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if projectionBuilds[revision] == nil || projectionBuilds[revision]?.epoch != requestEpoch
+                    || projectionBuilds[revision]?.cancelling == true {
+                    let buildID = UUID()
+                    #if DEBUG
+                    let probe = IPTVLineupProbe.record
+                    #endif
+                    let task = Task.detached(priority: Task.currentPriority) {
+                        let result = Result {
+                            #if DEBUG
+                            try IPTVLineupProbe.$record.withValue(probe) {
+                                try Self.projection(lineup, language: language)
+                            }
+                            #else
+                            try Self.projection(lineup, language: language)
+                            #endif
+                        }
+                        await self.finishProjectionBuild(
+                            revision: revision, id: buildID, epoch: requestEpoch, result: result
+                        )
+                    }
+                    projectionBuilds[revision] = ProjectionBuild(
+                        id: buildID, epoch: requestEpoch, task: task
+                    )
+                }
+                projectionBuilds[revision]?.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelProjectionWaiter(revision: revision, waiterID: waiterID) }
+        }
+    }
+
+    private func cancelProjectionWaiter(revision: String, waiterID: UUID) {
+        guard let continuation = projectionBuilds[revision]?.waiters.removeValue(forKey: waiterID) else { return }
+        continuation.resume(throwing: CancellationError())
+        if projectionBuilds[revision]?.waiters.isEmpty == true {
+            projectionBuilds[revision]?.cancelling = true
+            projectionBuilds[revision]?.task.cancel()
+        }
+    }
+
+    private func finishProjectionBuild(
+        revision: String, id: UUID, epoch requestEpoch: UUID, result: Result<String, any Error>
+    ) {
+        guard let current = projectionBuilds[revision], current.id == id else { return }
+        projectionBuilds.removeValue(forKey: revision)
+        let admitted = !closed && !invalidating && epoch == requestEpoch && !current.cancelling
+        if admitted, case .success(let value) = result {
+            cachedProjection = (revision, value)
+        }
+        for continuation in current.waiters.values {
+            if admitted { continuation.resume(with: result) }
+            else { continuation.resume(throwing: CancellationError()) }
+        }
     }
 
     private func checkRequest(_ requestEpoch: UUID) throws {
@@ -449,21 +659,15 @@ public actor LiveTVGuideIndex {
         guard epoch == requestEpoch, !closed, !invalidating else { throw CancellationError() }
     }
 
-    /// Brings a guide that is already saved for `url` up to date once it is older than the
-    /// chosen update interval. Returns when it next falls due, or nil when automatic updates
-    /// are off or nothing is saved; a guide is never downloaded here for the first time.
     public func updateSaved(
-        from url: URL, catalog: @Sendable () async throws -> [LiveTVPrototypeChannel],
+        from url: URL, catalog: @Sendable () async throws -> [LiveTVChannel],
         revalidate: @escaping Revalidate
     ) async throws -> Date? {
         try await refreshSaved(from: url, catalog: catalog, trigger: .scheduled, revalidate: revalidate).nextDue
     }
 
-    /// `updateSaved` for either trigger. The only difference is the due gate: `.manual` asks the server about a saved
-    /// guide that is not due, or when automatic updates are off (`nextDue` is then nil). A guide that was never saved
-    /// is still never downloaded here, and the guide's own refusal and backoff rules are not bypassed.
     public func refreshSaved(
-        from url: URL, catalog: @Sendable () async throws -> [LiveTVPrototypeChannel],
+        from url: URL, catalog: @Sendable () async throws -> [LiveTVChannel],
         trigger: SavedGuideRefreshTrigger, revalidate: @escaping Revalidate
     ) async throws -> SavedGuideRefreshReport {
         let interval = updateInterval()
@@ -498,29 +702,38 @@ public actor LiveTVGuideIndex {
         return SavedGuideRefreshReport(nextDue: next, transferredGuides: 1, committedInputs: takeUnreportedChanges(url))
     }
 
-    /// Reported only on a successful return; a throw or cancellation leaves the change for the next refresh.
     private func takeUnreportedChanges(_ url: URL) -> SavedGuideCommittedInputs {
         guard let change = unreportedChanges.removeValue(forKey: url) else { return SavedGuideCommittedInputs() }
         return SavedGuideCommittedInputs(guideChanges: [change])
     }
 
-    /// The debug snapshot's guide half for the saved guide at `url` (`LiveTVGuideSnapshot`); nil when none is saved.
     public func snapshotRecords(from url: URL, range: DateInterval) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
         guard !closed else { return nil }
         return try await cache.guideSnapshotRecords(sourceID: Self.sourceID(url), sourceURL: url, range: range)
     }
 
+    public func markNeedsRevalidation() {
+        revalidationEpoch = UUID()
+        requiresRevalidation = true
+        revalidated.removeAll()
+    }
+
     public func invalidate() async {
         epoch = UUID()
         cachedProjection = nil
-        // An invalidation follows a credential or authorization change: unreported changes belong to the old one.
+        cachedChannelIconsEntries.removeAll()
         unreportedChanges.removeAll()
         requiresValidation = true
         validated.removeAll()
+        requiresRevalidation = false
+        revalidated.removeAll()
         invalidating = true
         let task = flight?.task
         let transient = Array(transientTasks.values)
         let reindexing = Array(reindexTasks.values)
+        let projections = Array(projectionBuilds.values)
+        for key in projectionBuilds.keys { projectionBuilds[key]?.cancelling = true }
+        for build in projections { build.task.cancel() }
         flight?.cancelling = true
         task?.cancel()
         for task in transient { task.cancel() }
@@ -528,6 +741,7 @@ public actor LiveTVGuideIndex {
         await task?.value
         for task in transient { _ = await task.result }
         for task in reindexing { await task.value }
+        for build in projections { await build.task.value }
         invalidating = false
     }
 
@@ -555,7 +769,9 @@ public actor LiveTVGuideIndex {
                 if flight == nil {
                     let id = UUID()
                     let requestEpoch = epoch
+                    let requestRevalidationEpoch = revalidationEpoch
                     let force = forcing || (requiresValidation && validated[url] != epoch)
+                        || (requiresRevalidation && revalidated[url] != revalidationEpoch)
                     let cache = cache
                     let language = language
                     let progress = GuideProgressRelay()
@@ -573,7 +789,8 @@ public actor LiveTVGuideIndex {
                         self.finish(id: id, epoch: requestEpoch, result: result)
                     }
                     flight = Flight(
-                        id: id, url: url, projection: projection, epoch: requestEpoch, forced: force, task: task,
+                        id: id, url: url, projection: projection, epoch: requestEpoch,
+                        revalidationEpoch: requestRevalidationEpoch, forced: force, task: task,
                         progress: progress
                     )
                 }
@@ -617,9 +834,14 @@ public actor LiveTVGuideIndex {
         admissionWaiters.removeAll()
         for continuation in admissions { continuation.resume() }
         let admitted = !closed && !invalidating && epoch == requestEpoch && !current.cancelling
-        if admitted, case .success = result { validated[current.url] = epoch }
-        // Committed in the cache whoever is still waiting; reported once by `refreshSaved` unless invalidated first.
+        if admitted, case .success = result {
+            validated[current.url] = epoch
+            if current.revalidationEpoch == revalidationEpoch {
+                revalidated[current.url] = current.revalidationEpoch
+            }
+        }
         if !closed, !invalidating, epoch == requestEpoch, case .success(.imported(_, let change)) = result {
+            cachedChannelIconsEntries.removeAll { $0.key.url == current.url }
             let stations = Set(unreportedChanges[current.url]?.changedStationIDs ?? []).union(change.changedStationIDs)
             unreportedChanges[current.url] = SavedGuideSourceChange(
                 sourceKey: change.sourceKey, contentRevision: change.contentRevision, changedStationIDs: stations.sorted()
@@ -647,8 +869,6 @@ public actor LiveTVGuideIndex {
         let reason = saved == nil ? "none" : saved?.projection != projection ? "lineupChanged"
             : saved?.contains(range) != true ? "window" : force ? "forced" : "emptyFeed"
         PlozzLog.networking.info("IPTV_INDEX outcome=download reason=\(reason)")
-        // Only validate a representation that can answer this exact projection
-        // and window. A 304 cannot supply stations/intervals we never indexed.
         let previous = dumpOwed ? nil : eligible?.cacheMetadata.flatMap { $0.hasValidator ? $0 : nil }
         #if DEBUG
         IPTVLineupProbe.record?(.guideDownloads)
@@ -667,8 +887,6 @@ public actor LiveTVGuideIndex {
                 PlozzLog.networking.info("IPTV_INDEX outcome=notModified")
                 return .indexed(validated)
             }
-            // A 304 no-store revokes the saved representation. Obtain a full
-            // response instead of publishing success from a deleted index.
             let revoke = Task.detached(priority: .utility) {
                 try await cache.removeDownloadedGuide(sourceID: sourceID, sourceURL: url)
             }
@@ -684,7 +902,6 @@ public actor LiveTVGuideIndex {
             throw LiveTVSourceImportError.invalidResponse
         }
         ServerLiveTVGuideProgress.report?(.init(stage: .readingGuide))
-        // A no-store replacement revokes persistence even when its XML is bad.
         if !response.permitsPersistence {
             let revoke = Task.detached(priority: .utility) {
                 try await cache.removeDownloadedGuide(sourceID: sourceID, sourceURL: url)
@@ -719,7 +936,7 @@ public actor LiveTVGuideIndex {
         )
         let before = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url)
         try Task.checkCancellation()
-        let imported = try await cache.importGuide(
+        let imported = try await cache.importGuideWhileReading(
             data: response.data, sourceID: sourceID, channels: lineup,
             provider: LiveTVGuideSource.provider(for: url), now: range.start,
             sourceURL: url, preferredLanguage: language, indexState: state
@@ -737,7 +954,6 @@ public actor LiveTVGuideIndex {
         ))
     }
 
-    /// A digest of each station's names and icon address, so a change is detected without keeping or logging the icon URL.
     private static func stationFingerprints(_ guide: LiveTVGuideImport) -> [String: String] {
         guide.guideChannels.reduce(into: [:]) { result, station in
             let icon = guide.guideIcons[station.key]?.absoluteString ?? ""
@@ -751,8 +967,7 @@ public actor LiveTVGuideIndex {
         LiveTVIdentityDigest.hex(SHA256.hash(data: Data(url.absoluteString.utf8)))
     }
 
-    /// The lineup's own part of the projection: its guided channels and the language, not the matcher rules or parser version.
-    static func lineupKey(_ catalog: [LiveTVPrototypeChannel], language: String?) throws -> String {
+    static func lineupKey(_ catalog: [LiveTVChannel], language: String?) throws -> String {
         var hasher = SHA256()
         hasher.update(data: try JSONEncoder().encode(["account-xmltv-lineup-v1", language]))
         for channel in catalog.filter({ $0.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false })
@@ -765,10 +980,7 @@ public actor LiveTVGuideIndex {
         return LiveTVIdentityDigest.hex(hasher.finalize())
     }
 
-    /// The saved projection names the matcher's rules (`LiveTVGuideStationIndex.rulesFingerprint`): the stations a saved guide
-    /// retains are the ones those rules pick for the lineup, so a rules change re-indexes it once. Each guide address has its own
-    /// saved index that retains by the lineup alone, so adding or removing another guide never makes this one stale.
-    private static func projection(_ catalog: [LiveTVPrototypeChannel], language: String?) throws -> String {
+    private static func projection(_ catalog: [LiveTVChannel], language: String?) throws -> String {
         #if DEBUG
         IPTVLineupProbe.record?(.projectionBuilds)
         #endif
@@ -776,8 +988,6 @@ public actor LiveTVGuideIndex {
         hasher.update(data: try JSONEncoder().encode([
             "account-xmltv-stations-v3", String(LiveTVXMLTVParser.cacheVersion), LiveTVGuideStationIndex.rulesFingerprint, language
         ]))
-        // Only a channel with a guide ID can be given listings. Leaving the others out keeps
-        // a saved guide usable when a provider renames its event channels through the day.
         let guided = catalog.filter {
             $0.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
@@ -791,7 +1001,6 @@ public actor LiveTVGuideIndex {
     }
 }
 
-/// Foreground consumers can join a quiet background import without downloading again.
 private final class GuideProgressRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: ServerLiveTVGuideProgress?
@@ -801,7 +1010,6 @@ private final class GuideProgressRelay: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         handlers[id] = handler
-        // Consumers enqueue only; serialize replay with updates so old progress cannot win.
         if let latest { handler(latest) }
     }
 

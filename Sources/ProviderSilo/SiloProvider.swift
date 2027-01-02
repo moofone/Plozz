@@ -21,7 +21,7 @@ extension SiloProvider: ServerProfilePhotoProviding {
     }
 }
 
-public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, ServerProfilePINVerifying, Sendable {
+public final class SiloProvider: MetadataRefreshing, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, ServerProfilePINVerifying, Sendable {
     public let kind: ProviderKind = .silo
     public let session: UserSession
     public let trackerWatchHistory: TrackerWatchHistory?
@@ -96,8 +96,45 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
             guard let item = page.items.first(where: { $0.id == id }) else { throw AppError.notFound }
             return item
         }
-        let dto: SiloItem = try await client.request("/catalog/items/\(try SiloAPI.pathComponent(id))")
-        return map(dto)
+        let dto = try await detail(id)
+        let item = map(dto)
+        guard item.kind == .series, item.id == id, trackerWatchHistory?.enabled != true,
+              SeriesSpecialsIndex.shouldLoad,
+              let all = dto.user_data?.episodeCounts,
+              all.remaining > 0, all.total > 1 else { return item }
+        do {
+            let page = try await seasons(id)
+            try Task.checkCancellation()
+            guard try page.nextCursor() == nil else { return item }
+            var seen = Set<Int>()
+            var special: SeriesEpisodeCounts?
+            var total = 0
+            var remaining = 0
+            for season in page.items {
+                guard let number = season.season_number, number >= 0, seen.insert(number).inserted,
+                      season.series_id == nil || season.series_id == id,
+                      let counts = season.user_data?.episodeCounts,
+                      counts.total <= all.total - total else { return item }
+                total += counts.total
+                remaining += counts.remaining
+                if number == 0 { special = counts }
+            }
+            guard total == all.total, remaining == all.remaining,
+                  let special, let regular = all.excluding(special) else { return item }
+            return regular.applying(to: item)
+        } catch let error as AppError where !error.deniesLibraryAccess && !error.interruptsAccountReads {
+            try Task.checkCancellation()
+            PlozzLog.networking.error("Silo season counts unavailable; retaining series totals.")
+            return item
+        }
+    }
+
+    private func detail(_ id: String) async throws -> SiloItem {
+        try await client.request("/catalog/items/\(try SiloAPI.pathComponent(id))")
+    }
+
+    private func seasons(_ id: String) async throws -> SiloCollection<SiloItem> {
+        try await client.request("/catalog/series/\(try SiloAPI.pathComponent(id))/seasons")
     }
 
     public func trailers(for itemID: String) async throws -> [MediaItem] {
@@ -129,14 +166,16 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 guard !page.items.isEmpty else { throw AppError.invalidResponse }
             }
         }
-        let parent = try await item(id: itemID)
+        let parent = try await map(detail(itemID))
         if parent.kind == .series {
-            let page: SiloCollection<SiloItem> = try await client.request(
-                "/catalog/series/\(try SiloAPI.pathComponent(itemID))/seasons")
-            return page.items.map {
+            guard parent.id == itemID else { throw AppError.invalidResponse }
+            let page = try await seasons(itemID)
+            return try page.items.map {
                 var child = map($0, kind: .season)
+                guard child.seriesID == nil || child.seriesID == itemID else { throw AppError.invalidResponse }
                 child.seriesID = itemID
                 child.parentTitle = parent.title
+                child.providerIDs.mergeSeriesProviderIDs(from: parent.providerIDs)
                 return projectingWatchHistory(child)
             }
         }
@@ -199,7 +238,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
                 let page: SiloCollection<SiloProgressEntry> = try await client.request("/progress", query: query)
                 // Progress is newest-first. Fill each library's window without
-                // hydrating the rest of a page or refetching overlapping entries.
+                // hydrating the remaining page or refetching overlapping entries.
                 var start = 0
                 while start < page.items.count, scopeCount < limit {
                     try Task.checkCancellation()
@@ -249,7 +288,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 if summary.kind == .series {
                     var parent = parentSeries[summary.id] ?? summary
                     if parent.logoURL == nil { parent.logoURL = summary.logoURL }
-                    parent.providerIDs.merge(summary.providerIDs) { first, _ in first }
+                    parent.providerIDs.mergeMissingProviderIDs(from: summary.providerIDs)
                     parentSeries[summary.id] = parent
                 }
                 let playableID = dto.play_content_id ?? dto.content_id
@@ -272,7 +311,8 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
             }
         }
         for index in result.indices {
-            // /progress also contains dismissed titles. Only a Home section confirms membership.
+            // Progress includes dismissed titles. Only a Home section confirms
+            // membership.
             result[index].isServerWatchHistoryMember = serverMembers.contains(result[index].id)
             guard let seriesID = result[index].seriesID, let parent = parentSeries[seriesID] else { continue }
             result[index] = inheritingSeriesArtwork(result[index], from: parent)
@@ -334,8 +374,8 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                  URLQueryItem(name: "q", value: query)],
                 limit: limit, libraryID: library.id)
             if shortTitle {
-                // Native q is exact-title-only for a token under four characters.
-                // Keep its episode matches; supplement only movie and series titles.
+                // Short tokens get exact-title matches only. Retain native episode
+                // hits and supplement movie and series titles.
                 let kinds: [MediaItemKind] = library.kind == .video ? [.movie, .series] : [library.kind]
                 for kind in kinds {
                     try Task.checkCancellation()
@@ -481,8 +521,8 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     func mapCatalogItem(_ dto: SiloItem, libraryID: String?) -> MediaItem {
         var item = map(dto, libraryID: libraryID)
-        // Native catalog ID fields carry the same available IDs as detail.
-        // An encoded content-ID anchor alone still needs the legacy fallback.
+        // Native catalog IDs are as complete as detail. An encoded content-ID anchor alone
+        // still needs fallback.
         item.catalogIdentityIsComplete = [dto.imdb_id, dto.tmdb_id, dto.tvdb_id].contains {
             $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
@@ -493,7 +533,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         _ query: [URLQueryItem], limit: Int, stoppingAtID: String? = nil
     ) async throws -> [SiloItem] {
         guard limit > 0 else { return [] }
-        // Silo binds the page size into its cursor scope, including the final page.
+        // Silo binds page size to the cursor scope. Keep it constant even on the last page.
         let pageLimit = min(200, limit)
         var result: [SiloItem] = []
         var cursor: String?
@@ -528,7 +568,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         Self.resourceURL(value, relativeTo: client.baseURL)
     }
 
-    static func resourceURL(_ value: String?, relativeTo baseURL: URL) -> URL? {
+    package static func resourceURL(_ value: String?, relativeTo baseURL: URL) -> URL? {
         guard let value, !value.isEmpty,
               let url = URL(string: value, relativeTo: baseURL)?.absoluteURL, url.host?.isEmpty == false,
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
@@ -570,7 +610,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 PlozzLog.networking.error("Silo returned an invalid file duration.")
             }
         }
-        // A single file's seconds are more precise than catalog runtime in whole minutes.
+        // Prefer single-file duration in seconds to catalog runtime in whole minutes.
         let runtime = dto.duration_seconds ?? dto.user_data?.duration_seconds ?? fileRuntime ?? dto.runtime.map { $0 * 60 }
         let position = dto.position_seconds ?? dto.user_data?.position_seconds
         let played = dto.user_state?.played ?? dto.user_data?.played ?? false
@@ -586,7 +626,6 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         }
         let progress: Double?
         if isContainer {
-            // unplayed_count already includes in-progress episodes.
             if let watchedCount, let unwatchedCount, watchedCount > 0 {
                 progress = Double(watchedCount) / (Double(watchedCount) + Double(unwatchedCount))
             } else {
@@ -656,6 +695,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private func displayRatings(_ ratings: [SiloRating]) -> [ExternalRating] {
         var seen = Set<String>()
         return ratings.enumerated().compactMap { order, rating in
+            guard rating.source != RatingServiceSource.retiredAverageID else { return nil }
             guard rating.score.isFinite, (0...100).contains(rating.score),
                   !rating.source.isEmpty, !rating.name.isEmpty, !rating.display.isEmpty,
                   seen.insert(rating.source).inserted else {
@@ -743,8 +783,8 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         if hasPlus { return "DOVIWithHDR10Plus" }
         if explicitDV, normalized != "DOVI", normalized != "DOLBYVISION" { return explicit }
 
-        // A present zero can be omitted from Silo's JSON. A false presence
-        // flag must not turn legacy/default numeric fields into evidence.
+        // A present zero can be omitted from JSON. An explicit false presence flag
+        // overrides any default numeric value.
         if video.dv_bl_compat_id_present == true
             || (video.dv_bl_compat_id_present == nil && video.dv_bl_compat_id != nil) {
             switch video.dv_bl_compat_id ?? 0 {
@@ -809,7 +849,6 @@ extension SiloProvider: ContinueWatchingRemovable, WatchStateProviding, ResumeSt
             )
             return
         }
-        // Already absent from both native surfaces (including a retried delivery).
     }
 
     public func setPlayed(_ played: Bool, itemID: String) async throws {

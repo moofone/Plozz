@@ -1,8 +1,6 @@
 import CoreModels
 import Foundation
 
-/// Playback/root hydration follows routing changes even when a pinned catalog
-/// presentation keeps its display id. Status, artwork and copy are not inputs.
 public struct HeroPlaybackResolutionKey: Equatable, Sendable {
     private let id: String
     private let kind: MediaItemKind
@@ -43,6 +41,15 @@ public struct HeroPlaybackResolutionKey: Equatable, Sendable {
         self.scopeID = scopeID
         self.identityIndexRevision = identityIndexRevision
     }
+
+    public func sameScope(as other: HeroPlaybackResolutionKey) -> Bool {
+        id == other.id
+            && kind == other.kind
+            && scopeID == other.scopeID
+            && sourceAccountID == other.sourceAccountID
+            && selectedSourceAccountID == other.selectedSourceAccountID
+            && isDiscovery == other.isDiscovery
+    }
 }
 
 public struct HeroResolutionCacheEntry: Sendable {
@@ -57,19 +64,17 @@ public struct HeroResolutionCacheEntry: Sendable {
     public func value(for key: HeroPlaybackResolutionKey) -> MediaItem? {
         self.key == key ? item : nil
     }
+
+    public func retainedValue(for key: HeroPlaybackResolutionKey) -> MediaItem? {
+        self.key.sameScope(as: key) ? item : nil
+    }
 }
 
-/// Content-loading identity, independent of carousel presentation preferences.
-/// Keyed on account/item MEMBERSHIP, not full item values: re-aggregation folds
-/// (`ContentRefresh` reloads Home ~every 15 s while foreground) re-fetch the
-/// same titles with volatile status fields (resume position, availability,
-/// artwork/copy). Those must NOT restart hero curation — otherwise the
-/// `.task(id: heroLoadKey)` chain tears the settled hero, re-resolves it over
-/// the network, and re-warms artwork on every fold (the visible "hero leaves,
-/// art re-renders" flicker and the slow hero paint). Status-only changes have
-/// their own lane, like `HeroStatusRefreshKey` documents below.
+/// Key curation by account and item membership. Volatile progress, availability or artwork changes
+/// must not restart a settled hero.
 public struct HeroCurationLoadKey: Equatable, Sendable {
     public let isAwaitingSources: Bool
+    public let openingSource: HeroSourceKind?
     private let continueWatchingIDs: [Member]
     private let watchlistIDs: [Member]
     private let recentlyAddedIDs: [Member]
@@ -95,6 +100,19 @@ public struct HeroCurationLoadKey: Equatable, Sendable {
         }
     }
 
+    public func canRetainOpening(from previous: Self) -> Bool {
+        guard scopeID == previous.scopeID, configuration == previous.configuration,
+              visibility.disabledKeys == previous.visibility.disabledKeys,
+              let openingSource, openingSource == previous.openingSource else { return false }
+        switch openingSource {
+        case .continueWatching: return continueWatchingIDs.starts(with: previous.continueWatchingIDs)
+        case .recentlyAdded: return recentlyAddedIDs == previous.recentlyAddedIDs
+        case .watchlist:
+            return watchlistIDs == previous.watchlistIDs && watchlistMembershipRevision == previous.watchlistMembershipRevision
+        case .featured, .randomFromLibrary, .collection: return false
+        }
+    }
+
     public init(
         content: HomeViewModel.Content,
         settings: HeroSettings,
@@ -105,7 +123,9 @@ public struct HeroCurationLoadKey: Equatable, Sendable {
         scopeID: ObjectIdentifier,
         seerRevision: UUID,
         isPreparingHome: Bool = false,
+        isShowingTrackerPreview: Bool = false,
         loadingRows: Set<HomeRowKind> = [],
+        pendingHeroFeeds: Set<HomeRowKind> = [],
         language: String = "en"
     ) {
         continueWatchingIDs = settings.isEnabled(.continueWatching) ? content.continueWatching.map(Member.init) : []
@@ -117,7 +137,10 @@ public struct HeroCurationLoadKey: Equatable, Sendable {
         self.visibility = visibility
         self.freshnessRevision = freshnessRevision
         isAwaitingSources = isPreparingHome || HomeHeroLaunchPolicy.isAwaitingSources(
-            settings: settings, loadingRows: loadingRows
+            settings: settings, loadingRows: loadingRows, isShowingTrackerPreview: isShowingTrackerPreview
+        )
+        openingSource = isPreparingHome ? nil : HomeHeroLaunchPolicy.openingSource(
+            for: settings, content: content, pending: pendingHeroFeeds.union(loadingRows)
         )
         let enrichesCollectionHistory = settings.isEnabled(.collection) && settings.hideWatched
         self.identityIndexRevision = settings.requiresDiscoveryVerification
@@ -132,8 +155,8 @@ public struct HeroCurationLoadKey: Equatable, Sendable {
     }
 }
 
-/// Restarts optional status work when published titles or request scope change,
-/// never when a response merely changes availability or download progress.
+/// A status response must not trigger its own refresh by changing availability or download
+/// progress.
 public struct HeroStatusRefreshKey: Equatable, Sendable {
     public let isActive: Bool
     private let configuration: HeroConfigurationKey

@@ -3,22 +3,12 @@ import CoreModels
 import SwiftUI
 import UIKit
 
-/// How a channel logo is presented.
 public enum ChannelLogoStyle: Equatable, Sendable {
-    /// The logo on its themed backing plate: Home, playback and multiview.
     case plate
-    /// The provider's logo in its own colours straight on the row, with no plate,
-    /// sized to fill the guide cell like the Live TV guide design. A dark logo is
-    /// drawn as a white silhouette. `qualityBadge` ("4K" or "8K") sits just outside the logo's top-right
-    /// corner, never over it.
     case bare(qualityBadge: String? = nil)
-    /// The bare logo as the Live TV channel panel draws it: left-aligned at the top of its box, sized to the box at
-    /// `ChannelLogoExtraction.panelAreaFill` (not the guide cell's geometry), and exactly as tall as the logo drawn. The badge sits at the
-    /// logo's top-right corner, outside it, and takes no room.
     case panelLeading(qualityBadge: String? = nil)
 }
 
-/// One cached logo and backing treatment for channel guides and live playback.
 public struct ChannelLogoArtwork: View {
     private let name: String
     private let logoURL: URL?
@@ -31,20 +21,13 @@ public struct ChannelLogoArtwork: View {
     private let plozzChannelMood: LibraryChannelArtworkMood?
     private let style: ChannelLogoStyle
     private let logoNeedsDarkBackground: Bool
-    /// Set for a provider-supplied logo: the brand key it is screened under, so a flag or a logo shared by
-    /// unrelated brands draws the channel name instead. `nil` never screens (user and automatic logos).
     private let placeholderScreeningKey: String?
-    /// The place printed under a bare guide logo shared by several regional channels; `nil` for none.
     private let regionLabel: String?
-    /// Opt-in: when set, a bare logo is drawn only from this synchronously readable cache (`nil` or blank on a miss); nothing is
-    /// loaded, decoded, analysed or written by the row. `nil` keeps the loading behaviour.
     private let preparedArtworkCache: ThemedChannelLogoArtworkCache?
     @State private var loaded: LoadedLogo?
     @State private var screenedOut: URL?
-    /// Steers the plate: light themes default to light backing, dark to dark.
     @Environment(\.themePalette) private var palette
 
-    /// Native controls illuminate the existing artwork plate on focus; standalone artwork stays opaque.
     public init(
         name: String,
         logoURL: URL?,
@@ -101,8 +84,6 @@ public struct ChannelLogoArtwork: View {
     }
 
     public var body: some View {
-        // `.plate` (Home, playback, multiview) draws the themed plate, which shows a warmed `HeroLogoMemo` logo synchronously.
-        // Only a bare style, or a cache-only row (`preparedArtworkCache`), takes the plateless guide path.
         if let logoURL, plozzChannelID == nil, bareStyle != nil || preparedArtworkCache != nil {
             BareChannelLogo(
                 name: name, logoURL: logoURL, size: size, cornerRadius: cornerRadius,
@@ -172,9 +153,6 @@ public struct ChannelLogoArtwork: View {
     }
 }
 
-/// The provider logo, trimmed and fitted like the guide design, with no plate.
-/// Until the logo loads the cell stays empty; if it cannot load, the ordinary
-/// name fallback is shown.
 struct BareChannelLogo: View {
     let name: String
     let logoURL: URL
@@ -186,7 +164,6 @@ struct BareChannelLogo: View {
     var placeholderScreeningKey: String? = nil
     var isPanelLeading = false
     var regionLabel: String? = nil
-    /// Non-nil makes this a cache-only row: no task, no loader, no disk; a miss draws the empty cell.
     var preparedArtworkCache: ThemedChannelLogoArtworkCache? = nil
     @State private var loaded: Loaded?
     @State private var failedURL: URL?
@@ -205,7 +182,6 @@ struct BareChannelLogo: View {
         let prepared: ChannelLogoExtraction.Prepared
     }
 
-    /// The treatment follows the theme's background; part of the cache key with the URL.
     private var theme: ChannelLogoExtraction.Theme { palette.isLight ? .light : .dark }
 
     private var isScreenedOut: Bool {
@@ -238,12 +214,7 @@ struct BareChannelLogo: View {
     private var content: some View {
         Group {
             if let prepared = current, prepared.needsTextFallback, !name.isEmpty {
-                if isPanelLeading {
-                    nameText(in: size, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    let box = ChannelLogoExtraction.GuideGeometry(cellSize: size).box
-                    nameText(in: box, alignment: .leading).frame(width: size.width, height: size.height)
-                }
+                nameMark
             } else if let prepared = current, isPanelLeading {
                 let aspect = Self.drawnAspect(of: prepared.image, fallback: prepared.aspect)
                 let fitted = ChannelLogoExtraction.fittedSize(aspect: aspect, in: size, areaFill: ChannelLogoExtraction.panelAreaFill)
@@ -261,8 +232,6 @@ struct BareChannelLogo: View {
                 labelledLogo(prepared, label: regionLabel)
             } else if let prepared = current {
                 let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: size)
-                // The drawn image's own pixel aspect, not the reported trim aspect:
-                // they differ when the trim crop failed and the original was kept.
                 let layout = geometry.layout(
                     aspect: Self.drawnAspect(of: prepared.image, fallback: prepared.aspect), badge: qualityBadge, inkFill: prepared.inkFill)
                 ZStack(alignment: .topLeading) {
@@ -281,9 +250,21 @@ struct BareChannelLogo: View {
                     plate: ChannelLogoPlate(tone: nil, prefersLight: palette.isLight),
                     size: size, cornerRadius: cornerRadius, artworkInset: artworkInset
                 )
+            } else if !name.isEmpty {
+                nameMark
             } else {
                 Color.clear.frame(width: size.width, height: size.height)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var nameMark: some View {
+        if isPanelLeading {
+            nameText(in: size, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            let box = ChannelLogoExtraction.GuideGeometry(cellSize: size).box
+            nameText(in: box, alignment: .leading).frame(width: size.width, height: size.height)
         }
     }
 
@@ -306,7 +287,6 @@ struct BareChannelLogo: View {
         }
     }
 
-    /// The logo with its place beneath it, centred together on ink in the visible cell (see `ChannelLogoExtraction.labelledLayout`).
     private func labelledLogo(
         _ prepared: ChannelLogoExtraction.Prepared,
         label: String // l10n:content — station region, measured and drawn verbatim.
@@ -354,7 +334,6 @@ struct BareChannelLogo: View {
         }
     }
 
-    /// The channel's cleaned name in the logo slot, for a logo that is not a quality icon or still misses the contrast rule.
     private func nameText(in box: CGSize, alignment: Alignment) -> some View {
         let fontSize = box.height * 0.36
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -364,7 +343,7 @@ struct BareChannelLogo: View {
         return VStack(spacing: 0) {
             ForEach(Array(layout.lines.enumerated()), id: \.offset) { index, line in
                 Text(line)
-                    .font(.system(size: fontSize * layout.scale, weight: .semibold, design: .default))
+                    .font(PlozzTypography.font(size: fontSize * layout.scale, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .allowsTightening(index == layout.lines.count - 1 ? false : true)
@@ -376,8 +355,6 @@ struct BareChannelLogo: View {
     }
 }
 
-/// A channel's picture size beside its logo ("4K"), drawn as the detail pages draw a title's resolution: the filled
-/// `MediaBadgeChip`, its 15 pt type scaled to `fontSize`.
 public struct QualityBadge: View {
     let text: String
     let fontSize: CGFloat
@@ -401,13 +378,6 @@ struct ChannelLogoPlate: Equatable {
     let green: Double
     let blue: Double
 
-    /// - Parameter prefersLight: the theme's side.
-    ///   - Dark themes always get dark backing. A logo whose own solid
-    ///     background is light is backed dark anyway, and dark-only ink is
-    ///     drawn light over it (see `rendersInkLight`) rather than handed a
-    ///     white plate that glares out of a dark guide.
-    ///   - Light themes get light backing unless the ink is predominantly pale,
-    ///     where white would swallow it.
     init(tone: ResolvedLogoTone?, prefersLight: Bool = false) {
         if let original = tone?.backgroundPlate,
            prefersLight || original.luminance < Self.lightPlateLuminance {
@@ -417,7 +387,6 @@ struct ChannelLogoPlate: Equatable {
             return
         }
 
-        // Brand tint stays secondary to contrast.
         let usesLightBacking = Self.usesLightBacking(tone, prefersLight: prefersLight)
         let base = usesLightBacking
             ? (red: 1.0, green: 1.0, blue: 1.0)
@@ -443,14 +412,6 @@ struct ChannelLogoPlate: Equatable {
         return !paleInk
     }
 
-    /// Dark ink on a dark theme's plate is redrawn light so it stays legible.
-    /// Only ink that would genuinely vanish: near-black AND colourless, with no
-    /// bright detail. Deep brand colours — navy, maroon, purple — are dark too,
-    /// but recolouring them loses the brand for no gain in legibility.
-    ///
-    /// Never a logo that still carries its own box (high coverage): recolouring
-    /// that would paint the whole box white. Such a logo keeps its own look,
-    /// as a tile on the dark plate.
     static func rendersInkLight(_ tone: ResolvedLogoTone?, prefersLight: Bool) -> Bool {
         guard !prefersLight, let tone else { return false }
         if let original = tone.backgroundPlate, original.luminance < lightPlateLuminance { return false }
@@ -461,9 +422,6 @@ struct ChannelLogoPlate: Equatable {
 
     private static let lightPlateLuminance = 0.55
 
-    /// A logo that fills its own box — square channel art, a badge on a solid
-    /// card — rather than ink on transparency. The same coverage line the logo
-    /// analysis draws between a boxed and a cut-out logo.
     static func showsAsTile(_ tone: ResolvedLogoTone?) -> Bool {
         (tone?.coverage ?? 0) >= 0.85
     }
@@ -480,7 +438,6 @@ struct ChannelLogoPlateContent: View {
     let cornerRadius: CGFloat
     let artworkInset: CGFloat
     var rendersInkLight = false
-    /// Boxed logos fill more of the plate; playback preserves their source corners.
     var isTile = false
     var hasSourcePlate = false
     var usesControlBackground = false
@@ -488,7 +445,6 @@ struct ChannelLogoPlateContent: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.channelLogoPreservesSourceCorners) private var preservesSourceCorners
 
-    /// A tile hugs the plate more closely than ink does.
     private var inset: CGFloat {
         if horizontalArtworkInset != nil, hasSourcePlate, let image,
            image.size.width <= image.size.height * 1.1 {
@@ -500,14 +456,10 @@ struct ChannelLogoPlateContent: View {
     private var fittedWidth: CGFloat {
         let width = max(1, size.width - (horizontalArtworkInset ?? inset) * 2)
         guard horizontalArtworkInset != nil, let image, image.size.height > 0 else { return width }
-        // Keep a stacked wordmark's fitted area within that of a square mark.
         let aspect = image.size.width / image.size.height
         return min(width, max(1, size.height - inset * 2) * max(1, aspect).squareRoot())
     }
 
-    /// Proportional to the tile itself, not concentric with the plate: a square
-    /// tile sits well inside a wide plate, so its corners don't nest in the
-    /// plate's, and the concentric remainder (a few points) barely read as round.
     private var tileCornerRadius: CGFloat {
         preservesSourceCorners ? 0 : max(4, (size.height - inset * 2) * 0.08)
     }
@@ -535,7 +487,7 @@ struct ChannelLogoPlateContent: View {
                 }
             } else {
                 Text(name)
-                    .font(.system(size: size.height * 0.22, weight: .semibold))
+                    .font(PlozzTypography.font(size: size.height * 0.22, weight: .semibold))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
@@ -570,15 +522,12 @@ private struct ChannelLogoPreservesSourceCornersKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
-    /// Live playback keeps boxed source logos unrounded without changing guide-page tiles.
     var channelLogoPreservesSourceCorners: Bool {
         get { self[ChannelLogoPreservesSourceCornersKey.self] }
         set { self[ChannelLogoPreservesSourceCornersKey.self] = newValue }
     }
 }
 
-/// Plate backing colors resolved by the shared ``ChannelLogoArtwork`` tone rules,
-/// exposed for imperative UIKit guide tiles so tvOS and iOS render identical plates.
 public struct ChannelLogoPlateColors: Equatable, Sendable {
     public let red: Double
     public let green: Double
@@ -599,7 +548,6 @@ public struct ChannelLogoPlateColors: Equatable, Sendable {
     }
 }
 
-/// A prepared and tone-analysed channel logo ready for UIKit station cells.
 public struct ChannelLogoResolvedArtwork: @unchecked Sendable {
     public let image: UIImage
     public let plate: ChannelLogoPlateColors
@@ -608,8 +556,6 @@ public struct ChannelLogoResolvedArtwork: @unchecked Sendable {
     public let hasSourcePlate: Bool
 }
 
-/// Shared UIKit entrypoint for ``ChannelLogoArtwork``'s caching and tone pipeline
-/// (`HeroLogoMemo` + `HeroLogoPipeline` + `HeroLogoAnalysis`), avoiding a parallel loader.
 @MainActor
 public enum ChannelLogoUIKitLoader {
     public static func defaultPlate(prefersLight: Bool) -> ChannelLogoPlateColors {

@@ -1,5 +1,12 @@
 import CoreGraphics
 import CoreUI
+#if os(tvOS)
+import CoreModels
+import FeatureLiveTVCore
+import Observation
+import SwiftUI
+import UIKit
+#endif
 import XCTest
 @testable import FeatureLiveTV
 
@@ -191,36 +198,7 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertFalse(LiveTVGlassListItem.footer("f").isFocusable)
     }
 
-    // MARK: Context menu
-
     private let canvas = CGSize(width: 1920, height: 1080)
-
-    func testContextMenuHeight() {
-        XCTAssertEqual(LiveTVGlassContextMenuGeometry.height(entryCount: 5), 338)
-    }
-
-    func testContextMenuOpensBelowCellWhenItFits() {
-        let cell = CGRect(x: 600, y: 424, width: 400, height: 82)
-        let origin = LiveTVGlassContextMenuGeometry.origin(forCellFrame: cell, canvas: canvas, entryCount: 5)
-        XCTAssertEqual(origin, CGPoint(x: 612, y: 520))
-    }
-
-    func testContextMenuOpensAboveCellNearBottom() {
-        let cell = CGRect(x: 600, y: 900, width: 400, height: 82)
-        let origin = LiveTVGlassContextMenuGeometry.origin(forCellFrame: cell, canvas: canvas, entryCount: 5)
-        XCTAssertEqual(origin.y, 900 - 338 - 14)
-    }
-
-    func testContextMenuClampsHorizontally() {
-        let left = LiveTVGlassContextMenuGeometry.origin(
-            forCellFrame: CGRect(x: 0, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
-        )
-        XCTAssertEqual(left.x, 92)
-        let right = LiveTVGlassContextMenuGeometry.origin(
-            forCellFrame: CGRect(x: 1700, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
-        )
-        XCTAssertEqual(right.x, 1920 - 80 - 500)
-    }
 
     // MARK: Channel panel
 
@@ -388,6 +366,13 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertFalse(LiveTVGlassPanelLeftPress.closesPanel(startingAt: nil))
     }
 
+    /// An idle event slot's Watch is disabled, so focus opens on Multiview and Left closes the panel from there.
+    func testThePanelsFirstControlIsOneThatCanTakeFocus() {
+        XCTAssertEqual(LiveTVGlassChannelPanel.Control.first(showsReminder: false, canWatch: true), .watch)
+        XCTAssertEqual(LiveTVGlassChannelPanel.Control.first(showsReminder: false, canWatch: false), .multiview)
+        XCTAssertEqual(LiveTVGlassChannelPanel.Control.first(showsReminder: true, canWatch: false), .remind)
+    }
+
     func testTheStartingStopComesFromTheFocusedFramesCentreNotFromWhereFocusLandsAfterward() {
         let remind = CGRect(x: 0, y: 0, width: 60, height: 60)
         let watch = CGRect(x: 76, y: 0, width: 180, height: 60)
@@ -411,4 +396,95 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertNil(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: .zero, among: stops))
         XCTAssertNil(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: .null, among: stops))
     }
+
+    #if os(tvOS)
+    @MainActor
+    @Observable
+    final class ActivityHostState {
+        var isActive = false
+    }
+
+    private struct ActivityHostView: View {
+        let state: ActivityHostState
+        let viewSettings: LiveTVViewSettingsStore
+        let namespace: String
+
+        var body: some View {
+            LiveTVView(
+                isActive: state.isActive,
+                catalogStorageAvailable: false,
+                viewSettingsStore: viewSettings,
+                preferencesNamespace: namespace
+            ) { _ in Color.black }
+        }
+    }
+
+    @MainActor
+    func testGlassContentIsAvailableTracksDeletedQuickMenuSmartGuides() {
+        XCTAssertTrue(LiveTVView<EmptyView>.glassContentIsAvailable(
+            for: .filterOptions(rowID: "filter:sports"),
+            allowsManagingChannels: true,
+            hasFavoriteFilter: { $0 == "sports" },
+            hasChannel: { _ in true }
+        ))
+        XCTAssertFalse(LiveTVView<EmptyView>.glassContentIsAvailable(
+            for: .filterOptions(rowID: "filter:sports"),
+            allowsManagingChannels: true,
+            hasFavoriteFilter: { _ in false },
+            hasChannel: { _ in true }
+        ))
+        XCTAssertFalse(LiveTVView<EmptyView>.glassContentIsAvailable(
+            for: .filterMove(rowID: "filter:sports"),
+            allowsManagingChannels: true,
+            hasFavoriteFilter: { _ in false },
+            hasChannel: { _ in true }
+        ))
+        XCTAssertTrue(LiveTVView<EmptyView>.glassContentIsAvailable(
+            for: .filterOptions(rowID: "all"),
+            allowsManagingChannels: true,
+            hasFavoriteFilter: { _ in false },
+            hasChannel: { _ in true }
+        ))
+    }
+
+    @MainActor
+    func testInactiveLiveTVViewDetachesPageBackHandlerAndRefusesBackConsumption() throws {
+        let suite = "GlassPanelLogicTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let viewSettings = LiveTVViewSettingsStore(defaults: defaults)
+        viewSettings.save(LiveTVViewSettings(autoPreview: false, hasChosenAutoPreview: true, startsWithCategories: false))
+        let state = ActivityHostState()
+        let interaction = PlozzPinnedSidebarInteraction()
+
+        let root = ActivityHostView(state: state, viewSettings: viewSettings, namespace: suite)
+            .environment(\.plozzPinnedSidebarInteraction, interaction)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: .zero)
+        window.frame = CGRect(x: 0, y: 0, width: 1_920, height: 1_080)
+        window.rootViewController = UIHostingController(rootView: root)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertNil(interaction.pageBackHandler)
+        XCTAssertFalse(interaction.performPageBack())
+
+        state.isActive = true
+        for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        let attachedHandler = try XCTUnwrap(interaction.pageBackHandler)
+        interaction.setPageHoldsFocus(true)
+
+        state.isActive = false
+        for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertNil(interaction.pageBackHandler)
+        XCTAssertFalse(interaction.pageHoldsFocus)
+        XCTAssertFalse(interaction.performPageBack())
+        XCTAssertFalse(attachedHandler(false))
+        XCTAssertFalse(attachedHandler(true))
+    }
+    #endif
 }

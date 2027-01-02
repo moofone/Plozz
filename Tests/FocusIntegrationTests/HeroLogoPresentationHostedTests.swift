@@ -13,6 +13,172 @@ import XCTest
 
 @MainActor
 final class HeroLogoPresentationHostedTests: XCTestCase {
+    func testSameURLRefreshReplacesMountedLibraryLogo() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let size = CGSize(width: 300, height: 80)
+        let server = try LibraryArtworkServer(images: ["logo": try XCTUnwrap(logoImage(size: size, color: .red).pngData())])
+        defer { server.stop() }
+        let port = try await server.start()
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/logo/\(UUID())"))
+        let item = MediaItem(id: UUID().uuidString, title: "Film", kind: .movie, logoURL: address)
+        fixture.window.rootViewController = UIHostingController(rootView:
+            HeroLogoArtwork(primaryURL: address, maxWidth: 300, maxHeight: 80, presentationPolicy: .whenResolved) {
+                Color.black
+            }.environment(\.plozzArtworkSettings, .init(preference: .library))
+        )
+        try await waitUntil { try redBounds(in: fixture.window) != nil }
+        server.replace("logo", with: try XCTUnwrap(logoImage(size: size, color: .green).pngData()))
+        RefreshedArtwork.shared.refresh(item, from: item)
+        try await waitUntil { try colorBounds(in: fixture.window, channel: 1) != nil }
+        XCTAssertNil(try redBounds(in: fixture.window))
+    }
+
+    func testDelayedCatalogLogoCannotReplaceAnUpgradedServerWordmark() async throws {
+        let catalog = try seedLogo(size: CGSize(width: 100, height: 100))
+        let server = try seedLogo(size: CGSize(width: 600, height: 100))
+        let delayed = LookupProbe()
+        let coordinator = HeroForegroundCoordinator()
+        let foreground = HeroForegroundUIView(frame: CGRect(x: 0, y: 0, width: 1500, height: 480))
+        coordinator.view = foreground
+        defer {
+            delayed.release()
+            coordinator.cancelLoads()
+            foreground.stopContinuousUpdates()
+            removeSeededLogo(catalog)
+            removeSeededLogo(server)
+        }
+        func apply(focused: Bool) {
+            let model = HeroForegroundModel(
+                itemID: "movie", title: "Movie", logoURL: nil, metadataText: nil, ratingBadgeText: nil,
+                scheduleLine: nil, overview: nil, ratings: [], familyGuidanceAge: nil, pills: [],
+                selectedIndex: 0, heroFocused: focused, dots: nil
+            )
+            coordinator.prepare([], current: model)
+            coordinator.apply(model, metadataVisible: true)
+        }
+        var showing = MediaItem(id: "movie", title: "Movie", kind: .movie, backdropURL: catalog)
+        showing.watchlistAliasID = MediaAliasID()
+        showing.artworkSelections = [.init(placement: .logo, references: [.remote(catalog)])]
+        coordinator.logoReferences["movie"] = showing.artworkReferences(for: .logo)
+        coordinator.logoFallbacks["movie"] = { await delayed.resolve(catalog, waitsForRelease: true) }
+        apply(focused: false)
+        try await waitUntil { delayed.calls == 1 }
+        var fresh = showing
+        fresh.artworkSelections = []
+        fresh.preferWatchlistArtwork(poster: nil, backdrop: fresh.backdropURL, logo: server, accountID: "server")
+        let upgraded = try XCTUnwrap(HeroLiveMerge.merge(
+            showing: [showing], fresh: [fresh], limit: 1, preservesLineup: true
+        ).items.first)
+        coordinator.logoReferences["movie"] = upgraded.artworkReferences(for: .logo)
+        coordinator.logoFallbacks["movie"] = nil
+        apply(focused: false)
+        let imageView = try XCTUnwrap(foreground.subviews.compactMap { $0 as? UIImageView }.first)
+        try await waitUntil { imageView.image != nil }
+        delayed.release()
+        try await waitUntil { delayed.completed }
+        let image = try XCTUnwrap(imageView.image)
+        XCTAssertGreaterThan(image.size.width, image.size.height * 4)
+        apply(focused: true)
+        XCTAssertTrue(imageView.image?.cgImage === image.cgImage)
+        XCTAssertEqual(imageView.alpha, 1)
+    }
+
+    func testLoadedLogoStaysUntilBetterArtworkIsReady() async throws {
+        let first = try seedLogo(size: CGSize(width: 100, height: 100))
+        let better = try seedLogo(size: CGSize(width: 600, height: 100))
+        let delayed = LookupProbe()
+        let coordinator = HeroForegroundCoordinator()
+        let foreground = HeroForegroundUIView(frame: CGRect(x: 0, y: 0, width: 1500, height: 480))
+        coordinator.view = foreground
+        defer {
+            delayed.release()
+            coordinator.cancelLoads()
+            foreground.stopContinuousUpdates()
+            removeSeededLogo(first)
+            removeSeededLogo(better)
+        }
+        func apply(_ overview: String) {
+            let model = HeroForegroundModel(
+                itemID: "movie", title: "Movie", logoURL: nil, metadataText: nil, ratingBadgeText: nil,
+                scheduleLine: nil, overview: overview, ratings: [], familyGuidanceAge: nil, pills: [],
+                selectedIndex: 0, heroFocused: false, dots: nil
+            )
+            coordinator.prepare([], current: model)
+            coordinator.apply(model, metadataVisible: true)
+        }
+        coordinator.logoReferences["movie"] = [.remote(first)]
+        apply("Before")
+        let imageView = try XCTUnwrap(foreground.subviews.compactMap { $0 as? UIImageView }.first)
+        try await waitUntil { imageView.image != nil }
+        let shown = imageView.image?.cgImage
+
+        coordinator.logoReferences["movie"] = []
+        coordinator.logoFallbacks["movie"] = { await delayed.resolve(better, waitsForRelease: true) }
+        apply("After")
+        try await waitUntil { delayed.calls == 1 }
+        XCTAssertTrue(imageView.image?.cgImage === shown, "The logo must not flash back to text")
+        XCTAssertFalse(imageView.isHidden)
+
+        delayed.release()
+        try await waitUntil { imageView.image?.cgImage !== shown }
+        let image = try XCTUnwrap(imageView.image)
+        XCTAssertGreaterThan(image.size.width, image.size.height * 4)
+    }
+
+    func testPersistentHomeSwitchesToTheLibraryTitleDuringLogoArrival() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let url = try seedLogo(size: CGSize(width: 300, height: 80))
+        defer { removeSeededLogo(url) }
+        let foreground = HeroForegroundUIView(frame: fixture.window.bounds)
+        let coordinator = HeroForegroundCoordinator()
+        defer { coordinator.cancelLoads(); foreground.stopContinuousUpdates() }
+        fixture.window.rootViewController?.view.addSubview(foreground)
+        coordinator.view = foreground
+        let model = HeroForegroundModel(
+            itemID: "movie", title: "Library title", logoURL: url, metadataText: nil, ratingBadgeText: nil,
+            scheduleLine: nil, overview: nil, ratings: [], familyGuidanceAge: nil,
+            pills: [], selectedIndex: 0, heroFocused: false, dots: nil
+        )
+        coordinator.apply(model, metadataVisible: true)
+        let image = try XCTUnwrap(foreground.subviews.compactMap { $0 as? UIImageView }.first)
+        try await waitUntil { image.image != nil }
+        coordinator.updateArtworkPolicy(.init(area: .home, settings: .init(usesPlainTextTitles: true)))
+        coordinator.apply(model, metadataVisible: true)
+        let title = try XCTUnwrap(foreground.subviews.compactMap { $0 as? UILabel }.first { $0.text == model.title })
+        XCTAssertFalse(title.isHidden)
+        XCTAssertNil(image.image)
+        try await waitUntil { image.layer.animationKeys()?.isEmpty != false }
+        XCTAssertFalse(title.isHidden)
+        XCTAssertEqual(title.alpha, 1)
+        XCTAssertNil(image.image)
+    }
+
+    func testPlainTextSkipsLogoPreloadingAndIgnoresCachedArtwork() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let url = try seedLogo(size: CGSize(width: 300, height: 80))
+        defer { removeSeededLogo(url) }
+        let item = MediaItem(id: UUID().uuidString, title: "Library title", kind: .movie)
+        let probe = LookupProbe()
+        let fallback = HeroLogoFallback(for: item) { await probe.resolve(url) }
+        let settings = ArtworkSettings(usesPlainTextTitles: true)
+        await HeroLogoPreloader.prepare(references: [], fallback: fallback, policy: .init(settings: settings))
+        XCTAssertEqual(probe.calls, 0)
+        let state = LogoLanguageFixtureState()
+        fixture.window.rootViewController = UIHostingController(rootView:
+            LogoLanguageFixture(state: state, fallback: fallback)
+        )
+        try await waitUntil { try redBounds(in: fixture.window) != nil }
+        let calls = probe.calls
+        state.settings = settings
+        try await waitUntil { try redBounds(in: fixture.window) == nil && colorBounds(in: fixture.window, channel: 1) != nil }
+        XCTAssertEqual(probe.calls, calls)
+        state.settings = .default
+        try await waitUntil { try redBounds(in: fixture.window) != nil }
+    }
+
     func testShowcaseDisplaysServerSeriesSynopsisWithEpisodeSpoilersEnabled() async throws {
         let fixture = try await makeFixture()
         defer { fixture.close() }
@@ -92,6 +258,7 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
 
     @Observable fileprivate final class LogoLanguageFixtureState {
         var language = "en"
+        var settings = ArtworkSettings.default
     }
 
     private struct LogoLanguageFixture: View {
@@ -102,7 +269,8 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             HeroLogoArtwork(
                 primaryURL: nil, asyncFallbackURL: fallback,
                 maxWidth: 300, maxHeight: 80, presentationPolicy: .whenResolved
-            ) { Text("Fallback") }
+            ) { Text("Fallback").foregroundStyle(.green) }
+            .environment(\.plozzArtworkSettings, state.settings)
             .environment(\.locale, Locale(identifier: state.language))
             .environment(\.colorScheme, .dark)
         }
@@ -232,10 +400,90 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
                     .environment(\.themePalette, .dark)
             )
             let channel = settings.isEnabled ? 1 : 0
-            // The whole TV hero has its own entrance. The fixture has no fetchable
-            // references; only the rail's prepared bitmap can supply these pixels.
             try await waitUntil { (try colorBounds(in: fixture.window, channel: channel)?.width ?? 0) > 200 }
             if settings.isEnabled { XCTAssertNil(try redBounds(in: fixture.window)) }
+        }
+    }
+
+    func testMovieHeroReturnsWithLateFormats() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        let model = ReturningHero()
+        fixture.window.rootViewController = UIHostingController(rootView: ReturningHeroView(model: model)
+            .environment(HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore(
+                HeroBackgroundSettings(homeTrailerEnabled: false, detailMode: .off)
+            )))
+            .environment(HeroTrailerController())
+            .environment(\.colorScheme, .dark)
+            .environment(\.themePalette, .dark)
+            .background(Color.black))
+        try await Task.sleep(for: .seconds(1))
+        withAnimation(SeriesHeroRevealTransition.ambient) { model.receded = true }
+        try await Task.sleep(for: .milliseconds(260))
+        model.versions = [
+            MediaVersion(id: "uhd", width: 3840, height: 2160, isDefault: true,
+                         videoCodec: "hevc", videoRange: "HDR10", audioCodec: "eac3", audioChannels: 6),
+            MediaVersion(id: "hd", width: 1920, height: 1080)
+        ]
+        try await Task.sleep(for: .milliseconds(100))
+        withAnimation(SeriesHeroRevealTransition.movieReturn) { model.receded = false }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 420, height: 1080), format: format)
+        var frames: [UIImage] = []
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(32))
+            frames.append(renderer.image { _ in
+                fixture.window.drawHierarchy(in: fixture.window.bounds, afterScreenUpdates: false)
+            })
+        }
+        func positions(_ image: UIImage) throws -> (play: Int, badge: Int, more: Int)? {
+            let cg = try XCTUnwrap(image.cgImage)
+            let pixels = try XCTUnwrap(cg.dataProvider?.data) as Data
+            let peak = (0..<cg.height).map { pixels[$0 * cg.bytesPerRow + 110 * 4] }.max() ?? 0
+            guard peak > 32 else { return nil }
+            func lit(_ y: Int, _ range: Range<Int>) -> Bool {
+                range.contains { pixels[y * cg.bytesPerRow + $0 * 4] > peak / 2 }
+            }
+            let rows = 0..<cg.height
+            guard let play = rows.last(where: { lit($0, 80..<170) }),
+                  let badge = rows.first(where: { lit($0, 260..<410) }),
+                  let more = rows.last(where: { lit($0, 260..<410) }) else { return nil }
+            return (play, badge, more)
+        }
+        let settled = try XCTUnwrap(positions(XCTUnwrap(frames.last)))
+        var moving = 0
+        for image in frames {
+            guard let frame = try positions(image), frame.play < settled.play - 20 else { continue }
+            if moving == 0 {
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "late-formats-return"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            moving += 1
+            XCTAssertEqual(frame.badge - frame.play, settled.badge - settled.play, accuracy: 3)
+            XCTAssertEqual(frame.more - frame.play, settled.more - settled.play, accuracy: 3)
+        }
+        XCTAssertGreaterThan(moving, 0, "Must sample the visible return before the foreground lands.")
+    }
+
+    @Observable fileprivate final class ReturningHero {
+        var receded = false
+        var versions: [MediaVersion] = []
+    }
+
+    private struct ReturningHeroView: View {
+        @Bindable var model: ReturningHero
+        var body: some View {
+            DetailHeroView(
+                item: MediaItem(id: "hero", title: "SIGNAL", kind: .movie, overview: "Across the stars.",
+                                productionYear: 2025, runtime: 7200, allowsTitleBasedMetadataMatching: false),
+                browserReceded: $model.receded, spoilerSettings: .default, playTitle: "Play", onPlay: {},
+                versions: model.versions, onSelectVersion: { _ in }
+            )
         }
     }
 
@@ -312,8 +560,6 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
         let referenceImage = UIGraphicsImageRenderer(bounds: fixture.window.bounds).image { _ in
             fixture.window.drawHierarchy(in: fixture.window.bounds, afterScreenUpdates: true)
         }
-        // Vision can group PG and Documentary into one observation, cropping
-        // different end letters at each fit. Measure the full painted row.
         func paintedWidth(at genre: CGRect) throws -> CGFloat {
             let band = CGRect(x: 0, y: floor(genre.minY), width: 900, height: ceil(genre.height))
             let pixels = try rgbaPixels(in: fixture.window, rect: band)
@@ -502,8 +748,6 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             visibility.focusedRowID = row.id
             for _ in 0..<10 {
                 try await Task.sleep(for: .milliseconds(20))
-                // Sample both native surfaces in the same frame. Pixel scanning
-                // blocks long enough for the presentation to advance afterward.
                 let windowLayer = fixture.window.layer.presentation() ?? fixture.window.layer
                 let contentLayer = content.layer.presentation() ?? content.layer
                 let columnLayer = column.layer.presentation() ?? column.layer
@@ -674,7 +918,7 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
         let play = try XCTUnwrap(pills.first)
         let watchlist = try XCTUnwrap(pills.last)
         let label = try XCTUnwrap(play.subviews.compactMap { $0 as? UILabel }.first)
-        var defaultWidth: CGFloat = 0
+        var defaultSizing: (pill: CGFloat, text: CGFloat)?
         let iconSize = watchlist.bounds.size
         for category: UIContentSizeCategory in [.large, .accessibilityExtraExtraExtraLarge, .large] {
             fixture.window.traitOverrides.preferredContentSizeCategory = category
@@ -693,12 +937,12 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(label.bounds.width, ceil(label.intrinsicContentSize.width))
             XCTAssertLessThan(play.frame.maxX, watchlist.frame.minX)
             XCTAssertEqual(watchlist.bounds.size, iconSize)
-            if defaultWidth == 0 {
-                defaultWidth = play.bounds.width
-            } else if category == .large {
-                XCTAssertEqual(play.bounds.width, defaultWidth, accuracy: 1)
+            let textWidth = ceil(label.intrinsicContentSize.width)
+            if let defaultSizing {
+                XCTAssertEqual(play.bounds.width - defaultSizing.pill, textWidth - defaultSizing.text, accuracy: 1,
+                               "Only the change in native text width should resize the Play action at \(category).")
             } else {
-                XCTAssertGreaterThan(play.bounds.width, defaultWidth)
+                defaultSizing = (play.bounds.width, textWidth)
             }
         }
     }
@@ -1130,13 +1374,13 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
     }
 
     func testDetailPreviewSynopsisWrapsAtDefaultAndTruncatesAtLargestTextSize() throws {
-        func height(_ native: DynamicTypeSize, local: Int, lines: Int) throws -> CGFloat {
+        func height(_ native: DynamicTypeSize, local: Int, lines: Int, locale: String = "en_US") throws -> CGFloat {
             let scale = PlozzTypography.scale(local: HeroTextSize(rawValue: local).scale,
                                               app: MetadataBadgeSpacing.textScale(for: native))
             let renderer = ImageRenderer(content:
                 HeroPreviewSynopsis(scale: scale, lines: lines)
                     .frame(width: HeroDescriptionFactsLayout.minimumWidth)
-                    .environment(\.locale, Locale(identifier: "en_US"))
+                    .environment(\.locale, Locale(identifier: locale))
             )
             return try XCTUnwrap(renderer.uiImage).size.height
         }
@@ -1147,7 +1391,10 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
                              "At Apple TV 5/9 the Default preview should demonstrate a multiline description.")
         let largest = try height(.accessibility5, local: 5, lines: limit)
         XCTAssertGreaterThan(largest, try height(.accessibility5, local: 5, lines: limit - 1))
-        XCTAssertGreaterThan(try height(.accessibility5, local: 5, lines: 20), largest,
+        // On tvOS 26 the fixed native font fits the English sample in exactly four lines.
+        let overflowLocale = MetadataBadgeSpacing.textScale(for: .accessibility5) > 1 ? "en_US" : "de_DE"
+        XCTAssertGreaterThan(try height(.accessibility5, local: 5, lines: 20, locale: overflowLocale),
+                             try height(.accessibility5, local: 5, lines: limit, locale: overflowLocale),
                              "At both maxima the preview should demonstrate Detail's real four-line cap.")
         for (native, local, label): (DynamicTypeSize, Int, String) in [
             (.accessibility1, 0, "Apple TV 5 of 9 - Plozz Default"),
@@ -1183,7 +1430,6 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             fixture.window.layoutIfNeeded()
             let card = try XCTUnwrap(findPreviewCard(in: host.view))
             let frame = card.convert(card.bounds, to: fixture.window)
-            // Left side of the first episode: no sun in the artwork and no neighboring caption.
             let crop = CGRect(x: frame.minX + 28, y: frame.maxY - 160, width: 100, height: 160).integral
             let pixels = try rgbaPixels(in: fixture.window, rect: crop)
             let width = Int(crop.width)
@@ -1340,7 +1586,6 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             let small = try layoutWordmarkBounds(style: style, pickerFrame: frame, in: fixture.window)
             XCTAssertEqual(small.width / baseline.width, 0.5, accuracy: 0.04)
-            // The fictional text includes scaled font descent; trimmed real artwork is checked separately.
             XCTAssertEqual(small.maxY, baseline.maxY, accuracy: 4)
             XCTAssertEqual(try rgbaPixels(in: fixture.window, rect: classicFrame), otherBaseline)
             attachPreview(in: fixture.window, name: "logo-layout-live-\(style)-small")
@@ -1672,12 +1917,10 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
                 id: UUID().uuidString, title: "Series fixture", kind: .series,
                 backdropURL: url, logoURL: url
             )
-            let model = SeriesHeroRecedeModel()
-            model.isReceded = true
             let host = UIHostingController(rootView:
                 Color.black.overlay(alignment: .top) {
                     SeriesEpisodeBrowser(
-                        series: series, recedeModel: model, showsSeasons: true,
+                        series: series, isReceded: .constant(true), showsSeasons: true,
                         focusAnchorID: "logo-fixture",
                         seasonContent: {
                             Color.purple.frame(height: SeriesEpisodeBrowserLayout.seasonBarHeight)
@@ -1813,6 +2056,10 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
     }
 
     private func seedLogo(size: CGSize, color: UIColor = .red) throws -> URL {
+        try cacheLogo(logoImage(size: size, color: color))
+    }
+
+    private func logoImage(size: CGSize, color: UIColor) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
@@ -1823,7 +2070,7 @@ final class HeroLogoPresentationHostedTests: XCTestCase {
             color.setFill()
             context.fill(CGRect(origin: CGPoint(x: 10, y: 10), size: size))
         }
-        return try cacheLogo(image)
+        return image
     }
 
     private func cacheLogo(_ image: UIImage) throws -> URL {

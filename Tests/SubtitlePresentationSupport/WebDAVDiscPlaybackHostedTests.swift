@@ -236,7 +236,6 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
                 let path = "BDMV/index.bdmv"
                 var index = try Data(contentsOf: XCTUnwrap(files[path]))
                 let table = index[8..<12].reduce(0) { ($0 << 8) | Int($1) }
-                // Unsupported Java first-play, unchanged native top-menu declaration.
                 index.replaceSubrange((table + 4)..<(table + 16),
                                       with: [0x80, 0, 0, 0, 0, 0, 48, 48, 48, 48, 48, 0])
                 overrides[path] = index
@@ -249,8 +248,6 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
                 objects.append(feature)
                 objects[43] = UInt8(objects.count - 44)
                 objects[49] = 3
-                // First play jumps to title 1, whose object plays clip 1.
-                // The independent top-menu object plays clip 2.
                 objects.replaceSubrange(54..<66, with: [
                     0x21, 0x81, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0
                 ])
@@ -292,7 +289,8 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
                         bytes[index + offset] = UInt8(truncatingIfNeeded: value >> (24 - offset * 8))
                     }
                 }
-                // 2.002 seconds loses a tick when converted through Double and truncated.
+                // Converting 90,090 ticks to 2.002 seconds through Double and
+                // truncating back to ticks loses one tick.
                 let boundary: UInt32 = discShortSecondItem ? 90_090 : 4 * 45_000
                 write32(boundary, into: &first, at: 16)
                 first[29] = 1
@@ -764,6 +762,13 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
         engine.configureLiveOutput(.init(isAudible: false, sharesAudioSession: true, suppressesDisplayMatching: true))
         let initiallyRendered = await engine.hasRenderedVideoFrame()
         XCTAssertFalse(initiallyRendered)
+        var firstReadyPosition: TimeInterval?
+        if case .networkDisc = request.playbackSource, !discMenus, startPosition > 0 {
+            engine.onLiveOutputReadinessChanged = { [weak engine] in
+                guard firstReadyPosition == nil, let engine, engine.hasPresentedVideoFrame else { return }
+                firstReadyPosition = engine.currentTime
+            }
+        }
         addTeardownBlock {
             await engine.stop()
             await engine.drainTransport()
@@ -795,9 +800,14 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
             await engine.load(request: request, startPosition: 0)
             XCTAssertNil(engine.discMenu)
             try await waitForPlayback(engine, after: 1, before: selected.duration)
+            XCTAssertEqual(Set(engine.subtitleClipRanges.keys), ["00002"])
+            XCTAssertEqual(engine.subtitleClipRanges["00002"]?.first?.lowerBound, 0)
             let rendered = await engine.hasRenderedVideoFrame()
             XCTAssertTrue(rendered)
             return
+        }
+        if case .networkDisc = request.playbackSource, !discMenus {
+            XCTAssertEqual(engine.subtitleClipRanges, ["00001": [0..<8], "00002": [8..<16]])
         }
         if discJava {
             let menu = try XCTUnwrap(engine.discMenu)
@@ -1001,6 +1011,11 @@ final class WebDAVDiscPlaybackHostedTests: XCTestCase {
         let firstRenderedDuration = started.duration(to: renderedAt)
         let playToFirstRenderedDuration = preparationStarted.duration(to: renderedAt)
         let firstPresentedPosition = engine.currentTime
+        if engine.onLiveOutputReadinessChanged != nil {
+            engine.onLiveOutputReadinessChanged = nil
+            XCTAssertEqual(try XCTUnwrap(firstReadyPosition), startPosition, accuracy: 1,
+                           "The opening frame must not be published as the resumed picture.")
+        }
         await recordIO?("firstFrame")
         XCTAssertGreaterThanOrEqual(firstPresentedPosition, max(0, startPosition - 1))
         XCTAssertLessThan(firstPresentedPosition, startPosition + 5)

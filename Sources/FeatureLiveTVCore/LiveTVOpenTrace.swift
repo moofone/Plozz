@@ -1,8 +1,6 @@
 #if DEBUG && os(tvOS)
 import Foundation
 
-/// Test-only monotonic checkpoints for the cached Live TV open. `begin` is set by the hosted test just before selection;
-/// each checkpoint keeps only its first occurrence, so per-row work never logs. Absent from release builds.
 public enum LiveTVOpenTrace {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var begin: ContinuousClock.Instant?
@@ -20,7 +18,6 @@ public enum LiveTVOpenTrace {
         }
     }
 
-    /// Checkpoints in occurrence order with milliseconds since `begin`.
     public static func snapshot() -> [(name: String, milliseconds: Double)] {
         lock.withLock {
             guard let begin else { return [] }

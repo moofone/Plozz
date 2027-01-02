@@ -6,9 +6,8 @@ import SwiftUI
 import UIKit
 @testable import AppShelliOS
 
-/// Keep the shipping Home scroll view, geometry, rails, cards and image pipeline.
-/// Only the 20 server accounts and their compressed poster responses are synthetic.
 struct DenseHomeScrollFixture: View {
+    var populatedRowsFirst = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var app: PlozziOSAppModel?
     @State private var home: HomeViewModel?
@@ -30,7 +29,9 @@ struct DenseHomeScrollFixture: View {
                 .environment(\.themePalette, .dark)
                 .environment(\._accessibilityReduceMotion, reduceMotion || ProcessInfo.processInfo.arguments.contains("--reduce-editor-motion"))
                 .environment(\.plozzMetrics, .touch(density: .standard))
-                .overlay(alignment: .bottomTrailing) { ScrollControls(home: home, gate: gate, minute: minute) }
+                .overlay(alignment: .bottomTrailing) {
+                    if !populatedRowsFirst { ScrollControls(home: home, gate: gate, minute: minute) }
+                }
                 .overlay(alignment: .bottomLeading) {
                     if let editorRefresh, home.isRefreshingContinueWatching {
                         Button("Finish refresh") { editorRefresh.open() }
@@ -84,6 +85,11 @@ struct DenseHomeScrollFixture: View {
             app.accountsProviders.tokenResolver = { _ in "fixture" }
             app.accountsProviders.reloadAccounts()
             await app.settings.homeVisibility.prepareServerDefaults(accounts: app.accountsProviders.homeAccounts)
+            if populatedRowsFirst {
+                for row in HomeGlobalRow.selectable {
+                    app.settings.homeVisibility.setGlobalRowEnabled(false, for: row)
+                }
+            }
             if let gate {
                 let first = app.settings.homeVisibility.visibility.rowCustomization?.availableServerRows.prefix(4) ?? []
                 gate.allow(Set(first.map { "\($0.accountID)-\($0.section.id)" }))
@@ -114,7 +120,6 @@ struct DenseHomeScrollFixture: View {
         }
     }
 
-    /// Queried on demand, never a scroll delegate, timer or display-link observer.
     private struct ScrollControls: View {
         let home: HomeViewModel
         let gate: PublicationGate?
@@ -187,9 +192,6 @@ struct DenseHomeScrollFixture: View {
     }
 }
 
-/// Fixed deadlines, keyed by source batch, not by request arrival order or gesture.
-/// Only compressed bytes are prepared before launch. The shipping image pipeline first
-/// gets each shelf's bytes when the provider delivers that shelf.
 private final class MinuteDelivery: @unchecked Sendable {
     private let lock = NSLock()
     private var startTime = 0.0, epoch = 0.0
@@ -243,8 +245,6 @@ private final class MinuteDelivery: @unchecked Sendable {
     }
 }
 
-/// Stop after the first two source batches. The next provider request suspends
-/// until UIKit recognizes the real vertical pan, not a guessed delay after launch.
 private final class PublicationGate: @unchecked Sendable {
     private let lock = NSLock()
     private var opened = false
@@ -439,7 +439,6 @@ private struct DenseShelfProvider: MediaProvider {
                         let hue = CGFloat((server * 67 + shelf * 13 + index * 19) % 360) / 360
                         UIColor(hue: hue, saturation: 0.76, brightness: 0.79, alpha: 1).setFill()
                         context.fill(CGRect(origin: .zero, size: size))
-                        // A common band lets the UI test distinguish actual decoded posters from gray cards.
                         UIColor(red: 0.97, green: 0.34, blue: 0.07, alpha: 1).setFill()
                         context.fill(CGRect(x: 0, y: 170, width: 320, height: 96))
                         context.cgContext.setFillColor(UIColor.white.cgColor)

@@ -107,6 +107,37 @@ final class IPTVPlaybackLifecycleTests: XCTestCase {
         try await waitUntil { await source.activeRequestCount == 0 }
     }
 
+    func testStopReturnsOnlyAfterTheProviderRequestsEnded() async throws {
+        let source = try IPTVTestHTTPServer { _ in
+            .init(data: Data(repeating: 0x47, count: 131_072), delay: .seconds(30))
+        }
+        let origin = try await source.start()
+        addTeardownBlock { await source.stop() }
+        let proxy = try IPTVPlaybackProxy(origin: origin.appendingPathComponent("live.ts"), headers: [:])
+        _ = try await proxy.start()
+        await proxy.preconnectDirectLive()
+        try await waitUntil { await source.requestCount == 1 }
+        // One request whose end is reported late.
+        proxy.openRequests.begin()
+        let returned = expectation(description: "stop returned"), early = expectation(description: "stop returned early")
+        early.isInverted = true
+        Task { await proxy.stop(); early.fulfill(); returned.fulfill() }
+        await fulfillment(of: [early], timeout: 0.3)
+        proxy.openRequests.end()
+        await fulfillment(of: [returned], timeout: 2)
+    }
+
+    func testARequestThatNeverEndsIsNotWaitedForLong() async {
+        let requests = IPTVOpenRequests()
+        await requests.waitUntilEnded()
+        requests.begin()
+        let start = ContinuousClock.now
+        await requests.waitUntilEnded(limit: .milliseconds(50))
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(50))
+        requests.end()
+        await requests.waitUntilEnded()
+    }
+
     func testConcurrentStopsDrainTheStreamAndQueuedRootRequests() async throws {
         let source = try IPTVTestHTTPServer { _ in
             .init(data: Data(repeating: 0x47, count: 131_072), delay: .seconds(30))

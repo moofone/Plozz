@@ -114,7 +114,7 @@ final class LiveTVSearchGuideTests: XCTestCase {
 
     @MainActor
     func testTheGuideListsAiringChannelsThenNameMatchesAndRestoresTheLineup() {
-        let model = LiveTVPrototypeModel(channels: [
+        let model = LiveTVModel(channels: [
             channel("a", 1, "Alpha"), channel("b", 2, "Smurf TV"), channel("c", 3, "Cartoons"), channel("d", 4, "Delta"),
         ])
         let ordinary = model.guideRowIDs
@@ -138,14 +138,14 @@ final class LiveTVSearchGuideTests: XCTestCase {
         XCTAssertTrue(model.searchGuideProgramIDs(on: "c").isEmpty)
     }
 
-    private func channel(_ id: String, _ number: Int, _ name: String) -> LiveTVPrototypeChannel {
+    private func channel(_ id: String, _ number: Int, _ name: String) -> LiveTVChannel {
         .init(id: id, number: number, name: name, category: "Kids", symbol: "tv", accent: 0, source: .iptv, tagline: "",
               configuredSourceID: "s")
     }
 
     private func program(
         _ id: String, channel: String, title: String, start: TimeInterval, description: String? = nil
-    ) -> LiveTVPrototypeProgram {
+    ) -> LiveTVProgram {
         .init(
             id: id, channelID: channel, title: title, subtitle: "",
             start: now.addingTimeInterval(start), end: now.addingTimeInterval(start + 1_800),

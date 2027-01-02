@@ -97,22 +97,29 @@ struct MediaRowRefreshIndicator: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry package var railTopFocusClearance: CGFloat = 0
+}
+
 public struct MediaRowScroll<Content: View>: View {
+    @Environment(\.railTopFocusClearance) private var topFocusClearance
     #if os(iOS)
     @Environment(\.plozzCardStyle) private var cardStyle
     #endif
     private let metrics: PlozzMetrics
     private let leadingInset: CGFloat
     private let trailingInset: CGFloat
+    private let windowed: Bool
     private let content: Content
 
     public init(
-        metrics: PlozzMetrics, leadingInset: CGFloat, trailingInset: CGFloat,
+        metrics: PlozzMetrics, leadingInset: CGFloat, trailingInset: CGFloat, windowed: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.metrics = metrics
         self.leadingInset = leadingInset
         self.trailingInset = trailingInset
+        self.windowed = windowed
         self.content = content()
     }
 
@@ -123,19 +130,21 @@ public struct MediaRowScroll<Content: View>: View {
         let spacing = metrics.cardSpacing
         #endif
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: spacing) {
-                content
-            }
+            stack(spacing: spacing)
             #if os(iOS)
             .scrollTargetLayout()
             #else
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
             #endif
-            // Callers cancel this clearance with the shared rail offsets in layout,
-            // while focused artwork and shadows retain room to draw.
             .padding(.vertical, metrics.railShadowClearance)
+            #if os(tvOS)
+            .padding(.top, topFocusClearance)
+            #endif
         }
+        #if os(tvOS)
+        .padding(.top, -topFocusClearance)
+        #endif
         #if os(iOS)
         .contentMargins(.leading, leadingInset, for: .scrollContent)
         .contentMargins(.trailing, trailingInset, for: .scrollContent)
@@ -143,9 +152,17 @@ public struct MediaRowScroll<Content: View>: View {
         #endif
         .scrollClipDisabled()
     }
+
+    @ViewBuilder
+    private func stack(spacing: CGFloat) -> some View {
+        if windowed {
+            HStack(spacing: spacing) { content }
+        } else {
+            LazyHStack(spacing: spacing) { content }
+        }
+    }
 }
 
-/// Shared rail chrome; scrolling cards and compact recovery content own their bodies.
 public struct MediaRowSection<Content: View>: View {
     private let title: Text?
     private let leadingInset: CGFloat

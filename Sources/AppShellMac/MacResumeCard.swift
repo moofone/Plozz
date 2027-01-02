@@ -15,7 +15,6 @@ extension ContinueWatchingArtworkStyle {
     }
 }
 
-/// Editing a Home row is transactional, unlike editing preferences in Settings.
 @MainActor
 struct MacContinueWatchingDraft {
     private struct HomeSeed: HomeLibraryVisibilityStoring {
@@ -54,6 +53,10 @@ struct MacResumeSource: Hashable {
     let blurred: Bool
     let logos: [ArtworkReference]
 
+    static func usesSeriesLogo(_ item: MediaItem, in area: ArtworkArea) -> Bool {
+        item.kind == .episode && (area == .continueWatching || area == .playback)
+    }
+
     init(item: MediaItem, style: ContinueWatchingArtworkStyle, spoilers: SpoilerSettings, settings: ArtworkSettings,
          area: ArtworkArea = .continueWatching) {
         let portrait = style == .portraitPosters
@@ -73,8 +76,8 @@ struct MacResumeSource: Hashable {
         let protected = spoilers.shouldHideThumbnail(for: item)
         blurred = protected && !style.showsSeriesArtwork && spoilers.mode == .blur
         artwork = protected && !blurred ? item.protectedSeriesArtworkReferences(prefersPortrait: portrait) : references.uniqueArtwork
-        logos = style == .logoAndArtwork && !spoilers.shouldHideText(for: item)
-            ? item.artworkReferences(for: .logo) : []
+        let candidates = style == .logoAndArtwork ? item.artworkReferences(for: .logo) : []
+        logos = protected ? item.excludingEpisodeStills(from: candidates) : candidates
     }
 }
 
@@ -123,9 +126,10 @@ struct MacResumeCardFace: View {
                                     local: source.artwork) { candidates in
                     MacArtwork(candidates: candidates, blurred: source.blurred) { image, reference, unavailable in
                         let carriesTitle = !unavailable && reference.map { item.titleBearingArtwork.contains($0) } == true
-                        MacArtwork(candidates: carriesTitle ? [] : source.logos) { logo, _, missing in
+                        MacLogoArtwork(item: item, area: area, local: source.logos,
+                                       enabled: style == .logoAndArtwork && !carriesTitle) { logo, pending in
                             MacResumeArtwork(style: style, details: details, item: item, showsCaption: showsCaption,
-                                             image: image, logo: logo, title: title, logoPending: logo == nil && !missing,
+                                             image: image, logo: logo, title: title, logoPending: pending,
                                              carriesTitle: carriesTitle, hidePlayback: hidePlayback || hidden,
                                              missingArtwork: unavailable, download: download)
                         }
@@ -186,7 +190,7 @@ struct MacResumeArtwork: View {
     let item: MediaItem
     let showsCaption: Bool
     let image: CGImage?
-    let logo: CGImage?
+    let logo: MacPreparedLogo?
     let title: String // l10n:content — media title for artwork fallback
     var logoPending = false
     var carriesTitle = false

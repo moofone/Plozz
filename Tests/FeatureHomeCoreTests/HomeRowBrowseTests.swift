@@ -1,6 +1,7 @@
 import CoreModels
 import CoreNetworking
 @testable import FeatureHomeCore
+import Observation
 import ProviderJellyfin
 import XCTest
 
@@ -206,6 +207,117 @@ final class HomeRowBrowseTests: XCTestCase {
         XCTAssertNil(refreshed.refreshedForHistoryChange())
     }
 
+    func testContinueWatchingReservesItsSlotAcrossLateSnapshotAndLibraryMatch() async throws {
+        for matches in [true, false] {
+            let history = TrackerWatchHistory(enabled: true)
+            history.preparingSnapshot = true
+            let gate = PageGate()
+            let movie = MediaItem(id: "film", title: "Film", kind: .movie, runtime: 1000,
+                                  providerIDs: ["Tmdb": matches ? "12" : "13"])
+            let provider = BrowseFactoryProvider([movie], trackerWatchHistory: history)
+            let account = ResolvedAccount(account: Account(id: "one", from: provider.session), provider: provider)
+            let home = HomeViewModel(accounts: [account], layoutStore: InMemoryHomeLayoutStore(), prepareVisibility: {
+                if !history.observations.isEmpty { _ = await gate.wait() }
+            })
+            defer { home.invalidate() }
+            await home.load()
+            XCTAssertTrue(home.hasCompletedLiveLoad)
+            XCTAssertTrue(home.loadingRows.contains(.continueWatching))
+            XCTAssertFalse(home.hasLiveContinueWatching)
+            let snapshot = try TrackerHistorySnapshot(trackerID: "trakt", connectionID: "viewer",
+                observations: [.init(recordID: "resume/1", kind: .movie, identities: [.external(source: "tmdb", value: "12")],
+                                     fact: .pausedProgress(30, at: Date()))], expectedCount: 1)
+            history.install(.init([snapshot]))
+            history.preparingSnapshot = false
+            XCTAssertTrue(home.loadingRows.contains(.continueWatching))
+            await gate.waitUntilStarted()
+            let rows = HomeRow.rows(for: try XCTUnwrap(home.state.value), isLibraryVisible: { _ in true },
+                                    loadingRows: home.loadingRows)
+            XCTAssertGreaterThan(rows.first { $0.kind == .continueWatching }?.loadingPlaceholderCount ?? 0, 0)
+            await gate.finish(.init(items: [], nextOffset: nil))
+            let deadline = ContinuousClock.now + .seconds(3)
+            while home.isRefreshing && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertFalse(home.loadingRows.contains(.continueWatching))
+            XCTAssertEqual(home.state.value?.continueWatching.map(\.id), matches ? ["film"] : [])
+        }
+    }
+
+    func testLeadingTrackerCardsOpenHeroBeforeSlowTailAndRetireOnDenialOrCancellation() async throws {
+        for outcome in ["complete", "denied", "cancelled"] {
+            let history = TrackerWatchHistory(enabled: true)
+            let watches = try (1...18).map { id in
+                try TrackerHistoryObservation(recordID: "watch\(id)", kind: .episode,
+                    identities: [.external(source: "series-tvdb:s1e1", value: "\(id)")],
+                    season: 1, episode: 1, fact: .watched(at: Date(timeIntervalSince1970: Double(id == 3 ? 2 : id))))
+            }
+            history.replace(snapshots: [try .init(trackerID: "trakt", connectionID: "viewer",
+                                                  observations: watches, expectedCount: watches.count)])
+            let session = UserSession(
+                server: .init(id: "server", name: "Server", baseURL: URL(string: "https://media.test")!, provider: .jellyfin),
+                userID: "viewer", userName: "Viewer", deviceID: "device", accessToken: "test-token"
+            )
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            let tail = Task { for await _ in gate {} }
+            let http = TrackerPreviewHTTP(tail: tail, deniesAccess: outcome == "denied")
+            let provider = JellyfinProvider(session: session, accountID: "account", trackerWatchHistory: history, http: http)
+            let account = ResolvedAccount(account: .init(id: "account", from: session), provider: provider)
+            let home = HomeViewModel(accounts: [account], layoutStore: InMemoryHomeLayoutStore())
+            defer { home.invalidate() }
+            let preview = expectation(description: "Leading items available while oldest episode is blocked")
+            withObservationTracking { _ = home.isShowingTrackerPreview } onChange: { preview.fulfill() }
+            let load = Task { await home.load() }
+            await fulfillment(of: [preview], timeout: 3)
+            let leading = home.state.value?.continueWatching.map(\.id) ?? []
+            // Tied shows straddling the window boundary must arrive together.
+            XCTAssertEqual(leading, (4...18).reversed().map { "next\($0)" })
+            XCTAssertTrue(home.hasLiveContinueWatching)
+            XCTAssertFalse(home.pendingHeroFeeds.contains(.continueWatching))
+            XCTAssertFalse(home.loadingRows.contains(.continueWatching))
+            XCTAssertTrue(home.isRefreshingContinueWatching)
+            if outcome == "cancelled" { home.cancelPendingLoad() }
+            release.finish()
+            await load.value
+            XCTAssertFalse(home.isShowingTrackerPreview)
+            XCTAssertEqual(home.state.value?.continueWatching.map(\.id) ?? [],
+                           outcome == "complete" ? leading + ["next2", "next3", "next1"] : [])
+            if outcome == "denied" { XCTAssertEqual(home.rowFailures[.continueWatching], .unauthorized) }
+        }
+    }
+
+    func testTrackerDismissalRetainsOtherHomeCardsUntilReloadAndClearsOnDisconnect() async throws {
+        let history = TrackerWatchHistory(enabled: true)
+        let key = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        history.configureDismissal(key: key) { _ in }
+        let movies = ["12", "13"].map {
+            MediaItem(id: $0, title: $0, kind: .movie, runtime: 1000, providerIDs: ["Tmdb": $0])
+        }
+        let records = try movies.map {
+            try TrackerHistoryObservation(recordID: "resume/\($0.id)", kind: .movie,
+                identities: [.external(source: "tmdb", value: $0.id)], fact: .pausedProgress(30, at: Date()))
+        }
+        history.replace(snapshots: [try .init(trackerID: "trakt", connectionID: "viewer",
+                                              observations: records, expectedCount: 2)])
+        let provider = BrowseFactoryProvider(movies, trackerWatchHistory: history)
+        let account = ResolvedAccount(account: Account(id: "one", from: provider.session), provider: provider)
+        var allowed = true
+        let home = HomeViewModel(accounts: [account], layoutStore: InMemoryHomeLayoutStore(), isLoadingAllowed: { allowed })
+        defer { home.invalidate() }
+        await home.load()
+        let initial = try XCTUnwrap(home.state.value)
+        XCTAssertEqual(initial.continueWatching.count, 2)
+        allowed = false
+        try await history.dismiss(try XCTUnwrap(initial.continueWatching.first { $0.id == "12" }))
+        XCTAssertEqual(home.state.value?.continueWatching.map(\.id), ["13"])
+        await Task.yield()
+        XCTAssertEqual(home.state.value?.latest, initial.latest)
+        allowed = true
+        await home.load(showLoadingState: false)
+        XCTAssertEqual(home.state.value?.continueWatching.map(\.id), ["13"])
+        history.configureDismissal(key: nil) { _ in XCTFail() }
+        XCTAssertNil(home.state.value)
+    }
+
     func testTrackerHistoryBrowserRejectsServerPreviewAndServerWatchMutations() async throws {
         let history = TrackerWatchHistory(enabled: true)
         history.replace(snapshots: [try TrackerHistorySnapshot(trackerID: "trakt", connectionID: "viewer",
@@ -226,6 +338,17 @@ final class HomeRowBrowseTests: XCTestCase {
         XCTAssertEqual(browser.items.map(\.id), ["tracked"])
         XCTAssertEqual(browser.items.first?.resumePosition, 250)
         XCTAssertEqual(browser.items.first?.isFavorite, true)
+        let home = HomeViewModel(accounts: [account], layoutStore: InMemoryHomeLayoutStore())
+        defer { home.invalidate() }
+        await home.load()
+        var updatedMovie = movie.taggingSource("account")
+        updatedMovie.title = "Updated"
+        let mutation = MediaItemMutation(itemIDs: ["tracked"], scopedItemIDs: ["account:tracked"], refreshedMetadata: updatedMovie)
+        home.applyWatchedState(mutation)
+        await browser.applyMutation(mutation)
+        XCTAssertEqual(home.state.value?.continueWatching.first?.title, "Updated")
+        XCTAssertEqual(browser.items.first?.title, "Updated")
+        XCTAssertEqual(browser.items.first?.resumePosition, 250)
         history.replace(snapshots: [try TrackerHistorySnapshot(trackerID: "trakt", connectionID: "viewer",
             observations: [.init(recordID: "resume", kind: .movie, identities: [.external(source: "tmdb", value: "12")],
                                  fact: .pausedPercentage(percent: 50, updatedAt: nil))], expectedCount: 1)])
@@ -793,7 +916,6 @@ final class HomeRowBrowseTests: XCTestCase {
                 XCTAssertFalse(browser.hasMore)
                 XCTAssertTrue(browser.items.allSatisfy { $0.libraryID == "tv" && $0.sourceAccountID == "account" })
             }
-            // Custom rows have a separate bounded pager when switching back to their unsorted preview.
             browser.query = scope == "customWeb" ? .init(media: .shows) : .init()
             await browser.load()
             XCTAssertEqual(browser.items.map(\.id), Array(names.reversed()))
@@ -1036,6 +1158,38 @@ private actor Pages {
         return page(start, limit)
     }
     func recover() { failureAt = nil }
+}
+
+private struct TrackerPreviewHTTP: HTTPClient {
+    let tail: Task<Void, Never>
+    let deniesAccess: Bool
+
+    func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
+        let body: String
+        if endpoint.path.hasSuffix("/Views") {
+            body = #"{"Items":[{"Id":"tv","CollectionType":"tvshows"},{"Id":"other","CollectionType":"tvshows"}]}"#
+        } else if endpoint.path.hasSuffix("/Items") {
+            if endpoint.queryItems.contains(where: { $0.name == "ParentId" && $0.value == "other" }) {
+                return (Data(#"{"Items":[],"TotalRecordCount":0}"#.utf8),
+                        HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let titles = (1...18).map { id in
+                #"{"Id":"\#(id)","Type":"Series","ProviderIds":{"Tvdb":"\#(id)"}}"#
+            }
+            body = #"{"Items":[\#(titles.joined(separator: ","))],"TotalRecordCount":18}"#
+        } else if endpoint.path.hasSuffix("/Episodes"), let id = endpoint.path.split(separator: "/").dropLast().last {
+            if id == "1" {
+                await tail.value
+                if deniesAccess { throw AppError.unauthorized }
+            }
+            body = """
+            {"Items":[{"Id":"seen\(id)","Type":"Episode","SeriesId":"\(id)","ParentIndexNumber":1,"IndexNumber":1},
+                      {"Id":"next\(id)","Type":"Episode","SeriesId":"\(id)","ParentIndexNumber":1,"IndexNumber":2}],
+             "TotalRecordCount":2}
+            """
+        } else { body = "[]" }
+        return (Data(body.utf8), HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
 }
 
 private actor GroupedShelfHTTP: HTTPClient {

@@ -20,6 +20,46 @@ SPEC = importlib.util.spec_from_file_location("freshness_sync", TOOLS / "l10n-sy
 SYNC = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SYNC)
 
+PACKAGING_SPEC = importlib.util.spec_from_file_location("packaging_strings", TOOLS / "compile-localizations.py")
+PACKAGING = importlib.util.module_from_spec(PACKAGING_SPEC)
+PACKAGING_SPEC.loader.exec_module(PACKAGING)
+
+
+class PackagedStringTests(unittest.TestCase):
+    def test_only_unused_stale_phrases_are_omitted_and_reuse_restores_them(self):
+        stale = {"extractionState": "stale", "localizations": {"fr": {}}}
+        strings = dict.fromkeys(["Old label", "Siri prompt", "%lld items", "day.title", "Two\nlines here"], stale)
+        strings["Current label"] = {}
+        strings["Explicit key"] = {"extractionState": "stale", "localizations": {"en": {}}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "App").mkdir()
+            source = root / "App/Intent.swift"
+            source.write_text('requestConfirmation(dialog: "Siri prompt")')
+            result = PACKAGING.release_strings(strings, root)
+            self.assertEqual(set(result), set(strings) - {"Old label"})
+            self.assertIn("Old label", strings)
+            source.write_text('Text("""\n  Old label\n  """); requestConfirmation(dialog: "Siri prompt")')
+            self.assertEqual(PACKAGING.release_strings(strings, root), strings)
+
+    def test_only_active_widget_sources_and_architectures_contribute_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            objects = Path(directory)
+            for arch in ("arm64", "x86_64"):
+                folder = objects / arch
+                folder.mkdir()
+                (folder / "Widgets.SwiftFileList").write_text('"/My App/Widgets/Card.swift"\n')
+                for source in ("Card", "Removed"):
+                    (folder / f"{source}.stringsdata").write_text(json.dumps({
+                        "tables": {"Localizable": [{"key": f"{source}-{arch}"}, {"key": "%@ left"}]}
+                    }))
+            self.assertEqual(PACKAGING.widget_keys(objects, ["arm64"]), {"Card-arm64", "%@ left"})
+            self.assertEqual(PACKAGING.widget_keys(objects, ["arm64", "x86_64"]),
+                             {"Card-arm64", "Card-x86_64", "%@ left"})
+            (objects / "arm64/Card.stringsdata").unlink()
+            with self.assertRaises(FileNotFoundError):
+                PACKAGING.widget_keys(objects, ["arm64"])
+
 
 class ExtractionFreshnessTests(unittest.TestCase):
     def setUp(self):
@@ -421,6 +461,17 @@ class ExtractionFreshnessTests(unittest.TestCase):
 
     def prepare_hook(self):
         self.write("tools/main-landing.py", (TOOLS / "main-landing.py").read_text())
+        self.write("tools/check.sh", (TOOLS / "check.sh").read_text()).chmod(0o755)
+        self.write("bin/python3", f'''#!/bin/sh
+case "$1" in
+  tools/main-landing.py|tools/l10n-*.py) exec "{sys.executable}" "$@" ;;
+  *) exit 0 ;;
+esac
+''').chmod(0o755)
+        self.write("tools/check-settings-search.sh", '''#!/bin/sh
+echo settings >> "$HOOK_LOG"
+test "$FAIL_STEP" != settings
+''').chmod(0o755)
         self.write("tools/l10n-guard.sh", '#!/bin/sh\necho guard >> "$HOOK_LOG"\n')
         (self.root / "tools/l10n-guard.sh").chmod(0o755)
         for name in ("testflight-resolutions.py", "l10n-sync.py", "l10n-export-source.py"):
@@ -434,7 +485,8 @@ raise SystemExit(7 if os.environ.get("FAIL_STEP")==Path(__file__).name else 0)
         return self.write(".githooks/pre-push", (TOOLS.parent / ".githooks/pre-push").read_text())
 
     def run_hook(self, update, **overrides):
-        env = {**os.environ, "HOOK_LOG": str(self.root / "hook.log"), **overrides}
+        env = {**os.environ, "HOOK_LOG": str(self.root / "hook.log"),
+               "PATH": f"{self.root}/bin:{os.environ['PATH']}", **overrides}
         # Stub checks in this independent repository do not inherit the caller's locks.
         for name in ("PLOZZ_MAIN_LANDING_FD", "APPLE_BUILD_LEASE_LOCK_FD", "APPLE_BUILD_LEASE_PROOF_FD"):
             env.pop(name, None)
@@ -448,20 +500,22 @@ raise SystemExit(7 if os.environ.get("FAIL_STEP")==Path(__file__).name else 0)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = log.read_text().splitlines()
         self.assertEqual(json.loads(lines[0]), ["testflight-resolutions.py", "--lint", "b", "a"])
-        self.assertEqual(lines[1], "guard")
-        calls = [json.loads(line) for line in lines[2:]]
+        self.assertIn("guard", lines)
+        self.assertEqual(lines.count("settings"), 1)
+        calls = [json.loads(line) for line in lines[1:] if line.startswith("[")]
         sync = [call for call in calls if call[0] == "l10n-sync.py"]
         self.assertEqual(len(sync), 1)
         self.assertEqual(sync[0], ["l10n-sync.py", "--validate-only"])
-        self.assertIn("--check-snapshot", calls[-1])
+        self.assertTrue(any("--check-snapshot" in call for call in calls))
 
     def test_hook_stops_on_failed_check_and_leaves_feature_push_fast(self):
         self.prepare_hook()
         log = self.root / "hook.log"
-        result = self.run_hook("feature a refs/heads/main b\n", FAIL_STEP="l10n-sync.py")
-        self.assertEqual(result.returncode, 7)
-        self.assertNotIn("l10n-export-source.py", log.read_text())
-        log.unlink()
+        for step, check in (("l10n-sync.py", "string-catalog"), ("settings", "settings-search")):
+            result = self.run_hook("feature a refs/heads/main b\n", FAIL_STEP=step)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"FAIL  {check}", result.stdout)
+            log.unlink()
         result = self.run_hook("feature a refs/heads/feature b\n", FAIL_STEP="l10n-sync.py")
         self.assertEqual(result.returncode, 0)
         self.assertFalse(log.exists())

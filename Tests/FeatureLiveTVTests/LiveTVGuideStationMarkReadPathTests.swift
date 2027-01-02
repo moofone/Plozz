@@ -49,9 +49,9 @@ final class LiveTVGuideStationMarkReadPathTests: XCTestCase {
         }
     }
 
-    private func render(_ channel: LiveTVPrototypeChannel, marks: LiveTVGuideStationMarks, theme: ThemePalette) throws -> Data {
-        let mark = PrototypeStationMark(
-            channel: channel, plateSize: CGSize(width: 252, height: 82), cornerRadius: PrototypeLayout.rowRadius,
+    private func render(_ channel: LiveTVChannel, marks: LiveTVGuideStationMarks, theme: ThemePalette) throws -> Data {
+        let mark = LiveTVStationMark(
+            channel: channel, plateSize: CGSize(width: 252, height: 82), cornerRadius: LiveTVLayout.rowRadius,
             usesBareLogo: true, usesSyncedMarks: true)
             .environment(\.liveTVGuideStationMarks, marks)
             .environment(\.themePalette, theme)
@@ -99,8 +99,8 @@ final class LiveTVGuideStationMarkReadPathTests: XCTestCase {
         XCTAssertEqual(summary.unavailable, 1)
         XCTAssertTrue(index.covers(sourceID: source.id))
 
-        func channel(_ id: String, _ name: String) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func channel(_ id: String, _ name: String) -> LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: 1, name: name, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                 configuredSourceID: source.id)
         }
@@ -124,7 +124,7 @@ final class LiveTVGuideStationMarkReadPathTests: XCTestCase {
         }
 
         // A channel of another provider keeps its own path; revocation drops everything the writer committed.
-        let playlist = LiveTVPrototypeChannel(
+        let playlist = LiveTVChannel(
             id: "playlist-1", number: 2, name: "Playlist", category: "Live TV", symbol: "tv", accent: 0, source: .iptv,
             tagline: "", configuredSourceID: "playlist-source")
         XCTAssertEqual(marks.read(playlist), .unsynced)

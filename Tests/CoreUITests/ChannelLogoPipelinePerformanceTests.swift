@@ -6,11 +6,6 @@ import XCTest
 /// The layered logo pipeline's cost: the analysis is theme independent and done once; a theme's result is derived from it without any
 /// decode; a burst of logos is bounded. Numbers are Debug builds on the simulator host and are written to an attachment.
 final class ChannelLogoPipelinePerformanceTests: XCTestCase {
-    private func fixture(_ name: String) throws -> Data {
-        let dir = try XCTUnwrap(Bundle.module.url(forResource: "LogoRule", withExtension: nil, subdirectory: "Fixtures"))
-        return try Data(contentsOf: dir.appendingPathComponent(name))
-    }
-
     private func ms(_ body: () -> Void) -> Double {
         let start = ContinuousClock.now
         body()
@@ -22,7 +17,7 @@ final class ChannelLogoPipelinePerformanceTests: XCTestCase {
 
     /// A second theme comes from the cached analysis: deriving takes no bytes (so cannot decode) and equals a from-scratch prepare.
     func testSecondThemeReusesTheAnalysisAndMatchesAFreshPrepare() throws {
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         let analysis = try XCTUnwrap(ChannelLogoExtraction.analyze(data: data))
         for theme in [ChannelLogoExtraction.Theme.dark, .light] {
             let derived = ChannelLogoExtraction.prepare(analysis: analysis, providerRequestsDarkBackground: false, theme: theme)
@@ -38,7 +33,7 @@ final class ChannelLogoPipelinePerformanceTests: XCTestCase {
 
     /// Deriving a theme must be much cheaper than the analysis it reuses.
     func testDerivingAThemeIsCheaperThanAnalysing() throws {
-        let data = try fixture("CBC_16644.png")
+        let data = SyntheticLogo.darkWordmark.png
         var analyse: [Double] = [], derive: [Double] = []
         var analysis: ChannelLogoExtraction.Analysis?
         for _ in 0..<5 {
@@ -46,16 +41,17 @@ final class ChannelLogoPipelinePerformanceTests: XCTestCase {
             let a = try XCTUnwrap(analysis)
             derive.append(ms { _ = ChannelLogoExtraction.prepare(analysis: a, providerRequestsDarkBackground: false, theme: .light) })
         }
-        add({ let x = XCTAttachment(string: "CBC real file: analyse median \(median(analyse)) ms, derive (light) median \(median(derive)) ms"); x.lifetime = .keepAlways; return x }())
-        try? "CBC analyse \(median(analyse)) ms; derive(light) \(median(derive)) ms\n".appendingToFile("/tmp/logo-perf.txt")
+        add({ let x = XCTAttachment(string: "960 x 244 logo: analyse median \(median(analyse)) ms, derive (light) median \(median(derive)) ms"); x.lifetime = .keepAlways; return x }())
+        try? "960 x 244 analyse \(median(analyse)) ms; derive(light) \(median(derive)) ms\n".appendingToFile("/tmp/logo-perf.txt")
         XCTAssertLessThan(median(derive), 500, "a derive is a few passes over the pixels")
     }
 
     /// A 200-logo cold burst with the loader's cap of concurrent work, then the other theme for all 200 (the warm-up after a switch).
     func testColdBurstOf200AndThemeSwitchWarmUp() async throws {
-        let files = ["CBC_16644.png", "GLOBAL_16702.png", "GLOBAL_NEWS_16704.png", "CTV_NEWS_CHANNEL_navy.png", "ADULT_SWIM.jpg", "PROV_CA_EN__CTV_CALGARY.jpg"]
-            .compactMap { try? fixture($0) }
-        XCTAssertGreaterThanOrEqual(files.count, 4)
+        let files = [
+            SyntheticLogo.darkWordmark.png, SyntheticLogo.darkWordmarkSmallMark.png, SyntheticLogo.darkWordmarkThinLine.png,
+            SyntheticLogo.marksOverNavyWordmark(scale: 3).png, SyntheticLogo.tiles[0].jpeg, SyntheticLogo.tiles[1].jpeg
+        ]
         let cap = ChannelLogoExtractionLoader.maximumConcurrentPrepares
         actor Gauge { var now = 0, peak = 0; func enter() { now += 1; peak = max(peak, now) }; func leave() { now -= 1 } }
         let gauge = Gauge()

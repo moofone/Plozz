@@ -44,7 +44,6 @@ final class SettingsInteractionTests: XCTestCase {
             search.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             XCTAssertEqual(field.value as? String, "navigation")
-            // The system keyboard covers the compact native tab bar.
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
                 .withOffset(CGVector(dx: 0, dy: 40)).tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -306,8 +305,6 @@ final class SettingsInteractionTests: XCTestCase {
             customize.tap()
             let choice = app.buttons["card-label-view-home"]
             XCTAssertTrue(choice.waitForExistence(timeout: 5))
-            // Native List can report the menu container across the split view.
-            // Its nested button is the actual visible trigger.
             let trigger = choice.buttons.firstMatch
             XCTAssertTrue(trigger.exists)
             XCTAssertGreaterThanOrEqual(trigger.frame.height, 44)
@@ -522,10 +519,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
         let viewport = app.frame
         result.tap()
-        // Capture before accessibility queries consume the short-lived cue.
         let arrival = XCUIScreen.main.screenshot().image
-        // A polling wait adds at least a second after XCTest's tap-idle wait,
-        // which can consume much of the cue on iPad.
         XCTAssertTrue(target.exists, app.debugDescription)
         let frame = target.frame.insetBy(dx: 0, dy: -8)
         XCTAssertFalse(frame.isEmpty)
@@ -606,7 +600,6 @@ final class SettingsInteractionTests: XCTestCase {
 
         let results = app.collectionViews["settings-search-results"]
         XCTAssertTrue(results.waitForExistence(timeout: 5), app.debugDescription)
-        // The expanded catalog fills the page; tap the native row gutter, not a result.
         results.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.2)).tap()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { [app] _, _ in
             app?.keyboards.firstMatch.exists == false
@@ -711,7 +704,6 @@ final class SettingsInteractionTests: XCTestCase {
         bitrate.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
         bitrate.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count) + "5000")
         XCTAssertEqual(bitrate.value as? String, "5000")
-        // Finish the numeric field's editing session before using the native toolbar.
         bitrate.typeText("\n")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["Custom quality"].waitForNonExistence(timeout: 5),
@@ -936,7 +928,6 @@ final class SettingsInteractionTests: XCTestCase {
             let screen = app.frame
             let rows = app.tables.cells.allElementsBoundByIndex.filter(\.isHittable)
             let lastRow = try XCTUnwrap(rows.map(\.frame.maxY).max())
-            // Inside each More row but outside Search's inset field and navigation controls.
             let x = screen.minX + 6
             let regions: [(String, CGRect)] = rows.enumerated().map { index, row in
                 ("row-\(index)", CGRect(x: x, y: row.frame.midY, width: 6, height: 6))
@@ -1356,8 +1347,6 @@ final class SettingsInteractionTests: XCTestCase {
             if rail.exists, page.frame.contains(rail.frame), rail.frame.minY > app.navigationBars.firstMatch.frame.maxY {
                 return
             }
-            // A short drag on the page gutter doesn't pan the nested horizontal rail
-            // or fling the entire row past the top of a compact screen.
             page.coordinate(withNormalizedOffset: .init(dx: 0.04, dy: 0.76))
                 .press(forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: .init(dx: 0.04, dy: 0.5)),
                        withVelocity: .slow, thenHoldForDuration: 0.2)
@@ -1613,7 +1602,6 @@ final class SettingsInteractionTests: XCTestCase {
             }
             let language = categoryButton("Language")
             reveal(language, settingsMenu: true, towardTop: true, fullyVisible: true)
-            // The floating search field can cover the center of a partially hittable row.
             let search = app.searchFields.firstMatch
             if search.exists, search.frame.intersects(language.frame) {
                 let page = app.scrollViews.firstMatch
@@ -2232,7 +2220,6 @@ final class SettingsInteractionTests: XCTestCase {
         let target = empty.frame
         let sideInset = target.minX - section.frame.minX
         XCTAssertEqual(section.frame.maxX - target.maxX, sideInset, accuracy: 1)
-        // The section cell includes its footer, separated from the card by an 8-point gap.
         XCTAssertEqual(footer.frame.minY - 8 - target.maxY, sideInset, accuracy: 1)
 
         let reorder = NSPredicate(format: "label BEGINSWITH 'Reorder'")
@@ -2338,8 +2325,8 @@ final class SettingsInteractionTests: XCTestCase {
             if confirmation.waitForExistence(timeout: 3) {
                 confirmation.tap()
             } else if !option.isEnabled {
-                // Duo can composite the native confirmation over the app without
-                // exposing it in either the app's or SpringBoard's accessibility tree.
+                // Duo can composite native confirmation without exposing it in
+                // either the app or SpringBoard accessibility tree.
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate
                 let image = try XCTUnwrap(app.screenshot().image.cgImage)
@@ -2496,11 +2483,24 @@ final class SettingsInteractionTests: XCTestCase {
     }
 
     func testArtworkEditsEnterCustomAndPresetReselectionReplacesAllViews() {
+        func returnToArtwork() {
+            let verticalBack = app.toolbars.buttons["BackButton"]
+            (verticalBack.exists ? verticalBack : app.navigationBars.buttons.firstMatch).tap()
+        }
         launch()
         app.buttons["appearance-artwork"].tap()
         let providers = app.buttons["artwork-preset-online"]
         XCTAssertTrue(providers.waitForExistence(timeout: 3))
+        let titles = app.switches["plain-text-titles"]
+        reveal(titles, fullyVisible: true)
+        XCTAssertEqual(titles.label, "Replace logos with plain text titles")
+        XCTAssertEqual(titles.value as? String, "0")
+        tapNativeSwitch(titles)
+        XCTAssertEqual(titles.value as? String, "1")
+        capture("plain-text-titles")
+        reveal(providers, towardTop: true, fullyVisible: true)
         providers.tap()
+        XCTAssertEqual(titles.value as? String, "1")
         let customize = app.buttons["artwork-customization"]
         reveal(customize)
         XCTAssertFalse(customize.label.contains("defaults"))
@@ -2530,7 +2530,7 @@ final class SettingsInteractionTests: XCTestCase {
         reveal(downloads, fullyVisible: true)
         XCTAssertEqual(downloads.value as? String, "Metadata providers")
         selectCustomization(downloads, expecting: "Library")
-        app.navigationBars.buttons.firstMatch.tap()
+        returnToArtwork()
         reveal(customize)
         XCTAssertTrue(customize.label.hasSuffix("Custom"))
         for preset in ["recommended", "library", "online"] {
@@ -2546,7 +2546,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertEqual(downloads.value as? String, "Metadata providers")
         reveal(browse, towardTop: true, fullyVisible: true)
         selectCustomization(browse, expecting: "Library")
-        app.navigationBars.buttons.firstMatch.tap()
+        returnToArtwork()
         let library = app.buttons["artwork-preset-library"]
         reveal(library, towardTop: true)
         library.tap()
@@ -2555,7 +2555,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertEqual(browse.value as? String, "Library")
         reveal(downloads)
         XCTAssertEqual(downloads.value as? String, "Library")
-        app.navigationBars.buttons.firstMatch.tap()
+        returnToArtwork()
         let recommended = app.buttons["artwork-preset-recommended"]
         reveal(recommended, towardTop: true)
         recommended.tap()
@@ -2751,8 +2751,8 @@ final class SettingsInteractionTests: XCTestCase {
         }
     }
 
-    func testDetailRatingSourcesToggleDirectly() {
-        openSettingsPage("Detail Page")
+    func testUnavailableRatingSourcesExpandBeforeEditing() {
+        openSettingsPage("Ratings & spoilers")
         let priority = app.buttons["Rating sources"]
         XCTAssertTrue(priority.waitForExistence(timeout: 3), app.debugDescription)
         priority.tap()
@@ -2768,6 +2768,11 @@ final class SettingsInteractionTests: XCTestCase {
         let elements = app.descendants(matching: .any)
         let other = elements["rating-preview-other"].firstMatch
         let available = elements["rating-preview-available"].firstMatch
+        let disclosure = app.buttons["rating-sources-unavailable"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertFalse(app.switches["Letterboxd"].exists)
+        XCTAssertFalse(other.exists)
+        disclosure.tap()
         let letterboxd = NSPredicate(format: "label BEGINSWITH %@", "Letterboxd rating ")
         let badge = other.descendants(matching: .any).matching(letterboxd).firstMatch
         XCTAssertTrue(badge.waitForExistence(timeout: 3), app.debugDescription)
@@ -2782,6 +2787,9 @@ final class SettingsInteractionTests: XCTestCase {
         source.tap()
         XCTAssertEqual(source.value as? String, original)
         XCTAssertTrue(badge.waitForExistence(timeout: 3))
+        reveal(disclosure, fullyVisible: true)
+        disclosure.tap()
+        XCTAssertTrue(source.waitForNonExistence(timeout: 3))
     }
 
     func testPlaybackIntervalMenusChangeOnlyTheirOwnSelection() {
@@ -3079,7 +3087,6 @@ final class SettingsInteractionTests: XCTestCase {
         request.customWords = ["IntroDB", "TheIntroDB", "IMDb", "TMDB"]
         try VNImageRequestHandler(cgImage: image).perform([request])
         let rendered = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        // OCR confuses I/l in this font; the accessibility lookup checks the exact copy.
         let normalize = { (text: String) in text.lowercased().replacingOccurrences(of: "l", with: "i") }
         XCTAssertEqual(normalize(rendered), normalize(copy), "The complete disclosure must be visible, not truncated.")
         capture("playback-large-text")
@@ -3311,7 +3318,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(sort.waitForExistence(timeout: 3))
         sort.buttons["Name"].tap()
         XCTAssertTrue(sort.buttons["Name"].isSelected)
-        let preview = app.switches["Stop without Wi-Fi or Ethernet"]
+        let preview = app.switches["Preview after watching"]
         let recent = app.switches["Recently watched"]
         let recentBefore = recent.value as? String
         let previewBefore = preview.value as? String
@@ -3454,8 +3461,11 @@ final class SettingsInteractionTests: XCTestCase {
     }
 
     func testTrailerAutoplayGroupsEachMuteSwitchWithItsOwnControl() {
-        openSettingsPage("Trailers & theme music", arguments: ["--trailer-libraries-fixture"])
-        let sources = app.buttons["trailer-sources"]
+        openSettingsPage("Trailers & theme music", verifyTitleLayout: false, arguments: ["--trailer-libraries-fixture"])
+        let verticalBack = app.toolbars.buttons["BackButton"]
+        assertInlineTitle("Trailers & theme music", centered: !verticalBack.exists)
+        let volume = app.sliders["trailer-volume"]
+        let preview = app.buttons["trailer-preview"]
         let home = app.switches["hero-trailers"]
         let homeMute = app.switches["hero-trailers-muted"]
         let details = app.buttons["detail-background"]
@@ -3463,19 +3473,37 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(detailMute.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(homeMute.frame.minY, home.frame.maxY, accuracy: 1)
         XCTAssertEqual(detailMute.frame.minY, details.frame.maxY, accuracy: 1)
-        let gap = home.frame.minY - sources.frame.maxY
+        XCTAssertTrue(volume.exists)
+        let gap = home.frame.minY - preview.frame.maxY
         XCTAssertGreaterThan(gap, 1)
         XCTAssertEqual(details.frame.minY - homeMute.frame.maxY, gap, accuracy: 1)
         capture("trailer-autoplay-groups")
 
         let homeValue = homeMute.value as? String
         let detailValue = detailMute.value as? String
+        XCTAssertEqual(volume.normalizedSliderPosition, 0.25, accuracy: 0.01)
+        volume.adjust(toNormalizedSliderPosition: 1)
+        let level = volume.normalizedSliderPosition
+        // XCTest drags to a point on the track; the thumb inset varies by device.
+        XCTAssertGreaterThan(level, 0.9)
+        XCTAssertEqual(volume.value as? String, "\(Int((level * 100).rounded()))%")
+        XCTAssertTrue(preview.wait(for: \.label, toEqual: "Stop preview", timeout: 5))
+        volume.adjust(toNormalizedSliderPosition: 0)
+        let quieter = volume.normalizedSliderPosition
+        XCTAssertLessThan(quieter, 0.1)
+        XCTAssertEqual(volume.value as? String, "\(Int((quieter * 100).rounded()))%")
+        XCTAssertEqual(preview.label, "Stop preview")
+        preview.tap()
+        XCTAssertTrue(preview.wait(for: \.label, toEqual: "Play preview", timeout: 5))
+        XCTAssertEqual(homeMute.value as? String, homeValue)
+        XCTAssertEqual(detailMute.value as? String, detailValue)
         tapNativeSwitch(homeMute)
         XCTAssertNotEqual(homeMute.value as? String, homeValue)
         XCTAssertEqual(detailMute.value as? String, detailValue)
         tapNativeSwitch(home)
         XCTAssertFalse(homeMute.exists)
         XCTAssertEqual(detailMute.value as? String, detailValue)
+        XCTAssertEqual(volume.normalizedSliderPosition, quieter, accuracy: 0.001)
     }
 
     func testTrailersBeforePlaybackOpensMovieLibrariesAndRetainsSelectionOnBack() {
@@ -3755,9 +3783,8 @@ final class SettingsInteractionTests: XCTestCase {
         if app.buttons["Cancel"].exists {
             app.buttons["Cancel"].tap()
         } else {
-            let dismissRegion = app.otherElements["PopoverDismissRegion"]
-            XCTAssertTrue(dismissRegion.exists, app.debugDescription)
-            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.95)).tap()
+            XCTAssertTrue(app.otherElements["PopoverDismissRegion"].exists, app.debugDescription)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.95)).tap()
         }
         XCTAssertTrue(app.staticTexts["Replace your row arrangement?"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(preset.label.contains("Match server") || preset.value as? String == "Match server")
@@ -3977,9 +4004,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 3), app.debugDescription)
         var titleRegion = bar.frame
         let sidebar = app.navigationBars.containing(.searchField, identifier: "Search settings").firstMatch
-        // iPad reports a full-window bar, but centers its title in the detail column.
         if sidebar.exists, sidebar.frame.width < bar.frame.width {
-            // Floating iPad sidebars have an outer inset and the same gap on their inner edge.
             if sidebar.frame.midX < bar.frame.midX {
                 titleRegion.origin.x = sidebar.frame.maxX + max(0, sidebar.frame.minX - bar.frame.minX)
                 titleRegion.size.width = bar.frame.maxX - titleRegion.minX
@@ -4053,7 +4078,6 @@ final class SettingsInteractionTests: XCTestCase {
     private func settingsPageFrame(containing identifier: String) -> CGRect {
         var frame = app.scrollViews.containing(.any, identifier: identifier).firstMatch.frame
         let sidebar = app.navigationBars["Settings"]
-        // iPad's scroll view extends behind the floating sidebar; its content uses the safe area.
         if sidebar.exists, sidebar.frame.width < frame.width {
             if sidebar.frame.midX < frame.midX {
                 frame = CGRect(x: sidebar.frame.maxX, y: frame.minY,

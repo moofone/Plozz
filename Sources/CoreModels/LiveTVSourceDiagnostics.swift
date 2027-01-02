@@ -3,7 +3,6 @@ import Foundation
 import OSLog
 #endif
 
-/// Local, bounded evidence for source loss. Only explicit diagnostic submission exports it.
 public final class LiveTVSourceDiagnostics: @unchecked Sendable {
     public enum Event: String, Codable, Sendable {
         case sourceRead, sourceMissing, sourceReadFailed, sourceSave, sourceSaveFailed
@@ -167,13 +166,6 @@ public final class LiveTVSourceDiagnostics: @unchecked Sendable {
             flags: [.defaultNamespace: namespace == nil], reason: nil, stage: nil, errorCode: nil,
             sources: sources
         ), deduplicate: event == .sourceRead)
-    }
-
-    @MainActor
-    public static func captureReport() -> String {
-        shared.record(.reportRequested)
-        NotificationCenter.default.post(name: snapshotRequested, object: nil)
-        return shared.report()
     }
 
     public func report() -> String {

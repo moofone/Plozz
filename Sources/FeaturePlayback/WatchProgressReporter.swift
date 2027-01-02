@@ -3,12 +3,6 @@ import CoreNetworking
 import Foundation
 import TraktService
 
-/// Seam back to ``PlayerViewModel`` for the live playback signals the reporter
-/// samples. Held **weakly** so the reporter never retains the view model.
-///
-/// The engine is read through the host (not captured) on purpose: it can be
-/// swapped mid-session (native ⇆ Plozzigen handoff, retry), and every report /
-/// checkpoint must sample the *current* engine.
 @MainActor
 protocol WatchProgressReporterHost: AnyObject {
     var reporterEngineCurrentTime: TimeInterval { get }
@@ -16,22 +10,9 @@ protocol WatchProgressReporterHost: AnyObject {
     var reporterEngineIsPaused: Bool { get }
     var reporterControlsDuration: TimeInterval { get }
     var reporterRequest: PlaybackRequest? { get }
-    /// The position a checkpoint should record — the view model's resume-position
-    /// policy (current time, or the furthest observed point when the clock has
-    /// been zeroed by a natural EOF).
     var reporterResumePosition: TimeInterval { get }
 }
 
-/// Owns progress reporting + the convergence-checkpoint loop extracted from
-/// ``PlayerViewModel``: fanning the play/pause/progress/stop lifecycle out to
-/// the provider and Trakt, and periodically writing the live position back so
-/// progress converges across servers without waiting for the user to press Back.
-///
-/// Responsibilities that were fragile inline and are now in one testable place:
-/// - the **defer-until-started** rule for a pause/unpause that arrives before
-///   the `.start` report has been sent (``reportStateChange`` / ``reportStart``)
-/// - the checkpoint **dedup + paused/stall guard** so a paused or stuck player
-///   never re-writes the same position to N servers (``emitCheckpoint``)
 @MainActor
 final class WatchProgressReporter {
     private weak var host: WatchProgressReporterHost?
@@ -45,11 +26,14 @@ final class WatchProgressReporter {
     private let trackerSessionID = UUID()
     private var trackerStartedAt: Date?
     private var duration = WatchProgressDuration()
+    private let now: () -> Date
 
     private var checkpointTask: Task<Void, Never>?
     private var lastCheckpointPosition: TimeInterval = 0
 
     private var hasEnqueuedPlaybackStart = false
+    private var lastActivity: (date: Date, position: TimeInterval)?
+    private(set) var wasPlayedElsewhere = false
     private var pendingPlaybackStateReport: Bool?
     private var isEndingSession = false
     private var reportTail: Task<Void, Never>?
@@ -81,7 +65,8 @@ final class WatchProgressReporter {
         checkpointInterval: TimeInterval,
         scrobblesLibraryItem: Bool = true,
         onCheckpoint: @escaping @Sendable (_ position: TimeInterval, _ watchedPercent: Double) -> Void,
-        onTrackerPlayback: @escaping @Sendable (TrackerPlaybackSample) -> Void = { _ in }
+        onTrackerPlayback: @escaping @Sendable (TrackerPlaybackSample) -> Void = { _ in },
+        now: @escaping () -> Date = Date.init
     ) {
         self.host = host
         self.provider = provider
@@ -91,6 +76,7 @@ final class WatchProgressReporter {
         self.scrobblesLibraryItem = scrobblesLibraryItem
         self.onCheckpoint = onCheckpoint
         self.onTrackerPlayback = onTrackerPlayback
+        self.now = now
     }
 
     // MARK: - Reporting
@@ -116,8 +102,6 @@ final class WatchProgressReporter {
         )?.value
     }
 
-    /// Closes admission synchronously, before a rendition clears its request or
-    /// tears down the clock. The returned task is not cancelled with its waiter.
     func finishSession(
         position: TimeInterval, duration: TimeInterval?, scrobble: Bool = true
     ) -> Task<Void, Never>? {
@@ -146,9 +130,8 @@ final class WatchProgressReporter {
         if event == .start, trackerStartedAt == nil { trackerStartedAt = Date() }
         captureTrackerDuration()
         let position = positionOverride ?? host.reporterEngineCurrentTime
-        if event == .stop, scrobble {
-            emitTrackerSample(item: request.item, position: position, isFinal: true)
-        }
+        let finalSample = event == .stop && scrobble
+            ? trackerSample(item: request.item, position: position, isFinal: true) : nil
         let knownDuration = WatchProgressMath.knownDuration(
             engineDuration: durationOverride ?? 0,
             controlsDuration: knownPlaybackDuration() ?? 0,
@@ -171,19 +154,25 @@ final class WatchProgressReporter {
                 && !request.item.isExtra && !request.item.isTrailer && !request.item.isYouTubeTrailer,
             permitsSourceHistory: provider.trackerWatchHistory?.enabled != true
         )
+        let idleSince = event == .stop && report.permitsSourceHistory && percent < PlaybackProgress.finishedThreshold
+            ? lastActivity.flatMap { abs($0.position - position) < 5 ? $0.date : nil } : nil
+        let checksOtherDevices = idleSince.map {
+            now().timeIntervalSince($0) >= type(of: provider).playedElsewhereAllowance
+        } ?? false
+        if event != .stop { lastActivity = (now(), position) }
+        if let finalSample, !checksOtherDevices, !wasPlayedElsewhere { onTrackerPlayback(finalSample) }
         if event == .progress, let pendingProgress {
             pendingProgress.entry.report = report
             return pendingProgress.task
         }
-        // Lifecycle events supersede any unsent heartbeat. An in-flight report
-        // still finishes first, but slow servers cannot accumulate stale ticks.
         if event != .progress { discardPendingProgress() }
         let progressEntry = event == .progress ? PendingProgress(report) : nil
         let previous = reportTail
         let provider = provider
         let scrobbler = scrobbler
-        // Capture the request and timing before suspension. A later engine or
-        // request replacement must not relabel an already queued event.
+        let onTrackerPlayback = onTrackerPlayback
+        // Capture the request and timing before waiting for the previous report, or an
+        // engine swap can attribute the event to a different request.
         let task = Task { [weak self] in
             await previous?.value
             let delivery: Report
@@ -199,6 +188,13 @@ final class WatchProgressReporter {
             }
             let progress = delivery.progress
             let event = delivery.event
+            if checksOtherDevices, let idleSince, self?.wasPlayedElsewhere == false {
+                let playedElsewhere = await provider.wasPlayedElsewhere(itemID: progress.itemID, since: idleSince)
+                self?.wasPlayedElsewhere = playedElsewhere
+                if let finalSample, !playedElsewhere { onTrackerPlayback(finalSample) }
+            }
+            let playedElsewhere = event == .stop && self?.wasPlayedElsewhere == true
+            if playedElsewhere { HandoffDiagnostics.emit("session STOP_SKIPPED reason=played-elsewhere") }
             HandoffDiagnostics.emit(
                 "session REPORT_INTENT origin=watch-progress provider=\(provider.kind.rawValue)"
                     + " item=\(HandoffDiagnostics.correlationID(progress.itemID))"
@@ -206,7 +202,8 @@ final class WatchProgressReporter {
             )
             do {
                 try await provider.reportVideoPlayback(
-                    progress, event: event, permitsSourceHistory: delivery.permitsSourceHistory
+                    progress, event: event,
+                    permitsSourceHistory: delivery.permitsSourceHistory && !playedElsewhere
                 )
             } catch {
                 if event == .stop {
@@ -215,7 +212,7 @@ final class WatchProgressReporter {
                     PlozzLog.playback.debug("Progress report failed (non-fatal)")
                 }
             }
-            if delivery.scrobble {
+            if delivery.scrobble, !playedElsewhere {
                 await scrobbler.scrobble(item: delivery.item, progress: delivery.percent, event: event)
                 if event == .stop { provider.trackerWatchHistory?.requestRefresh() }
             }
@@ -231,9 +228,11 @@ final class WatchProgressReporter {
         pendingProgress = nil
     }
 
-    /// Queues start and any deferred state in the same actor turn. Later state
-    /// changes join that queue even while the start request is still in flight.
     func reportStart(isPaused: Bool, positionOverride: TimeInterval?) async {
+        if wasPlayedElsewhere {
+            guard !isPaused else { return }
+            wasPlayedElsewhere = false
+        }
         guard let start = enqueueReport(
             event: .start, isPaused: isPaused, positionOverride: positionOverride
         ) else { return }
@@ -250,17 +249,20 @@ final class WatchProgressReporter {
         await completion.value
     }
 
-    /// Defers state changes until start has entered the ordered reporting queue.
     func reportStateChange(paused: Bool) {
         guard !isEndingSession else { return }
-        if hasEnqueuedPlaybackStart {
+        if wasPlayedElsewhere {
+            guard !paused else { return }
+            wasPlayedElsewhere = false
+            hasEnqueuedPlaybackStart = true
+            enqueueReport(event: .start, isPaused: false)
+        } else if hasEnqueuedPlaybackStart {
             enqueueReport(event: paused ? .pause : .unpause, isPaused: paused)
         } else {
             pendingPlaybackStateReport = paused
         }
     }
 
-    /// Reports a mid-play progress heartbeat (from the engine's onProgress).
     func reportProgress() {
         guard hasEnqueuedPlaybackStart, host?.reporterEngineIsPaused == false else { return }
         enqueueReport(event: .progress, isPaused: false)
@@ -277,12 +279,6 @@ final class WatchProgressReporter {
         )
     }
 
-    /// Watched percentage using the same best-known duration as server reports.
-    func watchedPercentNow() -> Double {
-        watchedPercent(at: host?.reporterEngineCurrentTime ?? 0)
-    }
-
-    /// Returns zero when neither the playback clock nor metadata knows duration.
     func watchedPercent(at position: TimeInterval) -> Double {
         WatchProgressMath.watchedPercent(
             position: position,
@@ -293,12 +289,6 @@ final class WatchProgressReporter {
 
     // MARK: - Convergence checkpoints
 
-    /// Starts the periodic mid-play convergence loop. Each tick fires a checkpoint
-    /// (see ``emitCheckpoint``) so progress fans out to other servers roughly every
-    /// ``checkpointInterval`` seconds without the user pressing Back. Cancelled and
-    /// restarted defensively; `stop()` tears it down. A non-positive interval (or a
-    /// default no-op hook) leaves the loop off so standalone/test players are
-    /// unaffected.
     func startCheckpointLoop(seedPosition: TimeInterval) {
         guard !isEndingSession else { return }
         lastCheckpointPosition = max(0, seedPosition)
@@ -314,52 +304,46 @@ final class WatchProgressReporter {
         }
     }
 
-    /// Enqueues a convergence checkpoint for the current position **iff** the player
-    /// has made real forward progress since the last one and isn't paused/stalled —
-    /// so a paused or stuck player never re-writes the same position to N servers.
-    /// Pure enqueue (no network on this path); safe to call from the timer or, on
-    /// app background, from `checkpointNow()`.
     func emitCheckpoint(includingPaused: Bool = false) {
         guard let host, let request = host.reporterRequest,
-              !isEndingSession,
+              !isEndingSession, !wasPlayedElsewhere,
               !request.suppressOrdinaryWatchReporting,
               includingPaused || !host.reporterEngineIsPaused else { return }
         let position = host.reporterResumePosition
         guard position > 1, abs(position - lastCheckpointPosition) >= 1 else { return }
         lastCheckpointPosition = position
         onCheckpoint(position, watchedPercent(at: position))
-        emitTrackerSample(item: request.item, position: position, isFinal: false)
+        if let sample = trackerSample(item: request.item, position: position, isFinal: false) {
+            onTrackerPlayback(sample)
+        }
     }
 
     private func captureTrackerDuration() {
         duration.capture(engineDuration: host?.reporterEngineDuration, request: host?.reporterRequest)
     }
 
-    private func emitTrackerSample(item: MediaItem, position: TimeInterval, isFinal: Bool) {
+    private func trackerSample(item: MediaItem, position: TimeInterval, isFinal: Bool) -> TrackerPlaybackSample? {
         captureTrackerDuration()
         guard scrobblesLibraryItem, !item.isExtra, !item.isTrailer, !item.isYouTubeTrailer,
               item.kind == .movie || item.kind == .episode,
-              let trackerStartedAt, let trackerDuration = duration.measured, position > 1 else { return }
+              let trackerStartedAt, let trackerDuration = duration.measured, position > 1 else { return nil }
         do {
-            onTrackerPlayback(try TrackerPlaybackSample(
+            return try TrackerPlaybackSample(
                 sessionID: trackerSessionID, startedAt: trackerStartedAt, item: item,
                 position: position, duration: trackerDuration, isFinal: isFinal
-            ))
+            )
         } catch {
             PlozzLog.playback.error("Invalid player-clock evidence could not be queued for tracker reporting")
+            return nil
         }
     }
 
-    /// Forces an immediate convergence checkpoint regardless of the timer — used
-    /// when the app is about to be backgrounded/suspended (the TV Home button or
-    /// sleep path, which never fires the view's `onDisappear`/`stop()`), so the
-    /// latest position is durably captured before the process can be killed.
+    /// TV Home and sleep can suspend the app without calling onDisappear or stop, so checkpoint
+    /// before suspension.
     func checkpointNow() {
         emitCheckpoint(includingPaused: true)
     }
 
-    /// Stops checkpoints and rejects new nonterminal reports. Already admitted
-    /// events still drain before the one allowed stop report.
     func cancel() {
         isEndingSession = true
         pendingPlaybackStateReport = nil

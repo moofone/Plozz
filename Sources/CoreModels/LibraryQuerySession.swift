@@ -16,7 +16,6 @@ public enum LibraryQueryFailure: Error, Sendable {
     }
 }
 
-/// Per-destination, off-main compact cache. The native path never inventories.
 package actor LibraryQuerySession {
     private let provider: any MediaProvider
     private let containerID: String
@@ -128,8 +127,6 @@ package actor LibraryQuerySession {
                 guard keys.isSubset(of: Set(existing.map(\.identityKey))) else {
                     throw LibraryQueryFailure.changedInventory
                 }
-                // Keep the original per-source episode/file facts. Only identity
-                // evidence was refined by the parent-item fetch.
                 let rebuilt = existing.map { record in
                     guard let correction = byKey[record.identityKey] else { return record }
                     var updated = record
@@ -147,8 +144,6 @@ package actor LibraryQuerySession {
                 if fileFacts != nil { fileFacts = rebuilt }
                 orderedQuery = nil
                 revision += 1
-                // Recompute filters, rollups and offsets before publishing page
-                // zero. An exposed later page requires a visible restart.
                 guard page.startIndex == 0 else { throw LibraryQueryFailure.restartRequired }
             } catch {
                 try Task.checkCancellation()
@@ -157,8 +152,6 @@ package actor LibraryQuerySession {
                     guard page.startIndex == 0 else { throw LibraryQueryFailure.restartRequired }
                     continue
                 }
-                // Only an unpublished first page can change membership without
-                // moving already-visible cards underneath their current slots.
                 guard page.startIndex == 0,
                       let failure = error as? LibrarySourceFailure,
                       let recovery = provider as? any LibraryQueryFailureRecovering else { throw error }
@@ -197,7 +190,6 @@ package actor LibraryQuerySession {
         let selection = Array(ordered.dropFirst(start).prefix(page.limit))
         let total = ordered.count
         var items: [MediaItem] = []
-        // Bound materialization independently of the library's size.
         for offset in stride(from: 0, to: selection.count, by: 3) {
             try Task.checkCancellation()
             let batch = Array(selection[offset..<min(offset + 3, selection.count)])
@@ -258,13 +250,17 @@ package actor LibraryQuerySession {
         _ source: any MediaLibraryQueryProviding, page: PageRequest,
         progress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws {
+        // Series totals can answer Unwatched, but In Progress needs episode resume
+        // positions to catch rewatches.
+        let needsCompletion = page.filters.filter == .unwatched
+            && !source.libraryQueryCapabilities(in: containerID, kind: kind).usesRegularEpisodeCounts
         let key = Key(
             files: page.filters.filter.needsFileMetadata,
             sort: page.sort.field == .lastEpisodeDateAdded
                 ? .lastEpisodeDateAdded : source.libraryQueryInventorySortKey(page.sort.field),
             episodes: (kind == .series || kind == .mixedLibrary || kind == .unknown)
                 && (page.filters.filter.needsFileMetadata
-                    || [.inProgress, .unwatched].contains(page.filters.filter)
+                    || page.filters.filter == .inProgress || needsCompletion
                     || [.plays, .lastPlayed, .progress].contains(page.sort.field))
         )
         let generation = revision
@@ -322,7 +318,6 @@ package actor LibraryQuerySession {
                         fileFactsDate = nil
                     }
                     if pendingInventory?.id == pending.id { pendingInventory = nil }
-                    // A cancelled coalesced caller must not cancel a still-live query.
                     if task.isCancelled && !Task.isCancelled && generation == revision { continue }
                     throw error
                 }
@@ -426,6 +421,7 @@ package actor LibraryQuerySession {
             record.kind == .series && (episodes || (needsEpisodeDates && record.values?.lastEpisodeDateAdded == nil))
         }) {
             struct EpisodeState {
+                var special: Bool
                 var played: Bool
                 var inProgress: Bool
                 var lastPlayed: Date?
@@ -480,6 +476,7 @@ package actor LibraryQuerySession {
                         let old = episodeStates[parent]?[logical]
                         if old != nil { records[index].duplicates = true }
                         episodeStates[parent, default: [:]][logical] = EpisodeState(
+                            special: episode.seasonNumber == 0,
                             played: (old?.played ?? false) || episode.completed,
                             inProgress: (old?.inProgress ?? false) || episode.inProgress,
                             lastPlayed: [old?.lastPlayed, episode.lastPlayed].compactMap { $0 }
@@ -490,7 +487,6 @@ package actor LibraryQuerySession {
                         )
                     }
                 }
-                // Only bounded episode pages survive; no episode catalog is retained.
                 offset += batch.items.count
                 guard identities.count * 128 <= memoryBudget else {
                     throw LibraryQueryFailure.memoryBudget
@@ -504,14 +500,17 @@ package actor LibraryQuerySession {
                 records[index].values?.playCount =
                     playCounts.isEmpty ? nil : playCounts.reduce(0, +)
                 if records[index].values?.episodeWatchRollup == true {
-                    let played = states.values.filter(\.played).count
-                    records[index].unwatchedEpisodeCount = states.count - played
-                    records[index].completed = played == states.count
+                    let hasRegularEpisodes = states.values.contains { !$0.special }
+                    let episodes = states.values.lazy.filter { !hasRegularEpisodes || !$0.special }
+                    let total = episodes.count
+                    let played = episodes.filter(\.played).count
+                    records[index].unwatchedEpisodeCount = total - played
+                    records[index].completed = played == total
                     records[index].progress =
-                        states.values.reduce(0) { $0 + $1.progress } / Double(states.count)
+                        episodes.reduce(0) { $0 + $1.progress } / Double(total)
                     records[index].inProgress =
                         (!records[index].completed && played > 0)
-                        || states.values.contains(where: \.inProgress)
+                        || episodes.contains(where: \.inProgress)
                     records[index].isPlayed = records[index].completed && !records[index].inProgress
                     records[index].lastPlayed =
                         ([records[index].lastPlayed]

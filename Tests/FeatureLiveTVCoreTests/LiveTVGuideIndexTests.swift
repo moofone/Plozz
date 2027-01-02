@@ -69,7 +69,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         // Only channel "a" has ever had listings requested.
         _ = try await index.programs(from: url, catalog: lineup, channels: [lineup[0]], range: range) { saved }
         let window = DateInterval(start: now, duration: 7 * 86_400)
-        func search(_ query: String) async throws -> [LiveTVPrototypeProgram]? {
+        func search(_ query: String) async throws -> [LiveTVProgram]? {
             try await index.searchPrograms(
                 from: url, channels: lineup, query: query, range: window, catalogRevision: nil, pinnedCatalog: { lineup }
             )
@@ -126,7 +126,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         _ = try await index.programs(from: url, catalog: lineup, channels: lineup, range: range) { saved("Match Day") }
         _ = try await index.programs(from: extra, catalog: lineup, channels: lineup, range: range) { saved("Match Night") }
         let window = DateInterval(start: now, duration: 7 * 86_400)
-        func search(_ guide: URL, _ channels: [LiveTVPrototypeChannel]) async throws -> [String]? {
+        func search(_ guide: URL, _ channels: [LiveTVChannel]) async throws -> [String]? {
             try await index.searchPrograms(
                 from: guide, channels: channels, query: "match", range: window, catalogRevision: nil,
                 pinnedCatalog: { lineup }
@@ -252,7 +252,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         _ = try await index.programs(from: url, catalog: lineup, channels: [lineup[0]], range: range) { saved }
         try fixture.dropProgramTextTables()
         let window = DateInterval(start: now, duration: 7 * 86_400)
-        func search(_ query: String) async throws -> [LiveTVPrototypeProgram]? {
+        func search(_ query: String) async throws -> [LiveTVProgram]? {
             try await index.searchPrograms(
                 from: url, channels: lineup, query: query, range: window, catalogRevision: nil, pinnedCatalog: { lineup }
             )
@@ -270,8 +270,8 @@ final class LiveTVGuideIndexTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 100)
     private var range: DateInterval { DateInterval(start: now, duration: 400) }
 
-    private func channel(_ id: String, guideID: String = "news", name: String = "News") -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+    private func channel(_ id: String, guideID: String = "news", name: String = "News") -> LiveTVChannel {
+        LiveTVChannel(
             id: id, number: 0, name: name, category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", guideID: guideID
         )
@@ -314,7 +314,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let other = try XCTUnwrap(URL(string: "https://fixture.test/south.png"))
         let names = ["FixtureOne.ca": ["Fixture One"], "FixtureOne.us": ["Fixture One"]]
         let rows = ["", "obsolete"].map { id in
-            LiveTVPrototypeChannel(id: "row" + id, number: 1, name: "CA EN: FIXTURE ONE HD", category: "Live TV",
+            LiveTVChannel(id: "row" + id, number: 1, name: "CA EN: FIXTURE ONE HD", category: "Live TV",
                                    symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: id.isEmpty ? nil : id)
         }
         let result = try LiveTVGuideMatcher().channelIcons(
@@ -327,7 +327,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let logo = try XCTUnwrap(URL(string: "https://fixture.test/network.png"))
         let names = ["NBC.us": ["NBC"], "KAAA.us": ["NBC (KAAA)"], "WBBB.us": ["NBC (WBBB)"]]
         let channels = ["US: NBC 7 North", "CA: NBC 7 North", "US: NBC Sports", "US: NBC 7.2", "US: NBC 24/7", "US: NBC 8 Sports"].map {
-            LiveTVPrototypeChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv",
+            LiveTVChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv",
                                    accent: 0, source: .iptv, tagline: "")
         }
         let matcher = LiveTVGuideMatcher()
@@ -370,6 +370,47 @@ final class LiveTVGuideIndexTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    /// Matching a whole lineup for row icons takes seconds, and held every saved-listings read behind it.
+    func testSavedListingsAreAnsweredWhileRowIconsAreStillBeingMatched() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { Date(timeIntervalSince1970: 100) })
+        let xml = String(decoding: document(), as: UTF8.self).replacingOccurrences(
+            of: "<channel id=\"news\">", with: "<channel id=\"news\"><icon src=\"https://fixture.test/art.png\"/>"
+        )
+        let saved = response(Data(xml.utf8))
+        let lineup = [channel("a")]
+        let url = url
+        let range = range
+        _ = try await index.programs(from: url, catalog: lineup, channels: lineup, range: range) { saved }
+
+        let matching = expectation(description: "icon match running")
+        let release = DispatchSemaphore(value: 0)
+        let icons = Task {
+            try await index.cachedChannelIcons(from: url, trustsGuideIDs: false) {
+                matching.fulfill()
+                release.wait()
+                return lineup
+            }
+        }
+        await fulfillment(of: [matching], timeout: 10)
+        let answered = expectation(description: "saved listings answered")
+        let listings = Task {
+            let rows = try await index.cachedPrograms(from: url, channels: lineup, range: range) { lineup }
+            answered.fulfill()
+            return rows
+        }
+        await fulfillment(of: [answered], timeout: 10)
+        icons.cancel()
+        release.signal()
+        let rows = try await listings.value
+        XCTAssertEqual(rows?.map(\.title), ["Bulletin"])
+        do {
+            _ = try await icons.value
+            XCTFail("A cancelled icon read publishes nothing")
+        } catch is CancellationError {}
+    }
+
     func testSavedListingsAreReadWithoutADownloadAndNeverLapseByAge() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }
@@ -401,7 +442,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertNil(invalidated, "A requested refresh is not answered from the saved copy")
     }
 
-    /// STARTUP-10S / owner policy: saved listings never expire on read. The chosen interval (and a lifetime the server
+    /// STARTUP-10S: saved listings never expire on read. The chosen interval (and a lifetime the server
     /// stated) only decide when the scheduled update asks the server, never whether a screen can read the saved guide.
     func testChosenUpdateIntervalDecidesOnlyWhenTheScheduledUpdateChecksAgainNeverAForegroundRead() async throws {
         // (chosen interval, response headers, age before the check falls due, age after)
@@ -1016,7 +1057,8 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let writerCache = fixture.cache
         let directory = fixture.directory
         let result = try await reader.cachedPrograms(from: url, channels: channels, range: range) {
-            // Emulate an older process which updates sealed metadata without touching the timestamps.
+            // Older writers can change the sealed metadata without updating the
+            // timestamps.
             try Self.documentSQL(directory, """
             CREATE TRIGGER keep_refresh AFTER UPDATE OF payload ON documents
             BEGIN UPDATE documents SET refreshed=OLD.refreshed WHERE kind=OLD.kind AND source=OLD.source; END
@@ -1053,7 +1095,6 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(written.map(\.title), ["Replacement"])
         await replacement.lifecycle.setApplicationActive(false, revision: 1)
 
-        // Rename rather than unlink the live database/WAL, and restore its path before closing.
         let parked = fixture.directory.appendingPathExtension("parked")
         let fm = FileManager.default
         try fm.moveItem(at: fixture.directory, to: parked)
@@ -1078,7 +1119,6 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let directory = fixture.directory
         let invoked = Mutex(false)
         await fixture.cache.setBeforeMemoProgrammeSnapshotForTesting {
-            // An older writer commits after memo validation, before the reader's first SQL read.
             try Self.documentSQL(directory, "BEGIN IMMEDIATE; DELETE FROM programs; DELETE FROM documents; COMMIT")
             invoked.withLock { $0 = true }
         }
@@ -1098,7 +1138,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let initial = response(document())
         let replacement = response(Data(String(decoding: document(title: "Replacement"), as: UTF8.self)
             .replacingOccurrences(of: "\"news\"", with: "\"NEWS\"").utf8))
-        func cached() async throws -> [LiveTVPrototypeProgram]? {
+        func cached() async throws -> [LiveTVProgram]? {
             try await reader.cachedPrograms(from: url, channels: channels, range: range, trustsGuideIDs: true) { channels }
         }
         let seeded = try await reader.programs(from: url, catalog: channels, channels: channels, range: range,
@@ -1248,13 +1288,13 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let readerCache = fixture.reopen()
         let reader = LiveTVGuideIndex(cache: readerCache, clock: { now })
 
-        func read(_ index: LiveTVGuideIndex) async throws -> [LiveTVPrototypeProgram] {
+        func read(_ index: LiveTVGuideIndex) async throws -> [LiveTVProgram] {
             try await index.programs(from: url, catalog: channels, channels: channels, range: range) {
                 await download.get()
             }
         }
 
-        let expected = [LiveTVPrototypeProgram(
+        let expected = [LiveTVProgram(
             id: "xmltv-dc07b9f3cdab579e6749807a6683fee11590e011a92a769960fbad0c4396956d",
             channelID: "a", title: "Bulletin", subtitle: "Headlines", start: range.start, end: range.end,
             details: .init(description: "Synopsis")
@@ -1472,8 +1512,6 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let data = Data("""
         <tv><programme channel="news" start="19700101" stop="1970010101"><title>Recovered listing</title></programme></tv>
         """.utf8)
-        // Reproduce the pre-versioned projection and an empty, unexpired index
-        // left by the old parser after it skipped these valid timestamps.
         var legacy = SHA256()
         legacy.update(data: try JSONEncoder().encode(["account-xmltv-stations-v1", nil] as [String?]))
         for channel in channels {
@@ -1562,7 +1600,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         defer { fixture.removeOwnedFiles() }
         let channels = [channel("a")]
         func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
-        func saveUnderOlderRules(_ title: String, lineup: [LiveTVPrototypeChannel]) async throws {
+        func saveUnderOlderRules(_ title: String, lineup: [LiveTVChannel]) async throws {
             let data = Data("""
             <tv><programme channel="news" start="19700101000140" stop="19700101000820"><title>\(title)</title></programme></tv>
             """.utf8)
@@ -1760,8 +1798,8 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }
         let index = LiveTVGuideIndex(cache: fixture.cache)
-        func event(_ id: String, _ name: String) -> LiveTVPrototypeChannel {
-            LiveTVPrototypeChannel(
+        func event(_ id: String, _ name: String) -> LiveTVChannel {
+            LiveTVChannel(
                 id: id, number: 0, name: name, category: "Live TV", symbol: "tv",
                 accent: 0, source: .iptv, tagline: "", guideID: nil
             )
@@ -1792,8 +1830,6 @@ final class LiveTVGuideIndexTests: XCTestCase {
         func show(_ station: String, _ title: String) -> String {
             "<programme channel=\"\(station)\" start=\"19700101000140 +0000\" stop=\"19700101000820 +0000\"><title>\(title)</title></programme>"
         }
-        // "Alibi.uk" is declared twice with listings under one spelling only; "bbc1.uk" has
-        // listings under both.
         let xml = Data(("<tv><channel id=\"Alibi.uk\"><display-name>Alibi</display-name></channel>"
             + "<channel id=\"alibi.uk\"><display-name>Alibi</display-name></channel>"
             + "<channel id=\"BBC1.uk\"><display-name>BBC One</display-name></channel>"
@@ -1857,7 +1893,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
         let index = LiveTVGuideIndex(cache: fixture.cache, clock: { clock.withLock { $0 } })
         let lineup = [channel("a")]
         let reads = Mutex(0)
-        let catalog: @Sendable () async throws -> [LiveTVPrototypeChannel] = {
+        let catalog: @Sendable () async throws -> [LiveTVChannel] = {
             reads.withLock { $0 += 1 }; return lineup
         }
         let unsaved = try await index.cachedPrograms(from: url, channels: [], range: range, catalog: catalog)
@@ -2009,7 +2045,7 @@ final class LiveTVGuideIndexTests: XCTestCase {
             maps.withLock { $0 += 1 }
             return channels
         }
-        let read: @Sendable () async throws -> [LiveTVPrototypeProgram] = {
+        let read: @Sendable () async throws -> [LiveTVProgram] = {
             try await index.programs(from: url, channels: channels, range: range, catalogRevision: "pinned",
                                      pinnedCatalog: catalog, revalidate: { _ in .document(try await download.get()) })
         }
@@ -2026,6 +2062,53 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(maps.withLock { $0 }, 1)
         let downloads = await download.count
         XCTAssertEqual(downloads, 1)
+    }
+
+    /// A guide refresh falls due while the TV sits idle, so the press that brings the guide back meets a save of a minute.
+    func testSavedListingsAreReadWhileARefreshIsBeingSaved() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let now = now
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { now })
+        let channels = [channel("a")]
+        let url = url
+        let range = range
+        let programmes = (0..<1_001).map {
+            "<programme channel=\"news\" start=\"19700101000140 +0000\" stop=\"19700101000820 +0000\"><title>New \($0)</title></programme>"
+        }.joined()
+        let replacement = Data((
+            "<tv><channel id=\"news\"><display-name>News</display-name></channel>" + programmes + "</tv>"
+        ).utf8)
+        let saved = response(document())
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { saved }
+
+        let saving = expectation(description: "The refresh is partly saved")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await fixture.cache.setGuideImportProgressForTesting { count in
+            guard count == 1_000 else { return }
+            saving.fulfill()
+            guard release.wait(timeout: .now() + 20) == .success else { throw URLError(.timedOut) }
+        }
+        let refreshed = response(replacement)
+        let refresh = Task {
+            try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in .document(refreshed) }
+        }
+        await fulfillment(of: [saving], timeout: 20)
+
+        let read = expectation(description: "The guide reads its saved listings")
+        let reading = Task {
+            defer { read.fulfill() }
+            return try await index.cachedPrograms(from: url, channels: channels, range: range) { channels }
+        }
+        await fulfillment(of: [read], timeout: 5)
+        release.signal()
+        let during = try await reading.value
+        XCTAssertEqual(during?.map(\.title), ["Bulletin"], "The previous guide answers until the new one is complete")
+
+        _ = try await refresh.value
+        let after = try await index.cachedPrograms(from: url, channels: channels, range: range) { channels }
+        XCTAssertEqual(after?.count, 1_001, "The new guide answers once it is saved")
     }
 
     func testInvalidationCancelsAndDrainsInFlightImport() async throws {

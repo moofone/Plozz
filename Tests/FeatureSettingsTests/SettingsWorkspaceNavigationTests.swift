@@ -6,6 +6,38 @@ import XCTest
 
 @MainActor
 final class SettingsWorkspaceNavigationTests: XCTestCase {
+    func testRequestServerSearchFollowsAvailableDestinations() async throws {
+        let worker = SettingsSearchWorker()
+        var scope = SettingsSearchScope(locale: Locale(identifier: "en_US"), platform: .television,
+                                        isKids: false, wetrakrConfigured: false, hasMDBList: false,
+                                        supportsCinemaPreviews: false, featureFlags: .buildDefault)
+        for available in [false, true, false] {
+            scope.canChooseRequestServer = available
+            let results = try await worker.results(for: "Silo requests", in: scope)
+            XCTAssertEqual(results.contains { $0.page == .seerr && $0.anchorID == "request-destination" }, available)
+        }
+    }
+
+    func testSearchIndexCannotCarryUnavailableControlsIntoAnotherScope() async throws {
+        let worker = SettingsSearchWorker()
+        func search(kids: Bool, previews: Bool) async throws -> [String] {
+            let scope = SettingsSearchScope(
+                locale: Locale(identifier: "en_US"), platform: .television, isKids: kids,
+                wetrakrConfigured: false, hasMDBList: false, supportsCinemaPreviews: previews,
+                featureFlags: .buildDefault
+            )
+            return try await worker.results(for: "cinema trailers", in: scope).map(\.id)
+        }
+        let adult = try await search(kids: false, previews: true)
+        XCTAssertTrue(adult.contains("cinema-previews"))
+        let kids = try await search(kids: true, previews: true)
+        XCTAssertFalse(kids.contains("cinema-previews"))
+        let unavailable = try await search(kids: false, previews: false)
+        XCTAssertFalse(unavailable.contains("cinema-previews"))
+        let restored = try await search(kids: false, previews: true)
+        XCTAssertEqual(restored, adult)
+    }
+
     func testHomeCustomizationShortcutReplacesStalePagesWithoutGrowingTheStack() {
         let navigation = SettingsNavigationModel()
         #if os(tvOS)
@@ -251,7 +283,7 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
     func testHouseholdRoutesRemainUnavailableToKidsEvenAfterUnlock() {
         let routes: [SettingsRoute] = [
             .servers, .server(key: "server"), .profile, .parentalPIN, .topShelf, .experimental,
-            .metadata, .metadataDiagnostics, .seerr, .seerUserPicker(profileID: "child"),
+            .metadata, .metadataDiagnostics, .aiService, .seerr, .seerUserPicker(profileID: "child"),
             .syncSetup, .syncTroubleshooting, .profileSettings(profileID: "adult"),
             .profileAppearance(profileID: "adult"), .profileLockSetup(profileID: "adult")
         ]

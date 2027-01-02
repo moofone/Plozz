@@ -3,7 +3,6 @@ import Observation
 import CoreModels
 import CoreNetworking
 
-/// Connection phase for MAL.
 public enum MALConnectionPhase: Equatable, Sendable {
     case unknown
     case unavailable
@@ -13,7 +12,6 @@ public enum MALConnectionPhase: Equatable, Sendable {
     case error(LocalizedStringResource)
 }
 
-/// App-level façade for the MyAnimeList integration.
 @MainActor
 @Observable
 public final class MALService: TrackerHistorySyncReading {
@@ -34,9 +32,17 @@ public final class MALService: TrackerHistorySyncReading {
     @ObservationIgnored private(set) var connectTask: Task<Void, Never>?
     @ObservationIgnored private var pendingSession: String?
     @ObservationIgnored private let profileGeneration: MALProfileGeneration
+    @ObservationIgnored private var historyViewer: AnimeListViewer?
 
-    /// The universal watchlist's MyAnimeList destination — anime series only,
-    /// and `nil` when MAL is not configured in this build.
+    private func connected(_ user: MALUserInfo?, accessToken: String) {
+        phase = .connected(username: user?.name ?? "MyAnimeList")
+        historyViewer = user.flatMap { user in
+            historyConnectionID.map { AnimeListViewer(id: user.id, connectionID: $0, accessToken: accessToken) }
+        }
+    }
+
+    /// MyAnimeList accepts anime series only. Nil means this build has no configured
+    /// destination.
     @ObservationIgnored public let watchlistDestination:
         MALWatchlistDestination?
 
@@ -93,18 +99,24 @@ public final class MALService: TrackerHistorySyncReading {
     }
 
     public func historySnapshot(expectedConnectionID: String) async throws -> TrackerHistorySnapshot {
+        let admission = historyActivationID
+        guard historyConnectionID == expectedConnectionID, let tokens = tokenStore.load() else {
+            throw TrackerHistoryError.scopeChanged
+        }
+        let access = try await validAccessToken(tokens, generation: profileGeneration.current)
         let current: @MainActor @Sendable () throws -> Void = { [weak self] in
             try Task.checkCancellation()
-            guard self?.historyConnectionID == expectedConnectionID else { throw TrackerHistoryError.scopeChanged }
+            guard self?.historyConnectionID == expectedConnectionID, self?.tokenStore.load()?.accessToken == access,
+                  self?.historyActivationID == admission else { throw TrackerHistoryError.scopeChanged }
         }
         try current()
-        let generation = profileGeneration.current
-        guard let tokens = tokenStore.load() else { throw AppError.unauthorized }
-        let access = try await validAccessToken(tokens, generation: generation)
-        try current()
-        return try await MALClient(config: config, http: http).historySnapshot(
-            accessToken: access, connectionID: expectedConnectionID, validateScope: { try await current() }
+        let snapshot = try await MALClient(config: config, http: http).historySnapshot(
+            accessToken: access, connectionID: expectedConnectionID,
+            viewerID: historyViewer?.id(for: expectedConnectionID, accessToken: access),
+            validateScope: { try await current() }
         )
+        try current()
+        return snapshot
     }
 
     public func makeHistoryExportSession(
@@ -186,12 +198,11 @@ public final class MALService: TrackerHistorySyncReading {
             checkedTokens = current
             let user = try await auth.userInfo(accessToken: access)
             guard generation == profileGeneration.current, tokenStore.load() == checkedTokens else { return }
-            phase = .connected(username: user.name)
+            connected(user, accessToken: access)
         } catch {
             guard generation == profileGeneration.current, tokenStore.load() == checkedTokens else { return }
-            // A network blip is not evidence the token is bad; only the
-            // server rejecting it is. Discarding it here made a momentary
-            // failure a permanent sign-out.
+            // Only explicit credential rejection warrants clearing the token. Transport
+            // failures leave status unknown.
             guard CredentialRejection.discardsStoredCredential(error) else {
                 phase = .unknown
                 return
@@ -205,14 +216,11 @@ public final class MALService: TrackerHistorySyncReading {
         profileGeneration.advance()
         connectTask?.cancel()
         connectTask = nil
-        // Mint a 32-char TV session so the short redeem code is bound to this TV.
         let session = Self.randomSession()
         pendingSession = session
-        // Show the relay auth URL — relay handles PKCE and exchange
         phase = .awaitingAuthorizationCode(authorizationURL: "\(config.relayBaseURL)/myanimelist?s=\(session)")
     }
 
-    /// Redeems a short code from the auth relay to get the access token.
     public func submitAuthorizationCode(_ input: String) {
         guard config.isConfigured else { phase = .unavailable; return }
 
@@ -265,7 +273,7 @@ public final class MALService: TrackerHistorySyncReading {
                 guard generation == self.profileGeneration.current, self.tokenStore.load() == tokens else { return }
                 self.connectTask = nil
                 self.pendingSession = nil
-                self.phase = .connected(username: user?.name ?? "MyAnimeList")
+                self.connected(user, accessToken: tokens.accessToken)
             } catch is CancellationError {
                 guard generation == self.profileGeneration.current else { return }
                 self.connectTask = nil
@@ -292,6 +300,7 @@ public final class MALService: TrackerHistorySyncReading {
     }
 
     private func clearConnection() {
+        historyViewer = nil
         do {
             try onHistorySyncDisconnect?()
             try tokenStore.clear()
@@ -326,14 +335,12 @@ public final class MALService: TrackerHistorySyncReading {
         return refreshed.accessToken
     }
 
-    /// 32-char URL-safe session id binding a redeem code to this TV.
     private static func randomSession() -> String {
         let chars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
         return String((0..<32).map { _ in chars.randomElement()! })
     }
 }
 
-/// Response from the auth relay's /api/redeem endpoint.
 private struct RelayRedeemResponse: Decodable {
     let service: String
     let accessToken: String
@@ -348,7 +355,6 @@ private struct RelayRedeemResponse: Decodable {
     }
 }
 
-/// Factory for building MALService.
 public enum MALServiceFactory {
     @MainActor
     public static func make(

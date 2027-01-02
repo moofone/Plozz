@@ -362,6 +362,221 @@ final class SeasonEpisodeRosterLoadingTests: XCTestCase {
         XCTAssertEqual(owned, [2])
     }
 
+    func testIPTVSeasonsDoNotBlockSeerrSeasonRequests() async {
+        let show = series("series:25700", tmdbID: 261145)
+        let iptv = FakeMediaProvider(allItems: [show], kind: .iptv, accountID: "iptv")
+        iptv.childrenByParent = ["series:25700": [
+            MediaItem(id: "season:25700:1", title: "Season 1", kind: .season, seasonNumber: 1),
+        ]]
+        let vm = ItemDetailViewModel(
+            provider: iptv, itemID: show.id, initialItem: show,
+            sourceAccountID: "iptv",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache()
+        )
+        await vm.load()
+        let owned = await vm.ownedSeasonNumbersAcrossSources()
+        XCTAssertTrue(owned.isEmpty, "IPTV-only VOD seasons must not hide Seerr season requests")
+    }
+
+    func testIPTVSeriesAutoUpgradesToReachableManagedLibrarySourceWhenDiscovered() async {
+        let iptvShow = series("series:25700", tmdbID: 261145)
+        let iptv = FakeMediaProvider(allItems: [iptvShow], kind: .iptv, accountID: "iptv")
+        iptv.childrenByParent = [
+            "series:25700": [MediaItem(id: "iptv-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "iptv-s1": (1...3).map { n in
+                MediaItem(id: "iptv-e\(n)", title: "Ep \(n)", kind: .episode, seasonNumber: 1, episodeNumber: n)
+            },
+        ]
+
+        let jfShow = series("jf-25700", tmdbID: 261145)
+        let jellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        jellyfin.childrenByParent = [
+            "jf-25700": [MediaItem(id: "jf-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "jf-s1": (1...9).map { n in
+                MediaItem(id: "jf-e\(n)", title: "Ep \(n)", kind: .episode, seasonNumber: 1, episodeNumber: n)
+            },
+        ]
+
+        let discoveredJellyfin = MediaSourceRef(
+            accountID: "jellyfin", itemID: "jf-25700", kind: .series, providerKind: .jellyfin, locality: .local
+        )
+        let vm = ItemDetailViewModel(
+            provider: iptv, itemID: iptvShow.id, initialItem: iptvShow,
+            sourceAccountID: "iptv",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            alternateProviderResolver: { $0 == "jellyfin" ? jellyfin : ($0 == "iptv" ? iptv : nil) },
+            crossServerSourceResolver: { _ in .init(sources: [discoveredJellyfin]) }
+        )
+        await vm.load()
+        await waitUntil {
+            vm.currentSourceForDisplay?.accountID == "jellyfin"
+                && vm.state.value?.children.map(\.id) == ["jf-s1"]
+        }
+        XCTAssertEqual(vm.currentSourceForDisplay?.providerKind, .jellyfin)
+        await vm.loadEpisodes(for: "jf-s1", forceRefresh: true)
+        XCTAssertEqual(vm.episodes(for: "jf-s1")?.count, 9)
+    }
+
+    func testOfflineManagedServerDoesNotReplaceWorkingIPTVPage() async {
+        let iptvShow = series("series:25700", tmdbID: 261145)
+        let iptv = FakeMediaProvider(allItems: [iptvShow], kind: .iptv, accountID: "iptv")
+        iptv.childrenByParent = [
+            "series:25700": [MediaItem(id: "iptv-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+        ]
+        let jfShow = series("jf-25700", tmdbID: 261145)
+        let offlineJellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        offlineJellyfin.childrenFailuresByParent = ["jf-25700": [1]]
+
+        let discoveredJellyfin = MediaSourceRef(
+            accountID: "jellyfin", itemID: "jf-25700", kind: .series, providerKind: .jellyfin, locality: .local
+        )
+        let vm = ItemDetailViewModel(
+            provider: iptv, itemID: iptvShow.id, initialItem: iptvShow,
+            sourceAccountID: "iptv",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            alternateProviderResolver: { $0 == "jellyfin" ? offlineJellyfin : ($0 == "iptv" ? iptv : nil) },
+            crossServerSourceResolver: { _ in .init(sources: [discoveredJellyfin]) }
+        )
+        await vm.load()
+        await waitUntil { (offlineJellyfin.childrenCallCount["jf-25700"] ?? 0) >= 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(vm.currentSourceForDisplay?.accountID, "iptv",
+                       "Offline managed server must not replace a working IPTV page")
+        XCTAssertEqual(vm.state.value?.children.map(\.id), ["iptv-s1"])
+    }
+
+    func testEmptyManagedSeasonPlaceholderDoesNotReplaceWorkingIPTVPage() async {
+        let iptvShow = series("series:25700", tmdbID: 261145)
+        let iptv = FakeMediaProvider(allItems: [iptvShow], kind: .iptv, accountID: "iptv")
+        iptv.childrenByParent = [
+            "series:25700": [MediaItem(id: "iptv-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "iptv-s1": [MediaItem(id: "iptv-e1", title: "Pilot", kind: .episode, seasonNumber: 1, episodeNumber: 1)],
+        ]
+        let jfShow = series("jf-25700", tmdbID: 261145)
+        let emptyJellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        emptyJellyfin.childrenByParent = [
+            "jf-25700": [MediaItem(id: "jf-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "jf-s1": [],
+        ]
+        let discoveredJellyfin = MediaSourceRef(
+            accountID: "jellyfin", itemID: "jf-25700", kind: .series, providerKind: .jellyfin, locality: .local
+        )
+        let vm = ItemDetailViewModel(
+            provider: iptv, itemID: iptvShow.id, initialItem: iptvShow,
+            sourceAccountID: "iptv",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            alternateProviderResolver: { $0 == "jellyfin" ? emptyJellyfin : ($0 == "iptv" ? iptv : nil) },
+            crossServerSourceResolver: { _ in .init(sources: [discoveredJellyfin]) }
+        )
+        await vm.load()
+        await waitUntil { (emptyJellyfin.childrenCallCount["jf-s1"] ?? 0) >= 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(vm.currentSourceForDisplay?.accountID, "iptv",
+                       "A managed server with an empty season container must not replace a working IPTV page")
+    }
+
+    func testSuspendEnrichmentCancelsScheduledPostRequestLibraryRefresh() async {
+        let jfShow = series("jf-25700", tmdbID: 261145)
+        let jellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        jellyfin.childrenByParent = [
+            "jf-25700": [MediaItem(id: "jf-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "jf-s1": [MediaItem(id: "jf-e1", title: "Pilot", kind: .episode, seasonNumber: 1, episodeNumber: 1)],
+        ]
+        let vm = ItemDetailViewModel(
+            provider: jellyfin, itemID: jfShow.id, initialItem: jfShow,
+            sourceAccountID: "jellyfin",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache()
+        )
+        await vm.load()
+        await vm.loadEpisodes(for: "jf-s1")
+        let seriesCallsBefore = jellyfin.childrenCallCount["jf-25700"] ?? 0
+        let seasonCallsBefore = jellyfin.childrenCallCount["jf-s1"] ?? 0
+
+        jellyfin.childrenGate = ["jf-25700": { _ in
+            try? await Task.sleep(for: .seconds(5))
+        }]
+        vm.scheduleLibraryRefreshAfterSeasonRequestFulfilled(requestedSeasons: [1])
+        await waitUntil { (jellyfin.childrenCallCount["jf-25700"] ?? 0) == seriesCallsBefore + 1 }
+        vm.suspendEnrichment()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(jellyfin.childrenCallCount["jf-s1"] ?? 0, seasonCallsBefore,
+                       "Suspending enrichment must cancel any in-flight post-request refresh")
+    }
+
+    func testManualSwitchToIPTVIsNotOverriddenByRefreshAfterSeasonRequest() async {
+        let jfShow = series("jf-show", tmdbID: 261145)
+        let iptvShow = series("series:25700", tmdbID: 261145)
+        let jellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        jellyfin.childrenByParent = [
+            "jf-show": [MediaItem(id: "jf-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "jf-s1": [MediaItem(id: "jf-e1", title: "Pilot", kind: .episode, seasonNumber: 1, episodeNumber: 1)],
+        ]
+        let iptv = FakeMediaProvider(allItems: [iptvShow], kind: .iptv, accountID: "iptv")
+        iptv.childrenByParent = [
+            "series:25700": [MediaItem(id: "iptv-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+        ]
+        let jfRef = MediaSourceRef(accountID: "jellyfin", itemID: "jf-show", kind: .series, providerKind: .jellyfin)
+        let iptvRef = MediaSourceRef(accountID: "iptv", itemID: "series:25700", kind: .series, providerKind: .iptv)
+        let vm = ItemDetailViewModel(
+            provider: jellyfin, itemID: jfShow.id, initialItem: jfShow,
+            sourceAccountID: "jellyfin",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            initialSources: [jfRef, iptvRef],
+            alternateProviderResolver: { $0 == "iptv" ? iptv : ($0 == "jellyfin" ? jellyfin : nil) },
+            crossServerSourceResolver: { _ in .init(sources: [jfRef, iptvRef]) }
+        )
+        await vm.load()
+        await vm.switchToSource(accountID: "iptv")
+        XCTAssertEqual(vm.currentSourceForDisplay?.accountID, "iptv")
+        let iptvCallsBefore = iptv.childrenCallCount["series:25700"] ?? 0
+
+        await vm.refreshLibraryAfterSeasonRequestFulfilled(requestedSeasons: [1])
+        XCTAssertEqual(vm.currentSourceForDisplay?.accountID, "iptv",
+                       "Explicit manual switch to IPTV must not be overridden automatically")
+        XCTAssertEqual(iptv.childrenCallCount["series:25700"] ?? 0, iptvCallsBefore,
+                       "Post-request refresh must not force-refetch IPTV after a manual switch to IPTV")
+    }
+
+    func testRefreshLibraryAfterSeasonRequestFulfilledReloadsManagedEpisodes() async {
+        let jfShow = series("jf-25700", tmdbID: 261145)
+        let jellyfin = FakeMediaProvider(allItems: [jfShow], kind: .jellyfin, accountID: "jellyfin")
+        jellyfin.childrenByParent = [
+            "jf-25700": [MediaItem(id: "jf-s1", title: "Season 1", kind: .season, seasonNumber: 1)],
+            "jf-s1": (1...3).map { n in
+                MediaItem(id: "jf-e\(n)", title: "Ep \(n)", kind: .episode, seasonNumber: 1, episodeNumber: n)
+            },
+        ]
+        let vm = ItemDetailViewModel(
+            provider: jellyfin, itemID: jfShow.id, initialItem: jfShow,
+            sourceAccountID: "jellyfin",
+            onlineTrailerResolver: { _ in [] },
+            playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache()
+        )
+        await vm.load()
+        await vm.loadEpisodes(for: "jf-s1")
+        XCTAssertEqual(vm.episodes(for: "jf-s1")?.count, 3)
+
+        // Newly downloaded episodes arrive in Jellyfin.
+        jellyfin.childrenByParent?["jf-s1"] = (1...9).map { n in
+            MediaItem(id: "jf-e\(n)", title: "Ep \(n)", kind: .episode, seasonNumber: 1, episodeNumber: n)
+        }
+        await vm.refreshLibraryAfterSeasonRequestFulfilled(requestedSeasons: [1])
+        XCTAssertEqual(vm.episodes(for: "jf-s1")?.count, 9)
+    }
+
     private func makeViewModel(
         show: MediaItem,
         loader: (@Sendable (MediaItem, Int) async -> SeasonEpisodeRosterResult)?

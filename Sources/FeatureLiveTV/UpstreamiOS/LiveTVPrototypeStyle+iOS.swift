@@ -4,7 +4,7 @@ import CoreModels
 import FeatureLiveTVCore
 import SwiftUI
 
-enum PrototypeLayout {
+enum LiveTVLayout {
     static let sidebarAnimation = Animation.easeInOut(duration: 0.28)
     static let gap = PlozzTheme.Spacing.medium
     static let smallGap = PlozzTheme.Spacing.xSmall
@@ -19,8 +19,6 @@ enum PrototypeLayout {
     #endif
     static let rowInset = PlozzTheme.Spacing.medium
     static let logoRadius = PlozzTheme.Metrics.Radius.content
-    /// Compact TV and phone rows use smaller corners; tablet rows retain
-    /// their concentric logo-plate inset.
     static var rowRadius: CGFloat {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone ? 14 : logoRadius + rowInset
@@ -70,8 +68,6 @@ enum PrototypeLayout {
         let bottom: CGFloat = 0
         let trailing: CGFloat = 0
         #else
-        // Square along the bottom: the list fades out toward the tab bar
-        // (see the guide's scroll fade) rather than being cut by a curve.
         let bottom: CGFloat = 0
         let trailing = guideRadius
         #endif
@@ -81,13 +77,8 @@ enum PrototypeLayout {
         )
     }
 
-    /// Below this the guide is a phone's: a narrow channel column, shorter rows
-    /// and one hour of programmes across the screen.
     static let compactWidth: CGFloat = 650
 
-    // The guide's own vertical rhythm on touch is a step tighter than the
-    // TV's: section labels and the time ruler read at arm's length, and every
-    // point they give back is guide.
     #if os(iOS)
     static let sectionLabelHeight: CGFloat = 22
     static let rulerHeight: CGFloat = 28
@@ -106,10 +97,6 @@ enum PrototypeLayout {
 
     static func isCompact(_ width: CGFloat) -> Bool { width < compactWidth }
 
-    /// A phone keeps its short rows and narrow channel column on its side too:
-    /// landscape has no more height than portrait has width, so full-size rows
-    /// left room for barely one. The extra width goes to programme time
-    /// instead (`viewportSeconds` stays width-based).
     static func usesCompactRows(_ width: CGFloat) -> Bool {
         #if os(iOS)
         isCompact(width) || UIDevice.current.userInterfaceIdiom == .phone
@@ -136,19 +123,13 @@ enum PrototypeLayout {
         max(1, width - stationWidth(for: width) - columnGap)
     }
 
-    /// How much programme time the visible timeline spans: two half-hour slots
-    /// on a phone, four elsewhere.
     static func viewportSeconds(for width: CGFloat) -> TimeInterval {
         isCompact(width) ? 3_600 : 7_200
     }
 
-    /// The scrollable guide starts with six hours whatever the viewport, and
-    /// grows by the same step as the viewer nears its end.
     static let timelineSpanSeconds: TimeInterval = 21_600
-    /// A week, matching how far ahead the guide cache keeps listings.
     static let maximumTimelineSpanSeconds: TimeInterval = 7 * 86_400
 
-    /// Horizontal distance for a stretch of programme time.
     static func timelineX(_ seconds: TimeInterval, for width: CGFloat) -> CGFloat {
         timelineWidth(for: width) * seconds / viewportSeconds(for: width)
     }
@@ -191,17 +172,17 @@ extension LiveTVGuideSection {
     }
 }
 
-struct PrototypeScrollFade: Equatable {
+struct LiveTVScrollFade: Equatable {
     let leading: CGFloat
     let trailing: CGFloat
 
-    init(before: CGFloat = 0, after: CGFloat = 0, distance: CGFloat = PrototypeLayout.verticalFade) {
+    init(before: CGFloat = 0, after: CGFloat = 0, distance: CGFloat = LiveTVLayout.verticalFade) {
         leading = min(1, max(0, before) / max(1, distance))
         trailing = min(1, max(0, after) / max(1, distance))
     }
 }
 
-extension LiveTVPrototypeSource {
+extension LiveTVSource {
     var title: Text {
         switch self {
         case .iptv: Text(verbatim: "IPTV")
@@ -213,7 +194,7 @@ extension LiveTVPrototypeSource {
     }
 }
 
-extension LiveTVPrototypeScenario {
+extension LiveTVScenario {
     var title: LocalizedStringResource {
         switch self {
         case .noGuide: "No guide"
@@ -225,7 +206,7 @@ extension LiveTVPrototypeScenario {
     }
 }
 
-extension LiveTVPrototypeSort {
+extension LiveTVSort {
     var title: LocalizedStringResource {
         switch self {
         case .channelNumber: "Channel number"
@@ -234,11 +215,11 @@ extension LiveTVPrototypeSort {
     }
 }
 
-struct PrototypeStationMark: View {
-    let channel: LiveTVPrototypeChannel
-    var size: CGFloat = PrototypeLayout.stationSize
+struct LiveTVStationMark: View {
+    let channel: LiveTVChannel
+    var size: CGFloat = LiveTVLayout.stationSize
     var plateSize: CGSize? = nil
-    var cornerRadius: CGFloat = PrototypeLayout.logoRadius
+    var cornerRadius: CGFloat = LiveTVLayout.logoRadius
     var contentInset: CGFloat? = nil
     var horizontalContentInset: CGFloat? = nil
     var usesControlBackground = false
@@ -248,12 +229,12 @@ struct PrototypeStationMark: View {
     }
 
     private var artworkInset: CGFloat {
-        contentInset ?? (plateSize == nil ? 6 : PrototypeLayout.stationArtworkInset)
+        contentInset ?? (plateSize == nil ? 6 : LiveTVLayout.stationArtworkInset)
     }
 
     var body: some View {
         ChannelLogoArtwork(
-            name: channel.name, logoURL: channel.logoURL, size: dimensions,
+            name: channel.name, logoURL: channel.displayedLogoURL ?? channel.logoURL, size: dimensions,
             cornerRadius: cornerRadius, artworkInset: artworkInset,
             horizontalArtworkInset: horizontalContentInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
@@ -263,14 +244,13 @@ struct PrototypeStationMark: View {
     }
 }
 
-struct PrototypeFocusOutline: View {
+struct LiveTVFocusOutline: View {
     let cornerRadius: CGFloat
     var color: Color = .white
     var lineWidth: CGFloat = 3.5
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        // A dark inner keyline keeps the white focus edge visible on pale logos.
         shape.strokeBorder(.black.opacity(0.9), lineWidth: lineWidth * 2)
             .overlay { shape.strokeBorder(color, lineWidth: lineWidth) }
             .allowsHitTesting(false)
@@ -278,23 +258,23 @@ struct PrototypeFocusOutline: View {
     }
 }
 
-struct PrototypeButtonStyle: ButtonStyle {
+struct LiveTVButtonStyle: ButtonStyle {
     var selected = false
     var padded = true
-    var surface: PrototypeButtonSurface = .standard
+    var surface: LiveTVButtonSurface = .standard
     var focusChanged: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
-        PrototypeButtonBody(
+        LiveTVButtonBody(
             configuration: configuration, selected: selected, padded: padded,
             surface: surface, focusChanged: focusChanged
         )
     }
 }
 
-struct PrototypeGuideButtonStyle: PrimitiveButtonStyle {
+struct LiveTVGuideButtonStyle: PrimitiveButtonStyle {
     var selected = false
-    var surface: PrototypeButtonSurface = .guide
+    var surface: LiveTVButtonSurface = .guide
     var focusChanged: ((Bool) -> Void)?
     @Environment(\.plozzCardFocusStyle) private var focusStyle
 
@@ -302,7 +282,7 @@ struct PrototypeGuideButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         #if os(tvOS)
         if focusStyle.usesSystemEffect {
-            PrototypeNativeGuideButton(
+            LiveTVNativeGuideButton(
                 configuration: configuration, surface: surface, focusChanged: focusChanged
             )
         } else {
@@ -317,7 +297,7 @@ struct PrototypeGuideButtonStyle: PrimitiveButtonStyle {
         Button(role: configuration.role, action: configuration.trigger) {
             configuration.label
         }
-        .buttonStyle(PrototypeButtonStyle(
+        .buttonStyle(LiveTVButtonStyle(
             selected: selected, padded: false, surface: surface, focusChanged: focusChanged
         ))
         .focusEffectDisabled()
@@ -325,22 +305,22 @@ struct PrototypeGuideButtonStyle: PrimitiveButtonStyle {
 }
 
 #if os(tvOS)
-private struct PrototypeNativeGuideButton: View {
+private struct LiveTVNativeGuideButton: View {
     let configuration: PrimitiveButtonStyleConfiguration
-    let surface: PrototypeButtonSurface
+    let surface: LiveTVButtonSurface
     let focusChanged: ((Bool) -> Void)?
     var body: some View {
         Button(role: configuration.role, action: configuration.trigger) {
-            PrototypeNativeGuideLabel(content: configuration.label, surface: surface, focusChanged: focusChanged)
+            LiveTVNativeGuideLabel(content: configuration.label, surface: surface, focusChanged: focusChanged)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
     }
 }
 
-struct PrototypeNativeGuideLabel<Content: View>: View {
+struct LiveTVNativeGuideLabel<Content: View>: View {
     let content: Content
-    let surface: PrototypeButtonSurface
+    let surface: LiveTVButtonSurface
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
     @Environment(\.themePalette) private var palette
@@ -361,13 +341,12 @@ struct PrototypeNativeGuideLabel<Content: View>: View {
                 $0.animation = nil
                 $0.disablesAnimations = true
             }
-            // Observe the native label, without introducing another focus binding.
             .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
     }
 }
 #endif
 
-struct PrototypeGuideStationStyle: ViewModifier {
+struct LiveTVGuideStationStyle: ViewModifier {
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.plozzCardFocusStyle) private var focusStyle
 
@@ -377,23 +356,23 @@ struct PrototypeGuideStationStyle: ViewModifier {
         if focusStyle.usesSystemEffect {
             content.buttonStyle(.plain).focusEffectDisabled()
         } else {
-            content.buttonStyle(PrototypeGuideButtonStyle(surface: .station, focusChanged: focusChanged))
+            content.buttonStyle(LiveTVGuideButtonStyle(surface: .station, focusChanged: focusChanged))
         }
         #else
-        content.buttonStyle(PrototypeGuideButtonStyle(surface: .station, focusChanged: focusChanged))
+        content.buttonStyle(LiveTVGuideButtonStyle(surface: .station, focusChanged: focusChanged))
         #endif
     }
 }
 
-enum PrototypeButtonSurface: Equatable {
+enum LiveTVButtonSurface: Equatable {
     case standard, guide, station, program, control, category
 }
 
-private struct PrototypeButtonBody: View {
+private struct LiveTVButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let selected: Bool
     let padded: Bool
-    let surface: PrototypeButtonSurface
+    let surface: LiveTVButtonSurface
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
     @Environment(\.themePalette) private var palette
@@ -407,10 +386,10 @@ private struct PrototypeButtonBody: View {
 
     private var cornerRadius: CGFloat {
         switch surface {
-        case .standard: PrototypeLayout.radius
-        case .guide, .station: PrototypeLayout.rowRadius
-        case .program: PrototypeLayout.programRadius
-        case .control, .category: PrototypeLayout.controlRadius
+        case .standard: LiveTVLayout.radius
+        case .guide, .station: LiveTVLayout.rowRadius
+        case .program: LiveTVLayout.programRadius
+        case .control, .category: LiveTVLayout.controlRadius
         }
     }
 
@@ -426,8 +405,6 @@ private struct PrototypeButtonBody: View {
         }
     }
 
-    /// A tapped guide cell wears the focus outline, since touch has no focus
-    /// of its own to show which programme the info bar is describing.
     private var showsTouchSelection: Bool {
         #if os(iOS)
         selected && (surface == .program || surface == .guide)
@@ -439,7 +416,7 @@ private struct PrototypeButtonBody: View {
     var body: some View {
         configuration.label
             .foregroundStyle(solidFocus ? palette.onAccent : palette.primaryText)
-            .padding(padded ? PrototypeLayout.gap : 0)
+            .padding(padded ? LiveTVLayout.gap : 0)
             .background {
                 if surface == .category {
                     Capsule(style: .continuous).fill(fill)
@@ -449,7 +426,7 @@ private struct PrototypeButtonBody: View {
             }
             .overlay {
                 if (focused || showsTouchSelection) && !solidFocus {
-                    PrototypeFocusOutline(
+                    LiveTVFocusOutline(
                         cornerRadius: cornerRadius,
                         color: surface == .station ? .white : palette.primaryText,
                         lineWidth: contrast == .increased ? 4 : 3.5
@@ -460,12 +437,9 @@ private struct PrototypeButtonBody: View {
                 }
             }
             .opacity(configuration.isPressed ? 0.75 : 1)
-            // Directional entry gates remove candidates without dimming the rail.
             .transaction { $0.animation = nil }
             .onChange(of: focused, initial: true) { _, value in
                 #if os(iOS)
-                // Touch has no focus to lose: a tapped selection stands until
-                // another tap replaces it, even as its row scrolls away and back.
                 if value { focusChanged?(value) }
                 #else
                 focusChanged?(value)
@@ -476,7 +450,7 @@ private struct PrototypeButtonBody: View {
 
 #if os(tvOS)
 struct LiveTVGuidePanel: UIViewRepresentable {
-    static let radius = PrototypeLayout.rowRadius + PrototypeLayout.sectionGap
+    static let radius = LiveTVLayout.rowRadius + LiveTVLayout.sectionGap
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.plozzReducePanelGlass) private var reduceGlass
     @Environment(\.colorSchemeContrast) private var contrast
@@ -509,7 +483,7 @@ struct LiveTVGuidePanel: UIViewRepresentable {
 }
 #endif
 
-struct PrototypeGuideSurface: View {
+struct LiveTVGuideSurface: View {
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.themePalette) private var palette
@@ -519,14 +493,14 @@ struct PrototypeGuideSurface: View {
         Group {
             if reduceTransparency || contrast == .increased {
                 Color.clear.plozzSurface(.raised, cornerRadius: 0)
-                    .clipShape(PrototypeLayout.guideShape)
+                    .clipShape(LiveTVLayout.guideShape)
             } else if gradientEnabled {
                 Color.clear
             } else {
-                PrototypeLayout.guideShape
+                LiveTVLayout.guideShape
                     .fill(LinearGradient(
                         stops: [
-                            .init(color: palette.backgroundBase.opacity(PrototypeLayout.minimumGuideOpacity), location: 0),
+                            .init(color: palette.backgroundBase.opacity(LiveTVLayout.minimumGuideOpacity), location: 0),
                             .init(color: palette.backgroundBase.opacity(0.12), location: 0.2),
                             .init(color: palette.backgroundBase.opacity(0.4), location: 0.55),
                             .init(color: palette.backgroundBase.opacity(0.75), location: 1)
@@ -540,20 +514,19 @@ struct PrototypeGuideSurface: View {
     }
 }
 
-/// One glass underlay, not a glass layer per programme or a focus-dependent style.
-struct PrototypeControlSurface: View {
+struct LiveTVControlSurface: View {
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.plozzReducePanelGlass) private var reduceGlass
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: PrototypeLayout.controlGroupRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: LiveTVLayout.controlGroupRadius, style: .continuous)
         Group {
             if reduceTransparency {
-                Color.clear.plozzSurface(.raised, cornerRadius: PrototypeLayout.controlGroupRadius)
+                Color.clear.plozzSurface(.raised, cornerRadius: LiveTVLayout.controlGroupRadius)
             } else if reduceGlass {
                 Color.clear.plozzFrostedBackground(shape).plozzFrostedBorder(shape)
             } else {
-                Color.clear.plozzGlassPanel(cornerRadius: PrototypeLayout.controlGroupRadius)
+                Color.clear.plozzGlassPanel(cornerRadius: LiveTVLayout.controlGroupRadius)
             }
         }
         .allowsHitTesting(false)
@@ -561,9 +534,9 @@ struct PrototypeControlSurface: View {
     }
 }
 
-enum PrototypeSheet: Identifiable {
+enum LiveTVSheet: Identifiable {
     case filters, sources, guideTime, addSource, addPlaylist, serverSetup, multiviewFavorites, organization
-    case program(LiveTVPrototypeProgram)
+    case program(LiveTVProgram)
     case diagnostics(PlaybackDiagnosticReport)
 
     var id: String {

@@ -1,9 +1,9 @@
 import UIKit
 import XCTest
 
-/// The guide's own pages over a playing picture, on the production-wired screen (`LiveTVPrototypeView` in the pinned rail shell).
+/// The guide's own pages over a playing picture, on the production-wired screen (`LiveTVView` in the pinned rail shell).
 ///
-/// The owner's rule: while the Smart Guides page, the filter editor (new or edit) or Set Up My Channels is open, the screen is
+/// The rule: while the Smart Guides page, the filter editor (new or edit) or Set Up My Channels is open, the screen is
 /// that page and the picture behind it, nothing else: no guide, rows, plates, hero, heading or app menu. Closing it brings the guide
 /// back as it was left: the same list (not rebuilt), the same offset and the same focus, with the picture still playing.
 @MainActor

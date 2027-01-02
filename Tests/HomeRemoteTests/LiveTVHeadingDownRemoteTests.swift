@@ -6,7 +6,7 @@ import XCTest
 /// window, on that row's programme on now; else on the first visible row's plate. Never a no-op. One test per state, each asserting the
 /// focused identifier.
 ///
-/// Drives the production `LiveTVPrototypeView` (`--live-root-fixture` inside the pinned sidebar shell) with `XCUIRemote` only.
+/// Drives the production `LiveTVView` (`--live-root-fixture` inside the pinned sidebar shell) with `XCUIRemote` only.
 /// `--live-root-heading-nav` gives 24 rows of half-hour programmes whose titles carry their row and start ("row-<n>@<seconds since
 /// 1970>"); a focused programme is reported as `live-tv-programme-row-<n>@<start>` from that, since the import gives it its own id.
 /// The rolling tests launch the app in a whole-minute GMT zone (`TZ`) chosen so that a local :00/:30 falls about `rollAfter` seconds
@@ -60,7 +60,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         step(.down, ID.plate(1), "R4 after launch: Down from the heading enters the guide on the first plate")
     }
 
-    // MARK: After the remembered programme ends and the guide rolls on (the owner's 18:09 state)
+    // MARK: After the remembered programme ends and the guide rolls on (the reported state)
 
     func testAfterTheGuideRolls_DownFromTheHeadingEntersThatRowsProgrammeOnNow() {
         let ended = reachHeadingFromAProgrammeThatRollsAway()
@@ -68,7 +68,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
              "R4 after the remembered programme left the window: Down enters that row's programme on now")
     }
 
-    /// The owner's path into the heading: the sidebar was open (R1) and focus came back to the heading, so the toolbar gate is
+    /// The reported path into the heading: the sidebar was open (R1) and focus came back to the heading, so the toolbar gate is
     /// held while the guide rolls; Down releases it and must still land in the guide.
     func testAfterTheSidebarAndTheGuideRolls_DownFromTheHeadingEntersThatRowsProgrammeOnNow() {
         let ended = reachHeadingFromAProgrammeThatRollsAway(visitingTheSidebar: true)
@@ -77,14 +77,14 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
     }
 
     /// The roll happens while the Info panel holds focus, so the guide cannot take focus then; Back closes the panel onto Info, and
-    /// Down from there is the owner's press: it must land in the guide.
+    /// Down from there is the reported press: it must land in the guide.
     func testAfterTheGuideRollsBehindTheInfoPanel_DownFromInfoEntersThatRowsProgrammeOnNow() {
         let ended = reachHeadingFromAProgrammeThatRollsAway(behindTheInfoPanel: true)
         step(.down, ID.programme(row: 1, start: ended + Self.slot),
              "R4 from Info after the roll behind the panel: Down enters that row's programme on now")
     }
 
-    /// The owner's press exactly: the same state, walked back from Info to the heading, then Down.
+    /// The reported press exactly: the same state, walked back from Info to the heading, then Down.
     func testAfterTheGuideRollsBehindTheInfoPanel_DownFromTheHeadingEntersThatRowsProgrammeOnNow() {
         let ended = reachHeadingFromAProgrammeThatRollsAway(behindTheInfoPanel: true)
         for _ in 0..<4 where focusedIdentifier() != ID.heading { step(.left, nil, "R2/R3 back along the menu row") }
@@ -147,7 +147,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         step(.down, ID.programme(row: 1, start: now), "R4 after a filter that keeps the row: Down returns to the programme")
     }
 
-    // MARK: The owner's 18:09 state: a filter applied from the list, then the programme ends, then the guide rolls
+    // MARK: The reported state: a filter applied from the list, then the programme ends, then the guide rolls
 
     func testOwnerState_FilterKeepsTheRow_ProgrammeEndsAndTheGuideRolls_DownFromTheHeadingEntersThatRowsProgrammeOnNow() {
         let ended = reachHeadingThroughAFilter(ID.listDelta, rememberedRow: 1)
@@ -278,7 +278,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         return start
     }
 
-    /// The owner's state: a programme on the first row is focused, Up goes to the heading, and the guide rolls on past that
+    /// The reported state: a programme on the first row is focused, Up goes to the heading, and the guide rolls on past that
     /// programme's end while focus sits there. Returns the start of the programme that rolled away.
     private func reachHeadingFromAProgrammeThatRollsAway(visitingTheSidebar: Bool = false, behindTheInfoPanel: Bool = false) -> Int {
         launch(rollAfter: Self.rollAfter)
@@ -314,7 +314,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         return start
     }
 
-    /// The owner's path: a programme that ends five minutes before the half hour is focused, Back then Select opens the list, a filter
+    /// The reported path: a programme that ends five minutes before the half hour is focused, Back then Select opens the list, a filter
     /// is applied (L2: focus stays on the heading), the programme ends, then the guide rolls past it. Nothing plays. Returns the
     /// start of the half hour that rolled away; `rememberedRow` is the row the guide remembers after the filter.
     private func reachHeadingThroughAFilter(_ filter: String, rememberedRow: Int) -> Int {

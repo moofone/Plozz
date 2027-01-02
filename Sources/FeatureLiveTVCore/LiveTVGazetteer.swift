@@ -1,18 +1,8 @@
 import Foundation
 
-/// Places that providers append to a brand to say which local feed a channel is ("CBC CALGARY",
-/// "NBC 10 (WJAR) RHODE ISLAND"). A trailing place is dropped to find the brand key.
-///
-/// Sources: Canadian provinces and the cities that have regional CBC, CTV, Global and Citytv feeds; the
-/// 50 US states; the largest US designated market areas (Nielsen's top 100, by principal city). Provider
-/// misspellings that occur in the export are listed explicitly with their evidence. Entries are lower case
-/// and compared word by word; a phrase is up to three words.
 enum LiveTVGazetteer {
     static let maximumPhraseWords = 3
 
-    /// Single words and phrases. Two-letter state and province codes are included only where the code
-    /// cannot be an ordinary word ("or", "in", "me", "hi", "ok", "oh", "de", "pa", "la", "ma", "md", "id",
-    /// "al", "on", "ne" and "nt" are left out).
     static let places: Set<String> = {
         var set = Set<String>()
         set.formUnion(canadaRegions)
@@ -46,7 +36,6 @@ enum LiveTVGazetteer {
         "toulon var", "guadeloupe", "martinique", "guyane", "reunion", "mayotte"
     ]
 
-    /// Single-word cities and regions (not feed words) by first letter, for matching a provider's typo to a unique place.
     static let singleWordPlaces: [Character: [String]] = {
         var byInitial: [Character: [String]] = [:]
         let named = canadaRegions.union(canadaCities).union(usStates).union(usMarkets)
@@ -121,16 +110,11 @@ enum LiveTVGazetteer {
         "chico", "redding", "eureka"
     ]
 
-    /// Words that name a feed rather than a place.
     static let feedWords: Set<String> = [
         "east", "west", "pacific", "mountain", "central", "eastern", "western", "backup", "alt", "national",
         "north", "south", "northeast", "northwest", "southeast", "southwest", "midwest", "plains", "gulf"
     ]
 
-    /// Provider typos seen in the export: "CTV CALARY NEWS" and "GLOBAL CALAGRY" (Calgary, 2 channels),
-    /// "CTV ATLENTIC" (Atlantic, 1), "CBC MONTREALHD" (handled by the glued-quality rule).
-    /// Words a provider misspells inside a brand name, whose spelling is not in doubt. A longer word one edit from exactly one of these
-    /// is corrected (`LiveTVTMDbLogoMatcher.correctingSpelling`). Evidence: "CRIME + INVERSTIGATION" in the export.
     static let brandVocabulary: Set<String> = [
         "investigation", "television", "discovery", "network", "channel", "entertainment", "documentary", "programming", "global"
     ]

@@ -1,6 +1,5 @@
 import Foundation
 
-/// A TV show's title logo from TMDB.
 public struct TMDbShowLogo: Codable, Equatable, Sendable {
     public let showID: Int
     public let filePath: String
@@ -13,11 +12,6 @@ public struct TMDbShowLogo: Codable, Equatable, Sendable {
     public var logoURL: URL? { TMDbNetworkLogoClient.imageURL(filePath: filePath) }
 }
 
-/// Chooses the TMDB show a 24/7 single-show channel carries: exact title only.
-///
-/// A trailing year in the channel name ("TEENAGE MUTANT NINJA TURTLES 2003") must equal the show's first air year. A leading "The" is
-/// ignored on both sides. When several shows share the title, the most popular one wins only if it is at least twice as popular as the
-/// runner-up; otherwise the title is a tie and stays unmatched.
 public enum TMDbShowTitleMatch {
     public struct Candidate: Equatable, Sendable {
         public let id: Int
@@ -35,7 +29,6 @@ public enum TMDbShowTitleMatch {
         }
     }
 
-    /// The title to search for and the year the channel name ends with, if any.
     public static func query(from title: String) -> (name: String, year: Int?) {
         let pattern = #"^(.+?)\s*\(?((?:19|20)\d\d)\)?$"#
         guard let match = title.range(of: pattern, options: .regularExpression) else { return (title, nil) }
@@ -58,7 +51,6 @@ public enum TMDbShowTitleMatch {
         return best.id
     }
 
-    /// Case-, accent- and punctuation-insensitive comparison without a leading "the".
     static func comparable(_ text: String) -> String {
         var folded = text.decomposedStringWithCompatibilityMapping.lowercased()
             .replacingOccurrences(of: "&", with: "and").replacingOccurrences(of: "+", with: "plus")
@@ -70,8 +62,6 @@ public enum TMDbShowTitleMatch {
 }
 
 extension TMDbNetworkLogoClient {
-    /// The title logo of the show whose name equals `title` (see ``TMDbShowTitleMatch``). `nil` when no single show matches or it has
-    /// no logo in English or without a language; a thrown error means TMDB could not answer, so the caller retries later.
     public func showLogo(forTitle title: String) async throws -> TMDbShowLogo? {
         let (name, _) = TMDbShowTitleMatch.query(from: title)
         guard let query = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=#"))),
@@ -109,7 +99,6 @@ extension TMDbNetworkLogoClient {
         let logos: [Logo]
     }
 
-    /// The highest-voted English or language-less logo; ties go to the wider image, then the path.
     static func bestShowLogo(_ logos: [ShowImagesResponse.Logo]) -> String? {
         logos.filter { ($0.file_path?.hasPrefix("/") ?? false) && ($0.iso_639_1 == nil || $0.iso_639_1 == "en") }
             .min { lhs, rhs in

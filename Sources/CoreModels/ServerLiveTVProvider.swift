@@ -1,27 +1,26 @@
 import Foundation
 
-/// Already validated listings for this request, not a declaration of complete or empty coverage.
 public typealias ServerLiveTVGuidePreview = @Sendable ([ServerLiveTVProgramme]) async throws -> Void
 
-/// Optional capability of an authenticated media provider. Discovery never
-/// opens a tuner; playback is a separate, explicitly owned operation.
+public struct LiveTVChannelClosures: Sendable, Equatable {
+    public let closed: Set<String>
+    public let open: Set<String>
+
+    public init(closed: Set<String> = [], open: Set<String> = []) {
+        self.closed = closed
+        self.open = open
+    }
+}
+
 public protocol ServerLiveTVProviding: Sendable {
-    /// Whole-lineup warmup would issue one network request per channel.
     var usesPerChannelLiveTVGuide: Bool { get }
-    /// Read an already committed lineup without authentication, refresh, guide requests, or tuning.
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot?
     func liveTVAvailability() async throws -> ServerLiveTVAvailability
-    /// Return the lineup when checking availability already required fetching it.
     func discoverLiveTV(forceRefresh: Bool) async throws -> ServerLiveTVDiscovery
-    /// Explicit source refreshes must not reuse an adapter's still-fresh channel catalog.
     func refreshLiveTVAvailability() async throws -> ServerLiveTVAvailability
-    /// Complete already-started startup guide discovery after publishing saved channels.
-    /// Returns nil when no capability update is needed; must not start another catalog download.
     func completeLiveTVGuideDiscovery() async throws -> Bool?
     func liveTVChannels() async throws -> [ServerLiveTVChannel]
-    /// A window of at most 48 hours and 2,000 provider-local channel IDs.
-    /// Prefer visible channels: some servers expose only per-channel/day EPG
-    /// requests, rather than an efficient whole-lineup endpoint.
+    func liveTVLineupRevision() async throws -> String?
     func liveTVGuide(
         channelIDs: [String],
         from: Date,
@@ -30,64 +29,35 @@ public protocol ServerLiveTVProviding: Sendable {
     func liveTVGuide(
         channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
     ) async throws -> [ServerLiveTVProgramme]
-    /// Reads already-saved local guide listings for `channelIDs` in `[from, to)` without
-    /// network requests or background refresh locks. Returns `nil` when no saved index exists.
     func cachedLiveTVGuide(
         channelIDs: [String],
         from: Date,
         to: Date
     ) async throws -> [ServerLiveTVProgramme]?
-    /// Provider-local channel IDs whose saved guide schedule consists solely of explicit
-    /// discontinued-channel notices across every saved guide source (never touches the network).
     func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String>
-    /// Searches already-saved local guide listings for `query` in `[from, to)`: programmes whose title or subtitle
-    /// matches first, then those matching only in other metadata, at most `limit`. `channelIDs` narrows the
-    /// provider-local channels; nil searches the whole saved lineup. Never makes a network request or opens a stream.
-    /// Providers without a saved guide return no results and keep searching loaded listings in the app.
+    func cachedLiveTVChannelClosures(at now: Date) async throws -> LiveTVChannelClosures
     func searchSavedLiveTVGuide(
         query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
     ) async throws -> [ServerLiveTVProgramme]
-    /// Require revalidation on the next guide request, retaining usable saved listings.
     func invalidateLiveTVGuideCache() async
-    /// Bring a guide that is already saved up to date when the profile's automatic update
-    /// interval has passed, without per-channel requests. An account's saved lineup is
-    /// brought up to date on the same interval. Returns when either next falls due; nil
-    /// when there is nothing to keep up to date.
     func updateSavedLiveTVGuide() async throws -> Date?
-    /// The same operation for either trigger. `.scheduled` is `updateSavedLiveTVGuide()`. `.manual` skips only the
-    /// due gate of guides that are already saved. Nil when the provider cannot refresh on demand.
     func refreshSavedLiveTVGuide(trigger: SavedGuideRefreshTrigger) async throws -> SavedGuideRefreshReport?
-    /// The saved guide's stations and the programmes starting in the window, for the debug snapshot only
-    /// (`LiveTVGuideSnapshot`). Nil when the provider keeps no saved guide.
     func liveTVGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
-    /// The same for the user-added extra guides, all in one list. Nil when the provider has none or none is saved.
     func liveTVExtraGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
     func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease
     func openLiveTVReplay(id: String, start: Date, end: Date) async throws -> any LiveTVStreamLease
-    /// Optional non-blocking warmup called when Live TV preloads or becomes active so providers
-    /// can probe backup portals, pre-authenticate, and warm their pooled playback HTTP connection
-    /// before the first tune. Must never open a media stream or consume a provider stream slot.
     func warmLiveTVConnection() async
-    /// DEBUG probe (`-PlozzLiveTVEPGProbe N`): what the panel's own per-channel EPG holds for one channel. Never throws, never
-    /// reports URLs, credentials or stream ids. The caller paces the calls.
     func liveTVEPGProbe(channelID: String, limit: Int) async -> LiveTVEPGProbeResult
-    /// Whether this provider supports scanning its channels for reachability and actual video resolution.
     var supportsLiveTVChannelScanning: Bool { get }
-    /// Maximum concurrent channel scan probes permitted for this provider (1 for IPTV accounts).
     var maxConcurrentLiveTVChannelProbes: Int { get }
-    /// Probes one provider-local channel ID directly against its origin without exposing URLs or credentials.
     func probeLiveTVChannel(id: String) async throws -> ServerLiveTVChannelProbeResult
 }
 
-/// Sanitized result of probing one provider-owned Live TV channel. Never carries URLs, tokens, or credentials.
 public struct ServerLiveTVChannelProbeResult: Equatable, Sendable {
     public let status: LiveTVChannelHealthStatus
     public let reason: LiveTVChannelHealthReason
-    /// Actual video pixel width parsed from the stream bitstream (e.g. 3840, 1920, 1280), or `nil` if not observed.
     public let measuredWidth: Int?
-    /// Actual video pixel height parsed from the stream bitstream (e.g. 2160, 1080, 720), or `nil` if not observed.
     public let measuredHeight: Int?
-    /// Measured stream bitrate in kbps (from MPEG-TS PCR or HLS `BANDWIDTH`), or `nil` if not observed.
     public let measuredBitrateKbps: Int?
 
     public init(
@@ -110,9 +80,7 @@ public struct LiveTVEPGProbeResult: Sendable, Equatable {
     public let channelID: String
     public let outcome: Outcome
     public let listingCount: Int
-    /// The `epg_id` the panel returned with its listings, if any.
     public let epgID: String?
-    /// The HTTP status class (2 for 2xx) of the answer; nil when no response arrived.
     public let statusClass: Int?
     public let elapsedMilliseconds: Int
     public init(
@@ -142,8 +110,12 @@ public extension ServerLiveTVProviding {
 
     var usesPerChannelLiveTVGuide: Bool { false }
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot? { nil }
+    func liveTVLineupRevision() async throws -> String? { nil }
     func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? { nil }
     func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String> { [] }
+    func cachedLiveTVChannelClosures(at now: Date) async throws -> LiveTVChannelClosures {
+        .init(closed: try await cachedDiscontinuedLiveTVChannelIDs(at: now))
+    }
     func searchSavedLiveTVGuide(
         query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
     ) async throws -> [ServerLiveTVProgramme] { [] }
@@ -179,15 +151,12 @@ public extension ServerLiveTVProviding {
     }
 }
 
-/// Identifies one refresh across channel/window batches without sharing failures
-/// with another refresh, account, or authorization. Providers own any scoped state.
 public final class ServerLiveTVGuideRefreshScope: Sendable {
     @TaskLocal public static var current: ServerLiveTVGuideRefreshScope?
 
     public init() {}
 }
 
-/// Progress for the current stage, never an estimate of the entire guide job.
 public struct ServerLiveTVGuideProgress: Equatable, Sendable {
     public enum Stage: Sendable {
         case downloading, readingGuide, preparingListings, saving, matching
@@ -211,8 +180,6 @@ public struct ServerLiveTVGuideProgress: Equatable, Sendable {
     }
 }
 
-/// Usable listings from an incomplete request. Consumers must retain the failure
-/// and must not interpret omitted channels as successfully empty coverage.
 public struct ServerLiveTVPartialGuideError: Error, Sendable {
     public let programmes: [ServerLiveTVProgramme]
     public let failure: any Error
@@ -235,7 +202,6 @@ public struct ServerLiveTVCatalogSnapshot: Sendable {
 
 public struct ServerLiveTVDiscovery: Sendable {
     public let availability: ServerLiveTVAvailability
-    /// Nil means the provider checked availability without reading the lineup.
     public let channels: [ServerLiveTVChannel]?
 
     public init(_ availability: ServerLiveTVAvailability, channels: [ServerLiveTVChannel]? = nil) {
@@ -263,7 +229,6 @@ public struct ServerLiveTVAvailability: Equatable, Sendable {
 
     public let status: Status
     public let channelCount: Int
-    /// Whether this source configuration exposes a guide lookup, not whether its EPG has listings.
     public let supportsGuide: Bool
 
     public var hasChannels: Bool { channelCount > 0 }
@@ -276,24 +241,20 @@ public struct ServerLiveTVAvailability: Equatable, Sendable {
     }
 }
 
-/// Provider-local identity. The feature layer additionally namespaces this by
-/// source/account, since two accounts may return identical channel identifiers.
 public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let number: String?
-    /// Credential-free artwork only; never a tuner or playback URL.
     public let imageURL: URL?
     public let isRadio: Bool
+    public var isAdult: Bool
     public let groups: [String]
     public let currentProgramme: ServerLiveTVProgramme?
     public let replayAvailability: LiveTVReplayAvailability?
-    /// The provider's own guide identity (`epg_channel_id` / `tvg-id`), name and country, when it sends them.
     public let guideID: String?
     public let guideName: String?
     public let guideCountry: String?
     public let guideLanguage: String?
-    /// Credential-free channel icon declared by the matched guide, when the provider supplies one.
     public let guideLogoURL: URL?
 
     public init(
@@ -302,6 +263,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         number: String? = nil,
         imageURL: URL? = nil,
         isRadio: Bool = false,
+        isAdult: Bool = false,
         groups: [String] = [],
         currentProgramme: ServerLiveTVProgramme? = nil,
         replayAvailability: LiveTVReplayAvailability? = nil,
@@ -321,6 +283,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         self.number = number
         self.imageURL = imageURL
         self.isRadio = isRadio
+        self.isAdult = isAdult
         self.groups = groups
         self.currentProgramme = currentProgramme
         self.replayAvailability = replayAvailability
@@ -328,7 +291,6 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
 }
 
 public struct ServerLiveTVProgramme: Hashable, Identifiable, Sendable {
-    /// Identifies one airing, not just a title which may air on several channels.
     public let id: String
     public let channelID: String
     public let title: String
@@ -380,19 +342,12 @@ public struct LiveTVPlaybackUpdate: Equatable, Sendable {
     }
 }
 
-/// Runtime-only ownership of one live playback. Callers close abandoned or
-/// replaced leases, including successful opens that arrive after cancellation.
-/// Providers also roll back failures before returning a lease. `close` waits for
-/// idempotent best-effort cleanup and is safe in an already-cancelled task.
-/// Several leases may coexist for one account/device. Closing one must release
-/// only its own server-issued handles, never all playback on that device.
+/// Close even a lease returned after cancellation. Other streams can share the same device and
+/// account, so release only this lease's server handles.
 public protocol LiveTVStreamLease: Sendable {
     var playbackSource: PlaybackSource { get }
     func report(_ update: LiveTVPlaybackUpdate) async
     func close() async
-    /// Optional hook called once a lease is committed as active (after any replaced
-    /// lease has finished draining), allowing a local proxy to begin its single upstream
-    /// connection in parallel with player mount.
     func preconnectIfSupported() async
 }
 

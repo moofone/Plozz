@@ -222,39 +222,36 @@ final class LibraryPresentationTests: XCTestCase {
         let summary = compound.summary(in: Locale(identifier: "en_US"))
         let cases: [(CGFloat, Int, String, String)] = [
             (600, 0, "", "All"),
-            (600, compound.activeCount, summary, "Unwatched"),
+            (600, compound.activeCount, summary, "Unwatched · Drama · 2024"),
             (120, compound.activeCount, summary, "3"),
             (600, 1, "Playback", "Playback")
         ]
-        for (width, count, summary, expected) in cases {
+        func labelPixels(_ menu: some View, width: CGFloat, name: String) async throws -> Data {
+            var pixels: Data?
             try await withPresentation(
-                BrowseFilterMenu(activeCount: count, summary: summary) {
-                    Text("All")
-                }
-                .font(.title2)
-                .frame(width: width)
-                .frame(maxWidth: .infinity, maxHeight: .infinity),
+                menu.font(.title2).frame(width: width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity),
                 appModel: appModel, size: CGSize(width: 768, height: 1024), sizeClass: .regular
             ) { window in
                 try await waitForHostedLayout(window)
-                let image = try self.captureImage(window, name: "filter-label-\(width)-\(count)-\(expected)", scale: 2)
-                // A lone digit is too small for reliable OCR of the full tablet canvas.
-                let labelRegion = try XCTUnwrap(image.cropping(to: CGRect(
+                let image = try self.captureImage(window, name: name, scale: 2)
+                pixels = try self.imagePixels(in: CGRect(
                     x: 0, y: CGFloat(image.height) / 2 - 120, width: CGFloat(image.width), height: 240
-                )))
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.recognitionLanguages = ["en-US"]
-                request.usesLanguageCorrection = false
-                try VNImageRequestHandler(cgImage: labelRegion).perform([request])
-                let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                XCTAssertTrue(text.contains(expected), "Expected \(expected), recognized: \(text)")
-                if width == 600, count == 3 {
-                    XCTAssertTrue(text.contains("Drama"), text)
-                    XCTAssertTrue(text.contains("2024"), text)
-                }
-                XCTAssertFalse(text.contains("Filter"), text)
+                ))
             }
+            return try XCTUnwrap(pixels)
+        }
+        for (width, count, summary, expected) in cases {
+            let name = "filter-label-\(width)-\(count)"
+            let actual = try await labelPixels(
+                BrowseFilterMenu(activeCount: count, summary: summary) { Text("All") }, width: width, name: name
+            )
+            let reference = Menu { Text("All") } label: {
+                Label { Text(verbatim: expected) } icon: { Image(systemName: "line.3.horizontal.decrease") }
+                    .fixedSize()
+            }
+            let expectedPixels = try await labelPixels(reference, width: width, name: "\(name)-reference")
+            XCTAssertEqual(actual, expectedPixels, "Expected only the filter icon and \(expected) at width \(width)")
         }
     }
 
@@ -378,6 +375,25 @@ final class LibraryPresentationTests: XCTestCase {
                 metrics: metrics, cardStyle: .borderless
             )
             try self.assertLandscapeThumbnail(in: image, minimumWidth: fitted.posterWidth + 1)
+        }
+    }
+
+    func testPagedPersonalShareKeepsFoldersAndRecordingsWide() async throws {
+        let artwork = try await seedArtwork(size: CGSize(width: 400, height: 225), edgeMarkers: true)
+        let folders = (0..<500).map { MediaItem(id: "d:\($0)", title: "Folder \($0)", kind: .folder) }
+        let clip = MediaItem(id: "f:clip.mov", title: "Clip", kind: .video, isPersonalVideo: true, posterURL: artwork)
+        let provider = LibraryPresentationProvider(artwork: nil, kind: .mediaShare, titleItems: [clip] + folders)
+        let compact = UIDevice.current.userInterfaceIdiom == .phone
+        let size = compact ? CGSize(width: 390, height: 844) : CGSize(width: 1024, height: 768)
+        try await withLibrary(
+            provider: provider, appModel: PlozziOSAppModel(), size: size, sizeClass: compact ? .compact : .regular,
+            library: .init(id: "d:Trips", title: "Trips", kind: .folder)
+        ) { window, model in
+            XCTAssertEqual(model.totalCount, folders.count + 1)
+            XCTAssertEqual(model.gridStyle, .landscape)
+            try await waitForHostedLayout(window)
+            let image = try self.captureImage(window, name: "personal-share-grid")
+            try self.assertLandscapeThumbnail(in: image, minimumWidth: compact ? 125 : 200)
         }
     }
 
@@ -644,7 +660,6 @@ final class LibraryPresentationTests: XCTestCase {
         let appModel = PlozziOSAppModel()
         let provider = LibraryPresentationProvider(artwork: nil)
         let modes = [LibraryContentMode.recommended, .titles, .collections, .playlists]
-        // Identical labels let us compare actual pixels, not just similar styles.
         let seasons = modes.enumerated().map { index, mode in
             MediaItem(id: mode.rawValue, title: String(localized: mode.displayName),
                       kind: .season, seasonNumber: index + 1)
@@ -683,7 +698,6 @@ final class LibraryPresentationTests: XCTestCase {
                         XCTAssertEqual(frame.height, libraryHeight, accuracy: 0.5)
                         XCTAssertGreaterThanOrEqual(frame.height, 44)
                         XCTAssertEqual(seasonPixels.count, libraryPixels.count)
-                        // Independent native material captures can round in opposite directions by one 8-bit step.
                         let maximumDifference = zip(seasonPixels, libraryPixels)
                             .map { abs(Int($0.0) - Int($0.1)) }.max() ?? 0
                         XCTAssertLessThanOrEqual(maximumDifference, 2,
@@ -797,7 +811,6 @@ final class LibraryPresentationTests: XCTestCase {
 
     private func headerPixels(y: CGFloat) throws -> Data {
         let image = try XCTUnwrap(capturedImage)
-        // Sample directly under "Cinema", outside the native Back and query button shadows.
         let rect = CGRect(x: CGFloat(image.width) / 2 - 32, y: y - 2, width: 64, height: 4).integral
         return try imagePixels(in: rect)
     }
@@ -899,7 +912,6 @@ final class LibraryPresentationTests: XCTestCase {
         let tab = try recognizedLabelBounds(String(localized: selected.displayName), in: request.results ?? [])
         XCTAssertGreaterThanOrEqual(tab.boundingBox.minX, 0)
         XCTAssertLessThanOrEqual(tab.boundingBox.maxX, 1)
-        // Compare the tab layers, not noise or page content refracted by the window compositor.
         let bounds = CGRect(origin: .zero, size: tabs.bounds.size)
         let image = UIGraphicsImageRenderer(bounds: bounds).image { context in
             tabs.layer.render(in: context.cgContext)
@@ -913,7 +925,6 @@ final class LibraryPresentationTests: XCTestCase {
     private func recognizedLabelBounds(
         _ label: String, in observations: [VNRecognizedTextObservation]
     ) throws -> VNRectangleObservation {
-        // Vision can combine adjacent tabs; require the complete selected label, not an entire OCR line.
         let pattern = "\\b\(NSRegularExpression.escapedPattern(for: label))\\b"
         let matches = try observations.compactMap { observation -> VNRectangleObservation? in
             guard let candidate = observation.topCandidates(1).first,
@@ -1179,7 +1190,7 @@ private struct LibraryPresentationProvider: MediaProvider, CapabilityReporting, 
 
     private func titles(kind: MediaItemKind, count: Int = 24) -> [MediaItem] {
         if outcome == .empty { return [] }
-        if kind == .movie, let titleItems { return titleItems }
+        if kind == .movie || kind == .folder, let titleItems { return titleItems }
         let names = ["Northern Lights", "The Last Voyage", "Into the Wild", "A Quiet Morning", "Beyond the Horizon", "Nightfall"]
         return (0..<count).map { index in
             MediaItem(
@@ -1247,6 +1258,7 @@ private struct LibraryPresentationProvider: MediaProvider, CapabilityReporting, 
         [.name, .dateAdded]
     }
     func libraryQueryCapabilities(in containerID: String, kind: MediaItemKind) -> LibraryQueryCapabilities {
+        if self.kind == .mediaShare { return .init(isPersonalVideoLibrary: true) }
         if kind == .collection { return .init(nativeSortFields: [.name, .dateAdded]) }
         return .init(filters: [.all, .unwatched], nativeFilters: [.all, .unwatched],
               supportsGenres: true, supportsYears: true, nativeFacets: true)

@@ -5,13 +5,13 @@ import AppShell
 import AppRuntime
 import CoreModels
 import CoreUI
+import FeatureLiveTVCore
 import FeatureSettings
 import TopShelfKit
 #if DEBUG
 import FeaturePlayback
 #endif
 
-/// Plozz — an open-source tvOS client for Jellyfin, Emby, Plex, and media shares.
 @main
 struct PlozzApp: App {
     @State private var launchProfiles: ProfilesModel?
@@ -21,7 +21,6 @@ struct PlozzApp: App {
     #endif
 
     init() {
-        // First, so the launch is timed from the earliest point Plozz runs (see `LaunchDiagnostics`).
         LaunchDiagnostics.shared.begin(
             build: AppInfo.build, prewarmed: ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
         )
@@ -35,25 +34,26 @@ struct PlozzApp: App {
         LaunchDiagnostics.shared.mark(.launchPrepared)
         if profiles == nil { LaunchDiagnostics.shared.finish(screen: .setupUnavailable) }
         ProcessSignalPolicy.ignoreBrokenPipe()
+        if HandoffDiagnostics.remoteTouchTrace {
+            HandoffDiagnostics.emit("input REMOTE_TRACE armed")
+        }
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,   // 64 MB in memory
             diskCapacity: 512 * 1024 * 1024,    // 512 MB on disk
             directory: nil
         )
         MainActor.assumeIsolated {
+            SceneForeground.shared.start()
             MainThreadStallProbe.startIfRequested()
-            LiveTVSiriPhrases.install()
+            LiveTVSiriPhrases.install(profileID: { profiles?.siriLiveTVProfileID(isAuthorized: false) })
         }
-        // At process start, not behind any view. The hero-artwork trace latches so
-        // it survives a relaunch, and the switch that turns it back off therefore
-        // has to run somewhere that always runs — a tab-change hook does not, when
-        // the app opens on the profile picker and never reaches the tabs.
+        // The trace latch survives relaunch, so its off switch must run even when the app
+        // never gets past the profile picker.
         HeroArtDiagnostics.armLatchIfTracing()
     }
 
     var body: some Scene {
         WindowGroup {
-            // A profile that follows System must not inherit the primary profile's override.
             Group {
                 if !ReleaseChannelLaunch.shared.isReady {
                     ProgressView()
@@ -75,17 +75,17 @@ struct PlozzApp: App {
                     }
                 }
             }
-            // Back must never quit the app just because focus hasn't settled —
-            // see `TVBackButtonGuard`.
             .tvBackButtonGuard()
             .environment(SearchPlozzIntent.inbox)
             .plozzBrandScope()
+            .correctsUnannouncedForeground()
             .diagnosticRecordingStatus()
-            .sonosVolumeOverlay()
         }
     }
 }
 
+/// "Search Plozz for new kids movies". The app's only system search, so these words always reach the
+/// movie and show search, which decides what they mean.
 struct SearchPlozzIntent: ShowInAppSearchResultsIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     static let title: LocalizedStringResource = "Search Plozz"
@@ -97,7 +97,8 @@ struct SearchPlozzIntent: ShowInAppSearchResultsIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        Self.inbox.submit(criteria.term)
+        // Siri may leave the app's own name on the front.
+        Self.inbox.submit(LiveTVSiriSnapshot.searchTerm(criteria.term))
         return .result()
     }
 }

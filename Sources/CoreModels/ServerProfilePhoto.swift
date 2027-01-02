@@ -1,6 +1,5 @@
 import Foundation
 
-/// A cosmetic subscription, not a playback identity or an authorization grant.
 public struct ProfilePhotoSource: Codable, Hashable, Sendable {
     public let accountID: String
     public let homeUserID: String?
@@ -10,18 +9,66 @@ public struct ProfilePhotoSource: Codable, Hashable, Sendable {
         self.homeUserID = homeUserID
     }
 
-    /// Device-local thumbnails written by the app's profile photo cache.
     public static let cachedPhotoScheme = "plozz-profile-photo"
 
     public static func isCachedPhotoURL(_ url: String?) -> Bool {
         guard let url, let scheme = URLComponents(string: url)?.scheme else { return false }
         return scheme.lowercased() == cachedPhotoScheme
     }
+
+    package func relinks(_ foreign: Self, account: Account, localAccountIDs: Set<String>) -> Bool {
+        guard !localAccountIDs.contains(foreign.accountID), homeUserID == foreign.homeUserID else { return false }
+        return foreign.accountID == account.mediaLinkSourceID || (account.server.provider == .plex && homeUserID != nil)
+    }
+
+    package static func suggested(for profile: Profile, account: Account, membership: [String]?) -> Self? {
+        guard profile.awaitsServerPhoto, account.server.provider.suppliesProfilePhoto else { return nil }
+        if account.server.provider == .plex {
+            if let binding = profile.homeUserBinding(forPlexAccount: account.id) {
+                return .init(accountID: account.id, homeUserID: binding.homeUserID)
+            }
+            if let imported = profile.plexHomeImportIdentity, imported.ownerUserID == account.userID {
+                return .init(accountID: account.id, homeUserID: imported.homeUserID)
+            }
+        }
+        guard profile.plexHomeUserID == nil, profile.plexHomeUserBindings?.isEmpty != false,
+              profile.plexHomeImportIdentity == nil else { return nil }
+        if let linked = profile.linkedAccountID {
+            guard linked == account.id || linked == account.mediaLinkSourceID else { return nil }
+        } else {
+            guard profile.avatarPhotoDeclined == false, membership == [account.id],
+                  account.server.provider != .plex else { return nil }
+        }
+        return .init(accountID: account.id)
+    }
 }
 
-/// Translates photo sources between this device's account IDs and the
-/// device-independent account identity used in synced profile records.
-/// Unknown accounts pass through unchanged so a round trip is exact.
+package struct ProfilePhotoAliases {
+    private var identities: [String: Set<ProfilePhotoSource>] = [:]
+
+    package init(accounts: [Account], profiles: [Profile]) {
+        for account in accounts {
+            add(account.avatarURL, for: .init(accountID: account.id))
+            for profile in profiles {
+                if let binding = profile.homeUserBinding(forPlexAccount: account.id) {
+                    add(binding.avatarURL.flatMap(URL.init(string:)), for: .init(accountID: account.id, homeUserID: binding.homeUserID))
+                }
+            }
+        }
+    }
+
+    package mutating func add(_ url: URL?, for source: ProfilePhotoSource) {
+        guard let url else { return }
+        identities[SyncURLSanitizer.sanitize(url).absoluteString, default: []].insert(source)
+    }
+
+    package func source(for legacyURL: String?) -> ProfilePhotoSource? {
+        guard let key = SyncURLSanitizer.sanitize(string: legacyURL),
+              let matches = identities[key], matches.count == 1 else { return nil }
+        return matches.first
+    }
+}
+
 public struct ProfilePhotoSourceSyncMap: Sendable {
     private let toSynced: [String: String]
     private let toLocal: [String: String]
@@ -56,8 +103,8 @@ public enum ServerProfilePhoto: Sendable {
     case bytes(Data)
     case publicURL(URL)
 
-    /// Gravatar's `d` parameter describes a fallback, not the actual image.
-    /// Ask for 404 instead so an uploaded photo remains distinguishable from it.
+    /// Gravatar's d parameter selects a fallback image. Request a 404 to distinguish a missing
+    /// upload from a successful fallback.
     public static func gravatarPhotoProbe(_ url: URL) -> URL? {
         let host = url.host?.lowercased() ?? ""
         guard host == "gravatar.com" || host.hasSuffix(".gravatar.com"),
@@ -81,7 +128,6 @@ public enum ServerProfilePhoto: Sendable {
 }
 
 public protocol ServerProfilePhotoProviding: MediaProvider {
-    /// `nil` means the server confirmed there is no photo. Failures must throw.
     func currentProfilePhoto() async throws -> ServerProfilePhoto?
 }
 
