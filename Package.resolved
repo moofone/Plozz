@@ -2,6 +2,14 @@
   "originHash" : "757807d8c3412f35c1b1521a33f277a628d7c72dffdb2da05250fce2400902e4",
   "pins" : [
     {
+      "identity" : "aetherengine",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/moofone/AetherEngine",
+      "state" : {
+        "revision" : "72ce4195dc0bd1ed5d0856ae01c1cfc1f48a6507"
+      }
+    },
+    {
       "identity" : "ffmpegbuild-spm",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/FFmpegBuild-SPM",

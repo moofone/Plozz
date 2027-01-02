@@ -287,8 +287,8 @@ let package = Package(
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
         // 8.0.0 keeps Plozz's bounded native subtitle reads and gates MetalFX at tvOS 27.2.
         localASSEngine.map { .package(path: $0, traits: aetherEngineTraits) } ?? .package(
-            name: "AetherEngine",
-            path: "/Users/greg/dev/git/wt/AetherEngine/ae81-atv-20270101",
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "72ce4195dc0bd1ed5d0856ae01c1cfc1f48a6507",
             traits: aetherEngineTraits
         ),
         // NOTE: FFmpegBuild (FFmpeg n9.1 media libraries) and LibDovi (Dolby Vision
