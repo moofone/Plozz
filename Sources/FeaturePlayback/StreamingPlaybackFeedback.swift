@@ -56,6 +56,20 @@ struct StreamingPlaybackFailureView: View {
         }
     }
 
+    private var showsChooseVersionAction: Bool {
+        guard case .onDemand(let error, _, _, let stage, _, _, _) = report else { return false }
+        switch error {
+        case .sourceUnavailable:
+            return stage == .preparation
+        case .startupTimedOut:
+            return true
+        case .playback(let failure):
+            return failure.kind == .timedOut || failure.kind == .network
+        default:
+            return false
+        }
+    }
+
     private var failure: some View {
         PlaybackFailureView(
             message: message, report: report,
@@ -65,7 +79,7 @@ struct StreamingPlaybackFailureView: View {
                 : nil,
             onRetry: onRetry
         ) {
-            if case .onDemand(.sourceUnavailable, _, _, .preparation, _, _, _) = report,
+            if showsChooseVersionAction,
                let versions, !versions.alternatives.isEmpty {
                 Button("Choose a version") { choosingVersion = true }
                     .plozzActionButton(role: .secondary)

@@ -44,6 +44,7 @@ struct PlayerPresentation: View {
     @State private var versionChoice = PlaybackVersionChoiceModel()
     @State private var versionChoiceFailed = false
     @State private var rateLimited = false
+    @State private var serverUnreachable = false
     @State private var preparationAttempt = 0
     @State private var sourceUnavailable = false
     @State private var versionChoiceFailureMessage: LocalizedStringResource = "Please try playing this video again."
@@ -205,8 +206,13 @@ struct PlayerPresentation: View {
             versionChoice.cancel()
             dismiss()
         } : nil)
-        .alert(sourceUnavailable ? "Source Unavailable" : "Couldn't load versions", isPresented: $versionChoiceFailed) {
-            if rateLimited && viewModel == nil {
+        .alert(
+            sourceUnavailable ? "Source Unavailable"
+                : serverUnreachable ? "Server Unreachable"
+                : "Couldn't load versions",
+            isPresented: $versionChoiceFailed
+        ) {
+            if (rateLimited || serverUnreachable) && viewModel == nil {
                 Button("Try Again") { preparationAttempt += 1 }
             }
             Button("Close player") { dismiss() }
@@ -475,6 +481,7 @@ struct PlayerPresentation: View {
         guard isPresented else { return }
         viewModel?.setPaused(true)
         sourceUnavailable = error as? AppError == .unauthorized
+        serverUnreachable = error as? AppError == .serverUnreachable || error is URLError
         if case .rateLimited = error as? AppError { rateLimited = true } else { rateLimited = false }
         versionChoiceFailureMessage = PlaybackVersionChoiceModel.reportFailure(error)
         versionChoiceFailed = true

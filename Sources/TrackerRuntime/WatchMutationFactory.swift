@@ -280,13 +280,17 @@ public enum WatchMutationFactory {
         })
     }
 
-    public static func playbackStop(item: MediaItem, position: TimeInterval, watchedPercent: Double, primaryAccountID: String?, additionalSources: [MediaSourceRef] = [], crossServerSync: Bool = true, reportTraktProgress: Bool = false, capturedAt: Date = Date()) -> WatchMutation? {
-        let targets = targets(for: item, primaryAccountID: primaryAccountID, additionalSources: additionalSources, crossServerSync: crossServerSync)
-        guard !targets.isEmpty else { return nil }
-        let episode = crossServerSync ? episodeExpansion(for: item, primaryAccountID: primaryAccountID) : (origin: nil, pending: false)
-        let identity = crossServerSync ? identityExpansion(for: item) : (identities: [], pending: false, anchorTitle: nil, anchorYear: nil)
+    /// Minimum stop position (seconds) before a brand-new play fans out a resume write across
+    /// other servers. Prevents brief accidental/test plays on one source from overwriting
+    /// another episode's Continue Watching / Resume point on Jellyfin or Plex.
+    public static let crossServerResumeMinimumSeconds: TimeInterval = 30
 
+    public static func playbackStop(item: MediaItem, position: TimeInterval, watchedPercent: Double, primaryAccountID: String?, additionalSources: [MediaSourceRef] = [], crossServerSync: Bool = true, reportTraktProgress: Bool = false, capturedAt: Date = Date()) -> WatchMutation? {
         if watchedPercent >= finishedThreshold {
+            let targets = targets(for: item, primaryAccountID: primaryAccountID, additionalSources: additionalSources, crossServerSync: crossServerSync)
+            guard !targets.isEmpty else { return nil }
+            let episode = crossServerSync ? episodeExpansion(for: item, primaryAccountID: primaryAccountID) : (origin: nil, pending: false)
+            let identity = crossServerSync ? identityExpansion(for: item) : (identities: [], pending: false, anchorTitle: nil, anchorYear: nil)
             return WatchMutation(
                 capturedAt: capturedAt,
                 canonicalMediaID: canonicalID(for: item, primaryAccountID: primaryAccountID),
@@ -307,6 +311,16 @@ public enum WatchMutationFactory {
         }
 
         guard position > 1 else { return nil }
+        let allowsCrossServerResume = crossServerSync
+            && (position >= crossServerResumeMinimumSeconds
+                || (item.resumePosition ?? 0) >= crossServerResumeMinimumSeconds)
+        let targets = targets(
+            for: item, primaryAccountID: primaryAccountID,
+            additionalSources: additionalSources, crossServerSync: allowsCrossServerResume
+        )
+        guard !targets.isEmpty else { return nil }
+        let episode = allowsCrossServerResume ? episodeExpansion(for: item, primaryAccountID: primaryAccountID) : (origin: nil, pending: false)
+        let identity = allowsCrossServerResume ? identityExpansion(for: item) : (identities: [], pending: false, anchorTitle: nil, anchorYear: nil)
         return WatchMutation(
             capturedAt: capturedAt,
             canonicalMediaID: canonicalID(for: item, primaryAccountID: primaryAccountID),

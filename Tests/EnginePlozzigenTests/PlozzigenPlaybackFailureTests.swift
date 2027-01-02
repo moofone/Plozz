@@ -119,6 +119,77 @@ final class PlozzigenPlaybackFailureTests: XCTestCase {
         XCTAssertEqual(restored.engineFailure, .audioSessionFailed)
     }
 
+    func testUnansweredSourceOpenTimeoutsClassifyAsOfflineOrTimedOutNotUnknown() throws {
+        // Swift-bridged AetherEngine.AVIOReaderError codes:
+        // httpStatus=0, transportSecurityFailed=1, allocationFailed=2, noResponse=3, requestTimeout=4.
+        let timeoutInfo = PlaybackErrorInfo(
+            kind: .sourceOpenFailed,
+            message: "Failed to load: stream open failed",
+            underlyingDomain: "AetherEngine.AVIOReaderError",
+            underlyingCode: 4
+        )
+        let timeoutFailure = try XCTUnwrap(PlozzigenPlaybackFailure.classify(timeoutInfo))
+        XCTAssertEqual(timeoutFailure.kind, .timedOut)
+        XCTAssertFalse(timeoutFailure.allowsCodecFallback)
+        XCTAssertEqual(
+            PlozzigenPlaybackFailure.appError(timeoutFailure, fallbackError: NSError(domain: "AetherEngine.AVIOReaderError", code: 4)),
+            .serverUnreachable
+        )
+
+        let noResponseInfo = PlaybackErrorInfo(
+            kind: .sourceOpenFailed,
+            message: "Failed to load: stream open failed",
+            underlyingDomain: "AetherEngine.AVIOReaderError",
+            underlyingCode: 3
+        )
+        let noResponseFailure = try XCTUnwrap(PlozzigenPlaybackFailure.classify(noResponseInfo))
+        XCTAssertEqual(noResponseFailure.kind, .network)
+        XCTAssertFalse(noResponseFailure.allowsCodecFallback)
+        XCTAssertEqual(
+            PlozzigenPlaybackFailure.appError(noResponseFailure, fallbackError: NSError(domain: "AetherEngine.AVIOReaderError", code: 3)),
+            .serverUnreachable
+        )
+
+        // Fallback error carrying AVIOReaderError when info.underlyingDomain is absent must still classify.
+        let fallbackOnly = PlaybackErrorInfo(kind: .sourceOpenFailed, message: "open failed")
+        let fallbackTimeout = try XCTUnwrap(PlozzigenPlaybackFailure.classify(
+            fallbackOnly, fallbackError: NSError(domain: "AetherEngine.AVIOReaderError", code: 4)
+        ))
+        XCTAssertEqual(fallbackTimeout.kind, .timedOut)
+
+        // allocationFailed (code 2) must not be misclassified as a network timeout.
+        let allocationInfo = PlaybackErrorInfo(
+            kind: .sourceOpenFailed,
+            message: "Failed to allocate AVIO context",
+            underlyingDomain: "AetherEngine.AVIOReaderError",
+            underlyingCode: 2
+        )
+        let allocationFailure = try XCTUnwrap(PlozzigenPlaybackFailure.classify(allocationInfo))
+        XCTAssertEqual(allocationFailure.kind, .unknown)
+    }
+
+    @MainActor
+    func testRemoteOnDemandOpenUsesBoundedSourceOpenPolicy() throws {
+        let engine = try PlozzigenVideoEngine()
+        let item = MediaItem(id: "ep", title: "Episode", kind: .episode)
+        let remote = PlaybackRequest(
+            item: item,
+            streamURL: URL(string: "https://jellyfin.test/Videos/ep/stream.mkv")!,
+            sourceProvider: .jellyfin
+        )
+        let remoteOptions = engine.onDemandLoadOptions(for: remote)
+        XCTAssertEqual(remoteOptions.sourceOpenPolicy.firstByteTimeout, 8)
+        XCTAssertEqual(remoteOptions.sourceOpenPolicy.sizeProbeTimeout, 6)
+
+        let local = PlaybackRequest(
+            item: item,
+            streamURL: URL(fileURLWithPath: "/tmp/local.mkv"),
+            sourceProvider: .mediaShare
+        )
+        let localOptions = engine.onDemandLoadOptions(for: local)
+        XCTAssertEqual(localOptions.sourceOpenPolicy, SourceOpenPolicy())
+    }
+
     func testUntypedNativeErrorKeepsItsNumericEvidence() throws {
         let failure = try XCTUnwrap(PlozzigenPlaybackFailure.classify(
             nil, fallbackError: NSError(domain: NSOSStatusErrorDomain, code: 561210739)

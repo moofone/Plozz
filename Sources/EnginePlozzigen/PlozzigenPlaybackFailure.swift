@@ -62,6 +62,26 @@ enum PlozzigenPlaybackFailure {
             case .softwarePipelineFailed, .audioBridgeProducedNoOutput: kind = .processingFailed
             case .noPlayableTrackWithinBudget, .liveReloadNeverReady: kind = .readinessTimedOut
             case .sourceCertificateRejected, .liveSourceUnavailable: kind = .network
+            case .sourceOpenFailed:
+                let message = info.message.lowercased()
+                // Swift bridges AetherEngine.AVIOReaderError enum cases with associated values
+                // first (httpStatus=0, transportSecurityFailed=1), then payload-free cases
+                // (allocationFailed=2, noResponse=3, requestTimeout=4).
+                let avioErrorCode: Int? = if info.underlyingDomain == "AetherEngine.AVIOReaderError",
+                                             let code = info.underlyingCode {
+                    code
+                } else if let ns = fallbackError as NSError?, ns.domain == "AetherEngine.AVIOReaderError" {
+                    ns.code
+                } else {
+                    nil
+                }
+                if message.contains("timed out") || avioErrorCode == 4 {
+                    kind = .timedOut
+                } else if message.contains("no response") || avioErrorCode == 3 {
+                    kind = .network
+                } else {
+                    kind = .unknown
+                }
             default: kind = .unknown
             }
         }
@@ -74,5 +94,25 @@ enum PlozzigenPlaybackFailure {
             engineFailure: .init(rawValue: info.kind.rawValue) ?? .unknown,
             underlyingErrors: underlyingErrors
         )
+    }
+
+    static func appError(
+        _ classified: StreamingPlaybackFailure?, fallbackError: Error
+    ) -> AppError {
+        if let appError = fallbackError as? AppError { return appError }
+        switch classified?.kind {
+        case .network, .timedOut, .readinessTimedOut:
+            return .serverUnreachable
+        case .rateLimited:
+            return .rateLimited(retryAfter: nil)
+        case .accessDenied:
+            return .unauthorized
+        case .accessRestricted:
+            return .accessRestricted
+        case .unavailable:
+            return .notFound
+        default:
+            return .unknown(String(describing: fallbackError))
+        }
     }
 }

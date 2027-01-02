@@ -674,7 +674,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             if trace { PlaybackTrace.note("AE " + redacted) }
             let lowered = line.lowercased()
             let isFailureDetail = [
-                "failed", "failure", "error", "starved", "stalled", "watchdog"
+                "failed", "failure", "error", "starved", "stalled", "watchdog", "rejected", "refusing"
             ].contains { lowered.contains($0) }
             let isStallDiag = line.contains("[LagDiag]")
                 || (line.contains("[HLSLocalServer]") && line.contains("GET "))
@@ -852,7 +852,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         // WebVTT for that window and preserve styled ASS for the overlay.
         options.prepareNativeSubtitles = true
         options.preserveASSMarkup = true
-        options.eagerNativeSubtitleReaders = true
+        options.eagerNativeSubtitleReaders = request.sourceProvider != .iptv
         options.preferredAudioLanguages = request.preferredAudioLanguages
         options.preferredSubtitleLanguages = request.preferredSubtitleLanguages
         let audioSourceStreamIndex = request.isTranscoding ? nil : request.preferredAudioTrackID.map(Int32.init)
@@ -1155,7 +1155,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 : PlozzigenPlaybackFailure.classify(
                     stage == "resolve" ? nil : engine.errorInfo, fallbackError: error
                 )
-            let err: AppError = error as? AppError ?? .unknown(detail)
+            let err = PlozzigenPlaybackFailure.appError(streamingFailure, fallbackError: error)
             #if canImport(DiscNavigation) && canImport(UIKit)
             if request.discPlayback == .openMenu {
                 discMenuPresentation.failure = "The disc menu could not be opened."
@@ -1537,6 +1537,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             options.configureHDMI(request.hdmiAudioPassthrough)
         }
         #endif
+        if !isLocalFile {
+            options.sourceOpenPolicy = SourceOpenPolicy(firstByteTimeout: 8, sizeProbeTimeout: 6)
+        }
+        if request.sourceProvider == .iptv, !isLocalFile,
+           !request.item.isTrailer, !request.item.isYouTubeTrailer {
+            options.heldSourceConnection = true
+            options.sharesSourceBytes = true
+            options.maxConcurrentSourceRequests = 1
+        }
         if request.supportsDolbyVisionConversion, outputPolicy.isAudible,
            !outputPolicy.sharesAudioSession, !outputPolicy.suppressesDisplayMatching {
             options.applyDolbyVision(
@@ -1559,7 +1568,20 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         )
         options.progressiveSegmentDelivery = false
         options.generatesBackgroundScrubPreviews = false
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && !DEBUG
+        #error("PLOZZ_LOCAL_OBJECT_AUDIO is local Debug-only and must never ship in Release builds.")
+        #endif
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        if outputPolicy.isAudible && !outputPolicy.sharesAudioSession {
+            let stored = UserDefaults.standard.string(forKey: "com.plozz.spatialAudioLayout")
+            let targetLayout = stored.flatMap(SpatialSpeakerLayout.init(rawValue:)) ?? .l714
+            options.objectAudioRendering = .render(targetLayout)
+        } else {
+            options.objectAudioRendering = .off
+        }
+        #else
         options.objectAudioRendering = .off
+        #endif
         options.readsContainerAttachmentsAtOpen = true
         options.applyDolbyVision(nil, convertHDR10Plus: false)
         applyVideoUpscaling(videoUpscaling, to: &options)
