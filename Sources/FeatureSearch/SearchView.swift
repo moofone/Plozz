@@ -29,6 +29,7 @@ public struct SearchView: View {
     @State private var toStage = SearchFocusHandoff()
     /// The header hosts its own focus state, so it is asked to move it.
     @State private var filterRequest: SearchFocusRequest?
+    @State private var focusHeaderTask: Task<Void, Never>?
     @State private var headerHasFocus = false
     @State private var toFilters = SearchFocusHandoff()
     @State private var toResults = SearchFocusHandoff()
@@ -560,10 +561,20 @@ public struct SearchView: View {
             }
             .padding(.horizontal, PlozzTheme.Metrics.screenPadding)
         }
-        let footer = section == nil ? nil : offer.map { AnyView($0.padding(.horizontal, PlozzTheme.Metrics.screenPadding)) }
+        let footer: AnyView? = {
+            if section == nil { return nil }
+            if viewModel.isLoadingMoreTitles {
+                return AnyView(VStack(spacing: PlozzTheme.Spacing.medium) {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, PlozzTheme.Spacing.medium)
+                    offer
+                }.padding(.horizontal, PlozzTheme.Metrics.screenPadding))
+            }
+            return offer.map { AnyView($0.padding(.horizontal, PlozzTheme.Metrics.screenPadding)) }
+        }()
         let page = resultPage(
             section: section, isCompared: compared != nil,
-            spacing: PlozzTheme.Spacing.medium, header: header, footer: footer
+            spacing: PlozzTheme.Spacing.medium, header: header, footer: footer,
+            onNearEnd: { columns in viewModel.loadMoreResults(columns: columns) }
         )
         // Always the same stack, so the results keep their focus as the left side comes and goes.
         return ZStack(alignment: .leading) {
@@ -821,12 +832,13 @@ public struct SearchView: View {
     /// draws them.
     @ViewBuilder
     private func resultPage(
-        section: SearchSection?, isCompared: Bool = false, style: PosterCardView.Style = .poster, spacing: CGFloat, header: AnyView, footer: AnyView?
+        section: SearchSection?, isCompared: Bool = false, style: PosterCardView.Style = .poster, spacing: CGFloat, header: AnyView, footer: AnyView?, onNearEnd: ((Int) -> Void)? = nil
     ) -> some View {
         // Beside a compared title there are fewer across, five at the default density, their
         // artwork on the column's edges, the first row 38 pt under the filter buttons, of which
         // the row itself keeps 12.
         let columns = style == .landscape ? max(2, (metrics.posterGridColumns - 1) / 2) : isCompared ? max(4, metrics.posterGridColumns - 2) : metrics.posterGridColumns
+        let nearEnd: (() -> Void)? = onNearEnd.map { callback in { callback(columns) } }
         let captions: PosterCaptionStyle = isCompared ? .leading : .standard
         let underRow = 38 - PlozzTheme.Spacing.small
         // The room around borderless artwork, which lining up the artwork leaves out.
@@ -838,7 +850,7 @@ public struct SearchView: View {
                 header: header, headerSpacing: isCompared ? underRow - PlozzTheme.Spacing.large : spacing,
                 footer: footer, captions: captions, style: style,
                 filters: toFilters, results: toResults, musicCard: musicCard, onSelectPerson: onSelectPerson,
-                onSelect: openResult, onFocusChange: { gridHasFocus = $0 }
+                onSelect: openResult, onFocusChange: { gridHasFocus = $0 }, onNearEnd: nearEnd
             )
             .ignoresSafeArea(edges: .vertical)
             .onDisappear { gridHasFocus = false }
@@ -854,7 +866,7 @@ public struct SearchView: View {
                             SearchCards(
                                 section: section, columns: columns, captions: captions, style: style, spoilerSettings: spoilerSettings,
                                 onSelectPerson: onSelectPerson, musicCard: musicCard, onSelect: openResult,
-                                onFocusChange: { gridHasFocus = $0 }
+                                onFocusChange: { gridHasFocus = $0 }, onNearEnd: nearEnd
                             )
                             .background { SearchFocusRegion(handoff: toResults) }
                             .padding(.horizontal, PlozzTheme.Metrics.screenPadding - outset)
@@ -917,10 +929,20 @@ public struct SearchView: View {
     }
 
     private func focusHeader(_ target: SearchFocusTarget) {
-        Task {
+        focusHeaderTask?.cancel()
+        filterRequest = SearchFocusRequest(serial: (filterRequest?.serial ?? 0) + 1, target: target)
+        if toFilters.moveFocus() {
+            // Re-assert on the next turn in case entering the header just enabled sibling pills.
+            focusHeaderTask = Task {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                filterRequest = SearchFocusRequest(serial: (filterRequest?.serial ?? 0) + 1, target: target)
+            }
+            return
+        }
+        focusHeaderTask = Task {
             await moveFocus(with: toFilters)
-            // Arriving in the title row enables its other buttons, which takes an update.
-            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
             filterRequest = SearchFocusRequest(serial: (filterRequest?.serial ?? 0) + 1, target: target)
         }
     }
@@ -928,8 +950,9 @@ public struct SearchView: View {
     /// New content takes a few updates to get on screen, and can't take focus before that.
     @discardableResult
     private func moveFocus(with handoff: SearchFocusHandoff) async -> Bool {
+        if handoff.moveFocus() { return true }
         for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(25))
             if Task.isCancelled { return false }
             if handoff.moveFocus() { return true }
         }
@@ -1080,7 +1103,8 @@ public struct SearchView: View {
         let spacing = PlozzTheme.Spacing.xSmall
         return resultPage(
             section: section, spacing: spacing,
-            header: titleHeader(scopes: scopes.count > 1 ? scopes : [], selected: selected, spacing: spacing), footer: nil
+            header: titleHeader(scopes: scopes.count > 1 ? scopes : [], selected: selected, spacing: spacing), footer: nil,
+            onNearEnd: { columns in viewModel.loadMoreResults(columns: columns) }
         )
         #else
         if let section, section.items.isEmpty && section.people.isEmpty && section.music.isEmpty {
@@ -1101,7 +1125,8 @@ public struct SearchView: View {
                             onSelect(item)
                         }
                     },
-                    onFocusChange: { gridHasFocus = $0 }
+                    onFocusChange: { gridHasFocus = $0 },
+                    onNearEnd: { viewModel.loadMoreResults(columns: metrics.posterGridColumns) }
                 )
                 .padding(.horizontal, PlozzTheme.Metrics.screenPadding)
                 .padding(.bottom, PlozzTheme.Metrics.screenVerticalPadding)
@@ -1257,6 +1282,7 @@ private struct SearchCards: View {
     let musicCard: ((MusicSearchHit) -> AnyView)?
     let onSelect: (MediaItem) -> Void
     let onFocusChange: (Bool) -> Void
+    var onNearEnd: (() -> Void)? = nil
     @FocusState private var focusedID: String?
     @Environment(\.plozzMetrics) private var metrics
     @State private var focusedOrder = SearchFocusOrder()
@@ -1294,10 +1320,18 @@ private struct SearchCards: View {
             columns: Array(repeating: GridItem(.flexible(), spacing: spacing.columns, alignment: .top), count: self.columns),
             alignment: .leading, spacing: spacing.rows
         ) {
-            ForEach(list.groups) { group in
+            ForEach(Array(list.groups.enumerated()), id: \.element.id) { groupIndex, group in
                 Section {
-                    ForEach(group.tiles, id: \.self) { tile in
+                    ForEach(Array(group.tiles.enumerated()), id: \.element) { tileIndex, tile in
                         view(for: tile, in: list)
+                            .onAppear {
+                                let threshold = SearchViewModel.prefetchThreshold(forColumns: columns)
+                                if let onNearEnd,
+                                   groupIndex == list.groups.count - 1,
+                                   tileIndex >= group.tiles.count - threshold {
+                                    onNearEnd()
+                                }
+                            }
                     }
                 } header: {
                     if let title = group.title {

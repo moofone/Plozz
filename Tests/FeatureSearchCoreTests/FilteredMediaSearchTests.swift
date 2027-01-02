@@ -693,6 +693,108 @@ final class FilteredMediaSearchTests: XCTestCase {
 
     private func top(_ model: SearchViewModel) -> [String] { section(model, .topResults) }
 
+    func testFilteredSearchPaginatesSeamlesslyPast20ResultsForChristmasAndTypo() async throws {
+        let allMovies = (1...55).map { title("Holiday Film \($0)", 10_000 + $0) }
+        let pages: [[MediaItem]] = [
+            Array(allMovies[0..<20]),
+            Array(allMovies[20..<40]),
+            Array(allMovies[40..<55])
+        ]
+        let viewModel = model([], discover: { filters, kind, cursor in
+            XCTAssertEqual(kind, .movie)
+            XCTAssertEqual(filters.topicKeywordIDs, [207317])
+            let pageIndex = cursor?.page ?? 0
+            guard pages.indices.contains(pageIndex) else { return .init(items: [], next: nil) }
+            let next: MediaSearchDiscoveryPage.Cursor? = (pageIndex + 1 < pages.count)
+                ? .init(page: pageIndex + 1, minimumVotes: nil) : nil
+            return .init(items: pages[pageIndex], next: next)
+        })
+
+        // Typo "chrismtas movies" resolves to the Christmas topic and loads page 1 (20 titles) with hasMoreTitles = true.
+        await search(viewModel, "chrismtas movies")
+        XCTAssertEqual(top(viewModel).count, 20)
+        XCTAssertEqual(top(viewModel).first, "Holiday Film 1")
+        XCTAssertEqual(top(viewModel).last, "Holiday Film 20")
+        XCTAssertTrue(viewModel.hasMoreTitles)
+
+        // Seamless pagination loads page 2 (items 21...40) without reordering page 1.
+        viewModel.loadMoreResults()
+        let deadline1 = ContinuousClock.now + .seconds(3)
+        while (viewModel.isLoadingMoreTitles || top(viewModel).count < 40) && ContinuousClock.now < deadline1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(top(viewModel).count, 40)
+        XCTAssertEqual(top(viewModel).prefix(20), Array(allMovies[0..<20]).map(\.title)[...])
+        XCTAssertEqual(top(viewModel).last, "Holiday Film 40")
+        XCTAssertTrue(viewModel.hasMoreTitles)
+
+        // Page 3 loads the remaining 15 titles (41...55) and clears hasMoreTitles.
+        viewModel.loadMoreResults()
+        let deadline2 = ContinuousClock.now + .seconds(3)
+        while (viewModel.isLoadingMoreTitles || top(viewModel).count < 55) && ContinuousClock.now < deadline2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(top(viewModel).count, 55)
+        XCTAssertEqual(top(viewModel).last, "Holiday Film 55")
+        XCTAssertFalse(viewModel.hasMoreTitles)
+    }
+
+    func testDensityAwareConcurrentLookaheadScalesAndPreservesPageOrder() async throws {
+        // Spacious/standard densities prefetch 2 pages concurrently; compact (7+ columns) prefetches 3.
+        XCTAssertEqual(SearchViewModel.lookaheadPageCount(forColumns: 4), 2)
+        XCTAssertEqual(SearchViewModel.lookaheadPageCount(forColumns: 6), 2)
+        XCTAssertEqual(SearchViewModel.lookaheadPageCount(forColumns: 7), 3)
+        XCTAssertEqual(SearchViewModel.lookaheadPageCount(forColumns: 8), 3)
+        XCTAssertEqual(SearchViewModel.prefetchThreshold(forColumns: 4), 16)
+        XCTAssertEqual(SearchViewModel.prefetchThreshold(forColumns: 6), 24)
+        XCTAssertEqual(SearchViewModel.prefetchThreshold(forColumns: 8), 32)
+        XCTAssertEqual(SearchViewModel.initialArtworkPreheatCount(forColumns: 6), 18)
+        XCTAssertNotNil(SearchViewModel.initialPrefetchDeferralDelay(itemCount: 20, columns: 6))
+        XCTAssertNil(SearchViewModel.initialPrefetchDeferralDelay(itemCount: 60, columns: 6))
+        XCTAssertNil(SearchViewModel.initialPrefetchDeferralDelay(itemCount: 0, columns: 6))
+
+        // 5 pages total (95 titles): page 1 paints immediately (20), then compact density (8 cols)
+        // concurrently fetches pages 2, 3, and 4 (60 more -> 80 total) in strict page order,
+        // and the next refill finishes with page 5 (15 more -> 95 total) and clears hasMoreTitles.
+        let allMovies = (1...95).map { title("Holiday Film \($0)", 20_000 + $0) }
+        let pages: [[MediaItem]] = [
+            Array(allMovies[0..<20]),
+            Array(allMovies[20..<40]),
+            Array(allMovies[40..<60]),
+            Array(allMovies[60..<80]),
+            Array(allMovies[80..<95])
+        ]
+        let viewModel = model([], discover: { _, _, cursor in
+            let pageIndex = (cursor?.page ?? 1) - 1
+            guard pages.indices.contains(pageIndex) else { return .init(items: [], next: nil) }
+            // Stagger later pages to arrive faster to verify strict ordering is preserved.
+            if pageIndex == 1 { try? await Task.sleep(for: .milliseconds(30)) }
+            let next: MediaSearchDiscoveryPage.Cursor? = (pageIndex + 1 < pages.count)
+                ? .init(page: pageIndex + 2, minimumVotes: nil) : nil
+            return .init(items: pages[pageIndex], next: next)
+        })
+
+        await search(viewModel, "christmas movies")
+        XCTAssertEqual(top(viewModel).count, 20)
+        XCTAssertTrue(viewModel.hasMoreTitles)
+
+        viewModel.loadMoreResults(columns: 8)
+        let deadline1 = ContinuousClock.now + .seconds(3)
+        while (viewModel.isLoadingMoreTitles || top(viewModel).count < 80) && ContinuousClock.now < deadline1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(top(viewModel), Array(allMovies[0..<80]).map(\.title))
+        XCTAssertTrue(viewModel.hasMoreTitles)
+
+        viewModel.loadMoreResults(columns: 8)
+        let deadline2 = ContinuousClock.now + .seconds(3)
+        while (viewModel.isLoadingMoreTitles || top(viewModel).count < 95) && ContinuousClock.now < deadline2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(top(viewModel), allMovies.map(\.title))
+        XCTAssertFalse(viewModel.hasMoreTitles)
+    }
+
     private func section(_ model: SearchViewModel, _ kind: SearchSection.Kind) -> [String] {
         model.state.value?.first { $0.kind == kind }?.items.map(\.title) ?? []
     }

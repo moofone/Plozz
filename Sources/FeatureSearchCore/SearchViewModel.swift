@@ -45,6 +45,17 @@ public final class SearchViewModel {
     package private(set) var discoveryFailed = false
     /// More may match a request than is listed, so the number listed is only a minimum.
     public private(set) var hasMoreTitles = false
+    /// True while fetching the next page of filtered search results.
+    public private(set) var isLoadingMoreTitles = false
+    private struct FilteredPaginationState {
+        let query: String
+        let generation: Int
+        let scope: LibraryMatchScope
+        let continuation: FilteredMediaSearch.Answer.Continuation
+        let outcomes: [TitleSearchOutcome]
+    }
+    @ObservationIgnored private var filteredPagination: FilteredPaginationState?
+    private nonisolated(unsafe) var loadMoreTask: Task<Void, Never>?
     private struct Understood {
         let query: String
         let interpretation: MediaSearchInterpretation
@@ -174,6 +185,10 @@ public final class SearchViewModel {
         missingSeasonsRequest?.cancel()
         seasonRequest?.cancel()
         describedEpisodesRequest?.cancel()
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMoreTitles = false
+        filteredPagination = nil
         foundMissingSeasons = nil
         foundEpisodes = nil
         foundDescribedEpisodes = nil
@@ -288,6 +303,7 @@ public final class SearchViewModel {
 
     deinit {
         availabilityCueEnrichmentTask?.cancel()
+        loadMoreTask?.cancel()
     }
 
     public func search() async {
@@ -317,6 +333,10 @@ public final class SearchViewModel {
         }
 
         guard SearchPolicy.shouldSearch(requested) else {
+            loadMoreTask?.cancel()
+            loadMoreTask = nil
+            isLoadingMoreTitles = false
+            filteredPagination = nil
             understood = nil
             correction = nil
             foundMissingSeasons = nil
@@ -325,6 +345,10 @@ public final class SearchViewModel {
             titleState = .idle
             return
         }
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMoreTitles = false
+        filteredPagination = nil
 
         let span = diagnostics.begin(.search, metrics: .init(accounts: accounts.count))
         var outcome = PerformanceDiagnostics.Outcome.cancelled
@@ -449,6 +473,12 @@ public final class SearchViewModel {
         hasSourceFailures = title.hasSourceFailures || filtered?.libraryFailures.isEmpty == false
         discoveryFailed = title.discoveryFailed || filtered?.discoveryFailed == true
         hasMoreTitles = filtered?.hasMore == true
+        filteredPagination = filtered?.continuation.map {
+            FilteredPaginationState(
+                query: requested, generation: currentGeneration, scope: scope,
+                continuation: $0, outcomes: outcomes
+            )
+        }
         let libraryError = title.libraryError
         outcome = libraryError == nil ? .succeeded : .failed
         metrics = .init(items: (sections.first?.items.count ?? 0) + (sections.first?.music.count ?? 0), rows: sections.count)
@@ -704,6 +734,74 @@ public final class SearchViewModel {
         )
         if let refinement { return try? await search.answer(refinement, isRefined: true) }
         return try? await search.answer(phrase)
+    }
+
+    /// Concurrent TMDb pages fetched per lookahead batch, scaled to the grid's density.
+    public static func lookaheadPageCount(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.lookaheadPageCount(forColumns: columns)
+    }
+
+    /// Distance in items from the bottom of the grid at which background pagination triggers.
+    public static func prefetchThreshold(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.prefetchThreshold(forColumns: columns)
+    }
+
+    /// Number of newly-arrived title tiles to warm in `ArtworkImageCache` right as a page lands.
+    public static func initialArtworkPreheatCount(forColumns columns: Int) -> Int {
+        FilteredMediaSearch.initialArtworkPreheatCount(forColumns: columns)
+    }
+
+    /// Short deferral before firing the 2nd-page lookahead when the initial page is at or below
+    /// `prefetchThreshold`, keeping initial visible poster loads uncontested.
+    public static func initialPrefetchDeferralDelay(itemCount: Int, columns: Int) -> Duration? {
+        FilteredMediaSearch.initialPrefetchDeferralDelay(itemCount: itemCount, columns: columns)
+    }
+
+    /// Seamlessly fetches the next page(s) of filtered search results when the viewer enters or
+    /// scrolls near the bottom of the grid. Duplicate calls while a batch is in flight are ignored.
+    /// Passing `columns` scales concurrent page prefetching to the user's grid density setting.
+    public func loadMoreResults(columns: Int? = nil) {
+        guard hasMoreTitles, !isLoadingMoreTitles, resultsAreCurrent,
+              let catalog, let pagination = filteredPagination,
+              pagination.query == loadedQuery, pagination.generation == generation else { return }
+        let concurrentPages = columns.map(Self.lookaheadPageCount(forColumns:)) ?? 1
+        let requested = pagination.query
+        let currentGeneration = pagination.generation
+        let keys = disabledLibraryKeys()
+        let historyRevision = watchHistoryRevision
+        let musicScope = musicLibraries
+        let refinement = refinement
+        let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+            !Task.isCancelled && generation == currentGeneration && libraryIsCurrent() && keys == disabledLibraryKeys()
+                && watchHistoryRevision == historyRevision && musicScope == musicLibraries
+                && SearchPolicy.isCurrent(requestedQuery: requested, liveQuery: query) && refinement == self.refinement
+        }
+        isLoadingMoreTitles = true
+        loadMoreTask?.cancel()
+        loadMoreTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingMoreTitles = false }
+            let search = FilteredMediaSearch(
+                accounts: self.accounts, catalog: catalog, scope: pagination.scope,
+                identitySources: self.identitySources, limit: self.limit, isCurrent: isCurrent
+            )
+            guard let next = try? await search.nextPage(
+                after: pagination.continuation, concurrentPages: concurrentPages
+            ), isCurrent() else { return }
+            let sections = SearchSection.requestSections(next, titles: pagination.outcomes)
+            self.hasSourceFailures = self.hasSourceFailures || !next.libraryFailures.isEmpty
+            self.discoveryFailed = self.discoveryFailed || next.discoveryFailed
+            self.hasMoreTitles = next.hasMore
+            self.filteredPagination = next.continuation.map {
+                FilteredPaginationState(
+                    query: requested, generation: currentGeneration, scope: pagination.scope,
+                    continuation: $0, outcomes: pagination.outcomes
+                )
+            }
+            if !sections.isEmpty {
+                self.titleState = .loaded(sections)
+            }
+        }
     }
 
     /// "Find Me Guilty" is a film, "find the matrix" is a command. What was found decides.

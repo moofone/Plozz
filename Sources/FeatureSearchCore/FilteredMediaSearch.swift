@@ -5,6 +5,22 @@ import Foundation
 /// servers and the catalog at once.
 struct FilteredMediaSearch: Sendable {
     struct Answer: Sendable {
+        struct Continuation: Sendable {
+            let interpretation: MediaSearchInterpretation
+            let isRefined: Bool
+            var libraryOffsets: [String: Int]
+            var discoveryCursors: [MediaItemKind: MediaSearchDiscoveryPage.Cursor]
+            var rawLibrary: [MediaItem]
+            var rawDiscovery: [MediaItem]
+            var libraryFailures: [AppError]
+            var discoveryFailed: Bool
+            var visibleLimit: Int
+
+            var hasMorePages: Bool {
+                !libraryOffsets.isEmpty || !discoveryCursors.isEmpty
+            }
+        }
+
         var interpretation: MediaSearchInterpretation?
         var owned: [MediaItem] = []
         var outside: [MediaItem] = []
@@ -16,6 +32,8 @@ struct FilteredMediaSearch: Sendable {
         var discoveryFailed = false
         /// More may match than was read, so the number of titles is only a minimum.
         var hasMore = false
+        /// Cursor state for seamlessly fetching subsequent pages.
+        var continuation: Continuation?
     }
 
     let accounts: [ResolvedAccount]
@@ -26,8 +44,35 @@ struct FilteredMediaSearch: Sendable {
     let isCurrent: @MainActor @Sendable () -> Bool
 
     /// Watched or owned titles are left out after a page arrives, so one page may not be enough.
-    private static let wantedPerKind = 20
+    static let wantedPerKind = 20
     private static let maximumPages = 3
+    private static let maximumDiscoveryPage = 500
+
+    /// Concurrent TMDb pages to prefetch per lookahead refill, scaled to grid density.
+    static func lookaheadPageCount(forColumns columns: Int) -> Int {
+        let rowsToBuffer = 6
+        let desiredItems = max(1, columns) * rowsToBuffer
+        return min(maximumPages, max(2, Int(ceil(Double(desiredItems) / Double(wantedPerKind)))))
+    }
+
+    /// Item distance from the bottom of the grid at which the next background refill triggers.
+    static func prefetchThreshold(forColumns columns: Int) -> Int {
+        max(1, columns) * 4
+    }
+
+    /// Number of newly-arrived title tiles whose artwork should begin warming immediately
+    /// when a search page lands (covering the initial viewport plus the next row).
+    static func initialArtworkPreheatCount(forColumns columns: Int) -> Int {
+        max(1, columns) * 3
+    }
+
+    /// Short deferral for the very first background lookahead fetch when the initial page
+    /// itself is smaller than `prefetchThreshold`, so visible first-page posters download
+    /// and decode uncontested before page 2+ starts. Returns `nil` once scrolled past page 1.
+    static func initialPrefetchDeferralDelay(itemCount: Int, columns: Int) -> Duration? {
+        guard itemCount > 0, itemCount <= prefetchThreshold(forColumns: columns) else { return nil }
+        return .milliseconds(350)
+    }
 
     func answer(_ phrase: MediaSearchPhrase) async throws -> Answer {
         var answer = Answer()
@@ -62,31 +107,94 @@ struct FilteredMediaSearch: Sendable {
         guard interpretation.missingName == nil else { return answer }
         let filters = interpretation.filters
         let kinds = [MediaItemKind.movie, .series].filter { interpretation.kinds.isEmpty || interpretation.kinds.contains($0) }
-        async let libraryRead = library(filters, kinds: kinds)
-        async let discoveryRead = discovery(filters, kinds: kinds)
+        async let libraryRead = library(filters, kinds: kinds, offsets: nil)
+        async let discoveryRead = discovery(filters, kinds: kinds, cursors: nil)
         let library = await libraryRead
         let discovery = await discoveryRead
         try await check()
 
-        answer.libraryFailures = library.failures
-        answer.discoveryFailed = discovery.failed
+        let continuation = Answer.Continuation(
+            interpretation: interpretation,
+            isRefined: isRefined,
+            libraryOffsets: library.nextOffsets,
+            discoveryCursors: discovery.nextCursors,
+            rawLibrary: library.items,
+            rawDiscovery: discovery.items,
+            libraryFailures: library.failures,
+            discoveryFailed: discovery.failed,
+            visibleLimit: limit
+        )
+        return buildAnswer(from: continuation)
+    }
+
+    func nextPage(after previous: Answer.Continuation, concurrentPages: Int = 1) async throws -> Answer {
+        let batchPages = max(1, min(Self.maximumPages, concurrentPages))
+        let nextVisibleLimit = previous.visibleLimit + max(limit, batchPages * Self.wantedPerKind)
+        let filters = previous.interpretation.filters
+        let kinds = [MediaItemKind.movie, .series].filter {
+            previous.interpretation.kinds.isEmpty || previous.interpretation.kinds.contains($0)
+        }
+        async let libraryRead = previous.libraryOffsets.isEmpty
+            ? (items: [MediaItem](), failures: [AppError](), nextOffsets: [String: Int]())
+            : library(filters, kinds: kinds, offsets: previous.libraryOffsets)
+        async let discoveryRead = previous.discoveryCursors.isEmpty
+            ? (items: [MediaItem](), failed: false, nextCursors: [MediaItemKind: MediaSearchDiscoveryPage.Cursor]())
+            : discovery(
+                filters,
+                kinds: kinds.filter { previous.discoveryCursors[$0] != nil },
+                cursors: previous.discoveryCursors,
+                concurrentPages: batchPages
+            )
+        let library = await libraryRead
+        let discovery = await discoveryRead
+        try await check()
+
+        let updated = Answer.Continuation(
+            interpretation: previous.interpretation,
+            isRefined: previous.isRefined,
+            libraryOffsets: library.nextOffsets,
+            discoveryCursors: discovery.nextCursors,
+            rawLibrary: previous.rawLibrary + library.items,
+            rawDiscovery: previous.rawDiscovery + discovery.items,
+            libraryFailures: previous.libraryFailures + library.failures,
+            discoveryFailed: previous.discoveryFailed || discovery.failed,
+            visibleLimit: nextVisibleLimit
+        )
+        return buildAnswer(from: updated)
+    }
+
+    private func buildAnswer(from state: Answer.Continuation) -> Answer {
+        let interpretation = state.interpretation
+        let filters = interpretation.filters
+        var answer = Answer(
+            interpretation: interpretation,
+            namesMayBeTitle: interpretation.nameMayBeTitle,
+            isRefined: state.isRefined
+        )
+        answer.libraryFailures = state.libraryFailures
+        answer.discoveryFailed = state.discoveryFailed
         let servers = accounts.sourceServerInfo()
         let owned = Self.inCatalogOrder(SearchDeduplicator.deduplicate(
-            discovery.items.filter(\.locallyValidatedPlayableSource) + library.items.filter(\.locallyValidatedPlayableSource),
+            state.rawDiscovery.filter(\.locallyValidatedPlayableSource) + state.rawLibrary.filter(\.locallyValidatedPlayableSource),
             identitySources: scope.scopedIndex(identitySources), serverInfo: { servers[$0] }
-        ), discovery.items)
+        ), state.rawDiscovery)
+        var hasBuffered = false
         if filters.ownership != .notOwned {
-            answer.owned = Array(Self.byDate(owned, filters.order).prefix(limit))
-            answer.hasMore = library.hasMore || !library.failures.isEmpty || owned.count > limit
+            let orderedOwned = Self.byDate(owned, filters.order)
+            answer.owned = Array(orderedOwned.prefix(state.visibleLimit))
+            if orderedOwned.count > state.visibleLimit { hasBuffered = true }
         }
         if filters.ownership != .owned {
             let outside = SearchSection.notInLibrarySection(
-                discoveryResults: discovery.items.filter { !$0.locallyValidatedPlayableSource }, libraryResults: owned
+                discoveryResults: state.rawDiscovery.filter { !$0.locallyValidatedPlayableSource },
+                libraryResults: owned
             )?.items ?? []
-            answer.outside = Array(outside.prefix(limit))
-            answer.hasMore = answer.hasMore || outside.count > limit
+            answer.outside = Array(outside.prefix(state.visibleLimit))
+            if outside.count > state.visibleLimit { hasBuffered = true }
         }
-        answer.hasMore = answer.hasMore || discovery.hasMore || discovery.failed
+        let hasMoreWork = state.hasMorePages || hasBuffered
+        answer.hasMore = hasMoreWork || !state.libraryFailures.isEmpty || state.discoveryFailed
+        answer.continuation = hasMoreWork ? state : nil
         return answer
     }
 
@@ -97,17 +205,23 @@ struct FilteredMediaSearch: Sendable {
 
     // MARK: Servers
 
+    private static func libraryOffsetKey(account: String, libraryID: String, kind: MediaItemKind) -> String {
+        "\(account)\u{1F}\(libraryID)\u{1F}\(kind.rawValue)"
+    }
+
     private func library(
-        _ filters: MediaSearchFilters, kinds: [MediaItemKind]
-    ) async -> (items: [MediaItem], failures: [AppError], hasMore: Bool) {
+        _ filters: MediaSearchFilters, kinds: [MediaItemKind], offsets: [String: Int]?
+    ) async -> (items: [MediaItem], failures: [AppError], nextOffsets: [String: Int]) {
         // No server knows what TMDb relates to a title; the catalog marks what is owned.
-        guard filters.ownership != .notOwned, filters.similarTo == nil else { return ([], [], false) }
-        return await withTaskGroup(of: (Int, Result<(items: [MediaItem], hasMore: Bool), AppError>).self) { group in
+        guard filters.ownership != .notOwned, filters.similarTo == nil else { return ([], [], [:]) }
+        return await withTaskGroup(of: (Int, Result<(items: [MediaItem], nextOffsets: [String: Int]), AppError>).self) { group in
             for (index, account) in accounts.enumerated() {
                 guard let provider = account.provider as? any LibrarySearchFiltering else { continue }
                 group.addTask {
                     do {
-                        return (index, .success(try await items(filters, kinds: kinds, account: account.account.id, provider: provider)))
+                        return (index, .success(try await items(
+                            filters, kinds: kinds, account: account.account.id, provider: provider, offsets: offsets
+                        )))
                     } catch {
                         return (index, .failure(error as? AppError ?? (error is CancellationError ? .cancelled : .unknown(""))))
                     }
@@ -115,40 +229,49 @@ struct FilteredMediaSearch: Sendable {
             }
             var byAccount: [Int: [MediaItem]] = [:]
             var failures: [AppError] = []
-            var hasMore = false
+            var nextOffsets: [String: Int] = [:]
             for await (index, result) in group {
                 switch result {
                 case .success(let found):
                     byAccount[index] = found.items
-                    hasMore = hasMore || found.hasMore
+                    for (key, value) in found.nextOffsets { nextOffsets[key] = value }
                 case .failure(let error): failures.append(error)
                 }
             }
             let items = SearchViewModel.interleave(accounts.indices.compactMap { byAccount[$0] })
-            return (items, failures, hasMore)
+            return (items, failures, nextOffsets)
         }
     }
 
     /// A read that fails takes the account's other libraries with it, as in title search.
     private func items(
-        _ filters: MediaSearchFilters, kinds: [MediaItemKind], account: String, provider: any LibrarySearchFiltering
-    ) async throws -> (items: [MediaItem], hasMore: Bool) {
+        _ filters: MediaSearchFilters, kinds: [MediaItemKind], account: String,
+        provider: any LibrarySearchFiltering, offsets: [String: Int]?
+    ) async throws -> (items: [MediaItem], nextOffsets: [String: Int]) {
         let libraries = try await provider.libraries().filter { library in
             !library.isMusic && !library.isServerCollectionDirectory && scope.allows(accountID: account, libraryID: library.id)
         }
         try await check()
-        return try await withThrowingTaskGroup(of: (Int, [MediaItem], Bool).self) { group in
+        return try await withThrowingTaskGroup(of: (Int, [MediaItem], (String, Int)?).self) { group in
             var count = 0
             for kind in kinds {
                 // Jellyfin calls a mixed library a folder. On Plex a folder holds photos.
                 for library in libraries where library.kind == kind || library.kind == .mixedLibrary
                     || (library.kind == .folder && provider.kind != .plex) {
+                    let key = Self.libraryOffsetKey(account: account, libraryID: library.id, kind: kind)
+                    let initialOffset: Int
+                    if let offsets {
+                        guard let saved = offsets[key] else { continue }
+                        initialOffset = saved
+                    } else {
+                        initialOffset = 0
+                    }
                     let slot = count
                     count += 1
                     group.addTask {
                         var collected: [MediaItem] = []
-                        var startIndex = 0
-                        var hasMore = false
+                        var startIndex = initialOffset
+                        var nextOffset: Int?
                         do {
                             for _ in 0..<Self.maximumPages {
                                 let page = try await provider.libraryItems(
@@ -162,43 +285,52 @@ struct FilteredMediaSearch: Sendable {
                                 }
                                 collected += await checkingWatched(scoped, filters: filters)
                                 if let next = page.nextStartIndex {
-                                    hasMore = true
+                                    nextOffset = next
                                     startIndex = next
                                     if collected.count >= limit { break }
                                 } else {
-                                    hasMore = false
+                                    nextOffset = nil
                                     break
                                 }
                             }
-                            return (slot, collected, hasMore)
+                            return (slot, collected, nextOffset.map { (key, $0) })
                         } catch MediaSearchFilterError.unsupportedFilter {
-                            return (slot, collected, false) // The catalog answers these and marks what is owned.
+                            return (slot, collected, nil) // The catalog answers these and marks what is owned.
                         }
                     }
                 }
             }
             var pages: [Int: [MediaItem]] = [:]
-            var hasMore = false
-            for try await (slot, items, isFull) in group {
+            var nextOffsets: [String: Int] = [:]
+            for try await (slot, items, next) in group {
                 pages[slot] = items
-                hasMore = hasMore || isFull
+                if let (key, offset) = next { nextOffsets[key] = offset }
             }
-            return (SearchViewModel.interleave((0..<count).compactMap { pages[$0] }), hasMore)
+            return (SearchViewModel.interleave((0..<count).compactMap { pages[$0] }), nextOffsets)
         }
     }
 
     // MARK: Catalog
 
     private func discovery(
-        _ filters: MediaSearchFilters, kinds: [MediaItemKind]
-    ) async -> (items: [MediaItem], failed: Bool, hasMore: Bool) {
-        guard let discover = catalog.discover else { return ([], false, false) }
-        return await withTaskGroup(of: (Int, [MediaItem], Bool, Bool).self) { group in
+        _ filters: MediaSearchFilters, kinds: [MediaItemKind],
+        cursors: [MediaItemKind: MediaSearchDiscoveryPage.Cursor]?,
+        concurrentPages: Int = 1
+    ) async -> (items: [MediaItem], failed: Bool, nextCursors: [MediaItemKind: MediaSearchDiscoveryPage.Cursor]) {
+        guard let discover = catalog.discover else { return ([], false, [:]) }
+        return await withTaskGroup(of: (Int, MediaItemKind, [MediaItem], Bool, MediaSearchDiscoveryPage.Cursor?).self) { group in
             for (index, kind) in kinds.enumerated() {
+                let initialCursor = cursors?[kind]
                 group.addTask {
+                    if concurrentPages > 1, let initial = initialCursor {
+                        return await self.fetchDiscoveryBatchConcurrently(
+                            discover: discover, filters: filters, kind: kind,
+                            index: index, initial: initial, batchPages: concurrentPages
+                        )
+                    }
                     var found: [MediaItem] = []
+                    var cursor: MediaSearchDiscoveryPage.Cursor? = initialCursor
                     do {
-                        var cursor: MediaSearchDiscoveryPage.Cursor?
                         for _ in 0..<Self.maximumPages {
                             let page = try await discover(filters, kind, cursor)
                             try await check()
@@ -216,24 +348,91 @@ struct FilteredMediaSearch: Sendable {
                             let enough = filters.watchState == .any && filters.ownership == .any ? 12 : Self.wantedPerKind
                             if cursor == nil || found.count >= enough { break }
                         }
-                        return (index, found, false, cursor != nil)
+                        return (index, kind, found, false, cursor)
                     } catch MediaSearchFilterError.unsupportedFilter {
-                        return (index, [], false, false)
+                        return (index, kind, [], false, nil)
                     } catch {
                         // Keep the pages that did arrive.
-                        return (index, found, true, true)
+                        return (index, kind, found, true, cursor)
                     }
                 }
             }
             var byKind: [Int: [MediaItem]] = [:]
-            var failed = false, hasMore = false
-            for await (index, items, didFail, didStopEarly) in group {
+            var failed = false
+            var nextCursors: [MediaItemKind: MediaSearchDiscoveryPage.Cursor] = [:]
+            for await (index, kind, items, didFail, nextCursor) in group {
                 byKind[index] = items
                 failed = failed || didFail
-                hasMore = hasMore || didStopEarly
+                if let nextCursor { nextCursors[kind] = nextCursor }
             }
-            return (SearchViewModel.interleave(kinds.indices.compactMap { byKind[$0] }), failed, hasMore)
+            return (SearchViewModel.interleave(kinds.indices.compactMap { byKind[$0] }), failed, nextCursors)
         }
+    }
+
+    private func fetchDiscoveryBatchConcurrently(
+        discover: @escaping @Sendable (MediaSearchFilters, MediaItemKind, MediaSearchDiscoveryPage.Cursor?) async throws -> MediaSearchDiscoveryPage,
+        filters: MediaSearchFilters,
+        kind: MediaItemKind,
+        index: Int,
+        initial: MediaSearchDiscoveryPage.Cursor,
+        batchPages: Int
+    ) async -> (Int, MediaItemKind, [MediaItem], Bool, MediaSearchDiscoveryPage.Cursor?) {
+        let plannedCount = max(1, min(batchPages, Self.maximumDiscoveryPage - initial.page + 1))
+        let plannedCursors = (0..<plannedCount).map { offset in
+            MediaSearchDiscoveryPage.Cursor(page: initial.page + offset, minimumVotes: initial.minimumVotes)
+        }
+        enum PageOutcome {
+            case loaded(items: [MediaItem], next: MediaSearchDiscoveryPage.Cursor?)
+            case unsupported
+            case failed
+        }
+        var outcomes: [Int: PageOutcome] = [:]
+        await withTaskGroup(of: (Int, PageOutcome).self) { pageGroup in
+            for (offset, cursor) in plannedCursors.enumerated() {
+                pageGroup.addTask {
+                    do {
+                        let page = try await discover(filters, kind, cursor)
+                        try await self.check()
+                        let matched = try await self.catalog.matchLibrary(page.items)
+                        try await self.check()
+                        guard matched.count == page.items.count else { throw AppError.invalidResponse }
+                        let accepted = await self.checkingWatched(matched, filters: filters).filter { item in
+                            switch filters.ownership {
+                            case .any: true
+                            case .owned: item.locallyValidatedPlayableSource
+                            case .notOwned: !item.locallyValidatedPlayableSource
+                            }
+                        }
+                        return (offset, .loaded(items: accepted, next: page.next))
+                    } catch MediaSearchFilterError.unsupportedFilter {
+                        return (offset, .unsupported)
+                    } catch {
+                        return (offset, .failed)
+                    }
+                }
+            }
+            for await (offset, outcome) in pageGroup {
+                outcomes[offset] = outcome
+            }
+        }
+        var found: [MediaItem] = []
+        var nextCursor: MediaSearchDiscoveryPage.Cursor? = initial
+        var failed = false
+        for offset in 0..<plannedCount {
+            switch outcomes[offset] {
+            case .loaded(let items, let next):
+                found += items
+                nextCursor = next
+                if next == nil { return (index, kind, found, false, nil) }
+            case .unsupported:
+                return (index, kind, [], false, nil)
+            case .failed, nil:
+                failed = true
+                nextCursor = plannedCursors[offset]
+                return (index, kind, found, failed, nextCursor)
+            }
+        }
+        return (index, kind, found, failed, nextCursor)
     }
 
     // MARK: Results

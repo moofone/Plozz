@@ -83,7 +83,8 @@ enum MediaSearchVocabulary {
         topic([270], ["ocean", "oceans", "under the sea"])
         topic([9882, 252634, 3801, 14626], ["space", "outer space", "astronaut", "astronauts"])
         let christmas = Effect.topic([207317], name: "christmas")
-        add(["christmas", "xmas", "x mas", "chrismas", "cristmas", "christmastime", "christmas time", "christmassy", "christmasy",
+        add(["christmas", "xmas", "x mas", "chrismas", "chrismtas", "christams", "cristmas",
+             "christmastime", "christmas time", "christmassy", "christmasy",
              "merry christmas"], christmas)
         add(["christmas specials", "xmas specials"], christmas, noun: .plural)
         // TMDb's own "holiday" keyword also covers vacations.

@@ -61,6 +61,7 @@ struct SearchResultsGrid: UIViewControllerRepresentable {
     var onSelectPerson: ((SearchPerson) -> Void)?
     var onSelect: (MediaItem) -> Void
     var onFocusChange: (Bool) -> Void
+    var onNearEnd: (() -> Void)? = nil
     // Forwarding the whole environment does not subscribe to focus-gate changes.
     @Environment(\.isEnabled) private var isEnabled
 
@@ -141,6 +142,8 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
     private var measuredWidth: CGFloat = 0
     private var offscreenCells = Set<ObjectIdentifier>()
     private var prefetches: [Tile: Task<Void, Never>] = [:]
+    private var deferredInitialNearEndTask: Task<Void, Never>?
+    private var deferredInitialNearEndKey: String?
     private var pendingNavigation: MediaItem?
     private var scrollOwners: [UIViewController] = []
     private var fadedSearchHeaders: [UIView] = []
@@ -284,8 +287,19 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
             snapshot.reconfigureItems(changed)
             measureTiles(snapshot.itemIdentifiers)
             rowsHeight = nil
+            let newBatchKey = firstResultKey(in: list)
+            if newBatchKey != deferredInitialNearEndKey {
+                deferredInitialNearEndTask?.cancel()
+                deferredInitialNearEndTask = nil
+                deferredInitialNearEndKey = nil
+            }
+            let listedTiles = Set(snapshot.itemIdentifiers)
+            for tile in Array(prefetches.keys) where !listedTiles.contains(tile) {
+                prefetches.removeValue(forKey: tile)?.cancel()
+            }
             // Differences only: focus and the scroll position stay where they are.
             dataSource.apply(snapshot, animatingDifferences: false)
+            preheatNewlyAddedArtwork(in: snapshot.itemIdentifiers, previouslyShown: shown)
             rowAbove.refresh()
         }
         let reconfigured = Set(changed)
@@ -618,6 +632,32 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
 
     // MARK: Prefetching
 
+    private func firstResultKey(in list: SearchResultList) -> String? {
+        guard let firstGroup = list.groups.first, let firstTile = firstGroup.tiles.first else { return nil }
+        return "\(firstGroup.id)|\(firstTile)"
+    }
+
+    private func preheatNewlyAddedArtwork(in tiles: [Tile], previouslyShown: Set<Tile>) {
+        var budget = SearchViewModel.initialArtworkPreheatCount(forColumns: input.columns)
+        if #available(tvOS 27.0, *), traitCollection.systemPrefersReducedResourceUsage {
+            budget = min(budget, columns)
+        }
+        guard budget > 0 else { return }
+        var warmed = 0
+        for tile in tiles where !previouslyShown.contains(tile) {
+            guard warmed < budget else { break }
+            guard case let .title(id) = tile,
+                  prefetches[tile] == nil,
+                  let item = list.titles[id] else { continue }
+            if let task = NativeTVLibraryCell.prefetchArtwork(
+                for: item, spoilerSettings: input.spoilerSettings, environment: environment, style: input.style
+            ) {
+                prefetches[tile] = task
+            }
+            warmed += 1
+        }
+    }
+
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         var paths = indexPaths[...]
         if #available(tvOS 27.0, *), traitCollection.systemPrefersReducedResourceUsage {
@@ -645,6 +685,37 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         prefetches[tile] = nil
         // A cell shown again without being dequeued resumes the artwork it cancelled.
         if offscreenCells.remove(ObjectIdentifier(cell)) != nil { configure(cell, tile) }
+        if let onNearEnd = grid?.onNearEnd {
+            let sectionCount = collectionView.numberOfSections
+            if sectionCount > 0, indexPath.section == sectionCount - 1 {
+                let itemCount = collectionView.numberOfItems(inSection: indexPath.section)
+                let threshold = SearchViewModel.prefetchThreshold(forColumns: input.columns)
+                if indexPath.item >= itemCount - threshold {
+                    if let delay = SearchViewModel.initialPrefetchDeferralDelay(
+                        itemCount: itemCount, columns: input.columns
+                    ) {
+                        let batchKey = firstResultKey(in: list)
+                        if deferredInitialNearEndKey != batchKey {
+                            if deferredInitialNearEndTask == nil {
+                                deferredInitialNearEndKey = batchKey
+                                deferredInitialNearEndTask = Task { @MainActor [weak self] in
+                                    defer { self?.deferredInitialNearEndTask = nil }
+                                    do { try await Task.sleep(for: delay) } catch { return }
+                                    guard let self, !Task.isCancelled,
+                                          self.deferredInitialNearEndKey == batchKey else { return }
+                                    self.grid?.onNearEnd?()
+                                }
+                            }
+                        } else if deferredInitialNearEndTask == nil,
+                                  indexPath.item >= itemCount - max(1, input.columns) {
+                            onNearEnd()
+                        }
+                    } else {
+                        onNearEnd()
+                    }
+                }
+            }
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
@@ -1090,6 +1161,9 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         presses.left()
         settling?.cancel()
         settling = nil
+        deferredInitialNearEndTask?.cancel()
+        deferredInitialNearEndTask = nil
+        deferredInitialNearEndKey = nil
         navigationScroll?.unregister(source: navigationScrollID)
         navigationScroll = nil
         restoreSearchHeaderVisibility()
