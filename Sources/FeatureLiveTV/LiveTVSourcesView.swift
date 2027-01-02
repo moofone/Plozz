@@ -1174,7 +1174,10 @@ struct LiveTVProfileAccountControls: View {
     @Environment(LiveTVAlternateAddressesModel.self) private var alternateAddresses: LiveTVAlternateAddressesModel?
     @State private var refreshing = false
     @State private var refreshFailed = false
+    @State private var isEditingVODFilter = false
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
+    @Environment(LiveTVVODFilterModel.self) private var vodFilter: LiveTVVODFilterModel?
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Group {
@@ -1207,6 +1210,30 @@ struct LiveTVProfileAccountControls: View {
                     }
                     .settingsActionRow()
                     .accessibilityIdentifier("live-tv-manage-channels-\(source.id)")
+                }
+                if let vodFilter, vodFilter.isSupported(accountID: source.accountID) {
+                    Button { isEditingVODFilter = true } label: {
+                        SettingsRowLabel(
+                            icon: "film",
+                            title: "Movies & TV Shows filter",
+                            secondary: {
+                                Text(verbatim: vodFilter.summary(for: source.accountID, locale: locale))
+                            },
+                            trailing: { LiveTVSourceChevron() }
+                        )
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .accessibilityIdentifier("live-tv-vod-filter-\(source.id)")
+                    .settingsPageDestination(isPresented: $isEditingVODFilter) {
+                        if canManage() {
+                            LiveTVVODFilterPage(
+                                model: vodFilter, accountID: source.accountID,
+                                sourceName: source.name, canManage: canManage
+                            )
+                        } else {
+                            ContentUnavailableView("Source unavailable", systemImage: "lock")
+                        }
+                    }
                 }
                 if let alternateAddresses, let alternates = alternateAddresses.alternateAddresses(accountID: source.accountID) {
                     SettingsPageLink {

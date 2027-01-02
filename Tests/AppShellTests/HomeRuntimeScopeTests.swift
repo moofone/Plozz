@@ -122,4 +122,13 @@ final class HomeRuntimeScopeTests: XCTestCase {
         )
     }
 
+    func testHomeScopeKeyChangesWhenVODFilterRevisionBumps() {
+        let accounts = [account(id: "iptv")]
+        let initial = HomeRuntimeScope.homeScopeKey(profileID: "alice", accounts: accounts, vodFilterRevision: 0)
+        let afterSave = HomeRuntimeScope.homeScopeKey(profileID: "alice", accounts: accounts, vodFilterRevision: 1)
+        let afterSecondSave = HomeRuntimeScope.homeScopeKey(profileID: "alice", accounts: accounts, vodFilterRevision: 2)
+        XCTAssertNotEqual(initial, afterSave)
+        XCTAssertNotEqual(afterSave, afterSecondSave)
+    }
+
 }

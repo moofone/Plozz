@@ -112,6 +112,7 @@ struct PlozziOSSettingsView: View {
         .environment(appModel.guidePreparation)
         .environment(appModel.liveTVAlternateAddresses)
         .environment(appModel.liveTVExtraGuides)
+        .environment(appModel.liveTVVODFilter)
         .environment(\.themePalette, palette)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
         .tint(palette.primaryText)

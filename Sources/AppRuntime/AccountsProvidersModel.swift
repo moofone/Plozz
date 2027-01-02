@@ -14,6 +14,15 @@ import CoreUI
 public final class AccountsProvidersModel {
     @ObservationIgnored public var onLocalAccountAuthentication: (String) -> Void = { _ in }
     public private(set) var activeSignInGeneration: UInt64 = 0
+    private static let vodFilterRevisionKey = "com.plozz.iptv.vodFilterRevision"
+    public private(set) var vodFilterRevision: UInt64 = UInt64(
+        max(0, UserDefaults.standard.integer(forKey: "com.plozz.iptv.vodFilterRevision"))
+    )
+
+    func bumpVODFilterRevision() {
+        vodFilterRevision &+= 1
+        UserDefaults.standard.set(Int(truncatingIfNeeded: vodFilterRevision), forKey: Self.vodFilterRevisionKey)
+    }
 
     public func didAuthenticateLocally(accountID: String) {
         onLocalAccountAuthentication(accountID)
@@ -68,6 +77,7 @@ public final class AccountsProvidersModel {
     @ObservationIgnored private var sourceDiagnosticObserver: ObservationLease?
     public let historyRuntime = TrackerHistoryRuntime()
     public var historyProfile: Profile { profilesModel.activeProfile }
+    var activeProfileNamespace: String? { profilesModel.activeNamespace }
     @ObservationIgnored public var activePlaybackSettings: @MainActor () -> PlaybackSettingsModel? = { nil }
     @ObservationIgnored public weak var trackerLibraryIndex: IdentityIndexSnapshotStore?
     @ObservationIgnored private var fallbackPlaybackSettings: PlaybackSettingsModel?

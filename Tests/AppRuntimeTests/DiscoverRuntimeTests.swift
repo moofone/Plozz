@@ -150,6 +150,35 @@ final class DiscoverRuntimeTests: XCTestCase {
         XCTAssertEqual(searches, 0, "A warm indexed account must not fire per-title searchTerm candidate queries for unowned items")
     }
 
+    func testWarmCatalogEnrichmentProviderStillResolvesOwnedTitleInDiscoverAndSearch() async throws {
+        let session = UserSession(
+            server: .init(id: "iptv", name: "IPTV", baseURL: URL(string: "https://iptv.test")!, provider: .iptv),
+            userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture"
+        )
+        let owned = MediaItem(
+            id: "movie:77", title: "Ebenezer", kind: .movie, productionYear: 2026,
+            providerIDs: ["Tmdb": "777"], locallyValidatedPlayableSource: true, libraryID: "movies"
+        )
+        let provider = EnrichingCandidateProvider(session: session, owned: owned)
+        let account = ResolvedAccount(account: .init(id: "iptv-acct", from: session), provider: provider)
+        let discoverItem = MediaItem(
+            id: "tmdb:movie:777", title: "Ebenezer", kind: .movie, productionYear: 2026,
+            providerIDs: ["Tmdb": "777"], availability: .unknown, locallyValidatedPlayableSource: false
+        )
+        let resolved = await DiscoverRuntime.resolveLibrarySources(
+            [discoverItem],
+            accounts: [account],
+            identitySources: { _ in [] },
+            indexedAccountIDs: { ["iptv-acct"] },
+            visibility: .default,
+            isCurrent: { true }
+        )
+        let item = try XCTUnwrap(resolved.first)
+        XCTAssertEqual(item.id, "movie:77")
+        XCTAssertTrue(item.hasPlayableLibraryTarget())
+        XCTAssertFalse(TitleClassifier.isNotOwnedForBadge(item))
+    }
+
     func testComparedTitleIsTheOwnedCopyFilledFromOneTMDbRequest() async throws {
         let session = UserSession(server: .init(id: "server", name: "Library", baseURL: URL(string: "https://library.test")!, provider: .jellyfin),
                                   userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture")
@@ -352,5 +381,34 @@ private actor DiscoverPlexHTTP: HTTPClient {
         }
         return (Data("{\"MediaContainer\":{\"Metadata\":[\(records.joined(separator: ","))]}}".utf8),
                 HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+private struct EnrichingCandidateProvider: LibraryCatalogCandidateProviding {
+    let kind = ProviderKind.iptv
+    let catalogIdentityRequiresEnrichment = true
+    let session: UserSession
+    let owned: MediaItem
+
+    func libraries() async throws -> [MediaLibrary] { [] }
+    func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
+    func latest(limit: Int) async throws -> [MediaItem] { [] }
+    func item(id: String) async throws -> MediaItem {
+        guard id == owned.id else { throw AppError.notFound }
+        return owned
+    }
+    func children(of itemID: String) async throws -> [MediaItem] { [] }
+    func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
+        MediaPage(items: [], startIndex: page.startIndex, totalCount: 0)
+    }
+    func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
+    func playbackInfo(for itemID: String) async throws -> PlaybackRequest {
+        throw AppError.notFound
+    }
+    func reportPlayback(_ progress: PlaybackProgress, event: PlaybackEvent) async throws {}
+    func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? { nil }
+    func libraryCandidates(for items: [MediaItem], kind: MediaItemKind, excludingLibraries: [String]) async throws -> [MediaItem] {
+        guard kind == owned.kind else { return [] }
+        return items.contains { $0.title == owned.title } ? [owned] : []
     }
 }

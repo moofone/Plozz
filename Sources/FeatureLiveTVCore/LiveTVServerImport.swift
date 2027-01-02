@@ -517,13 +517,46 @@ extension LiveTVImportModel {
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: pending.revision, into: model
                 ), let catalog = cachedServerCatalogs[source.id] else { continue }
-                let warmup = context.kind == .plex || context.provider.usesPerChannelLiveTVGuide
-                    ? Array(catalog.channels.prefix(Self.serverGuideWarmupChannelLimit)) : catalog.channels
                 let start = context.provider.usesPerChannelLiveTVGuide ? Self.guideStart(at: model.now) : model.now
+                let end = start.addingTimeInterval(21_600)
+                if context.kind == .iptv {
+                    let activeCachedIDs = model.activeGuideWarmupChannelIDs(
+                        matching: { catalog.references[$0] != nil },
+                        limit: Self.maximumServerGuideChannelsPerRequest
+                    )
+                    if !activeCachedIDs.isEmpty {
+                        await preloadCachedServerGuides(
+                            channelIDs: activeCachedIDs, from: start, to: end, into: model
+                        )
+                    }
+                }
+                let warmupIDs: [String]
+                if context.kind == .plex || context.provider.usesPerChannelLiveTVGuide {
+                    var selected = model.activeGuideWarmupChannelIDs(
+                        matching: { catalog.references[$0] != nil },
+                        limit: Self.serverGuideWarmupChannelLimit
+                    )
+                    if selected.count < Self.serverGuideWarmupChannelLimit {
+                        let seen = Set(selected)
+                        for channel in catalog.channels where !seen.contains(channel.id) {
+                            selected.append(channel.id)
+                            if selected.count >= Self.serverGuideWarmupChannelLimit { break }
+                        }
+                    }
+                    warmupIDs = selected
+                } else {
+                    warmupIDs = catalog.channels.map(\.id)
+                }
                 result = result.merging(await reloadServerGuidesResult(
-                    channelIDs: warmup.map(\.id), from: start, to: start.addingTimeInterval(21_600),
+                    channelIDs: warmupIDs, from: start, to: end,
                     into: model, force: !context.provider.usesPerChannelLiveTVGuide
                 ))
+                if context.kind == .iptv {
+                    scheduleSmartGuideCachedPreload(
+                        for: source, context: context, request: request,
+                        sourceRevision: pending.revision, from: start, to: end, into: model
+                    )
+                }
             } catch {
                 if isCancellation(error) { return .cancelled }
                 guard acceptServerResult(
@@ -547,6 +580,7 @@ extension LiveTVImportModel {
             if previous[id]?.source.accountID != current[id]?.accountID
                 || previous[id]?.source.isEnabled != current[id]?.isEnabled {
                 serverSourceRevisions[id, default: 0] &+= 1
+                smartGuidePreloadTasks.removeValue(forKey: id)?.task.cancel()
                 removeServerGuideWindows(id)
             }
         }
@@ -597,7 +631,47 @@ extension LiveTVImportModel {
         return true
     }
 
+    private func scheduleSmartGuideCachedPreload(
+        for source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
+        request: Int, sourceRevision: Int, from start: Date, to end: Date, into model: LiveTVModel
+    ) {
+        let taskID = UUID()
+        smartGuidePreloadTasks.removeValue(forKey: source.id)?.task.cancel()
+        smartGuidePreloadTasks[source.id] = (taskID, Task(priority: .utility) { @MainActor [weak self, weak model] in
+            guard let self, let model else { return }
+            defer {
+                if self.smartGuidePreloadTasks[source.id]?.id == taskID {
+                    self.smartGuidePreloadTasks[source.id] = nil
+                }
+            }
+            await model.waitForFilterIndexes()
+            guard !Task.isCancelled,
+                  self.acceptServerResult(
+                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                  ),
+                  let catalog = self.cachedServerCatalogs[source.id] else { return }
+            let budget = Self.maximumServerGuideChannelsPerRequest
+            let activeIDs = model.activeGuideWarmupChannelIDs(
+                matching: { catalog.references[$0] != nil },
+                limit: budget
+            )
+            let remaining = max(0, budget - activeIDs.count)
+            let savedSmartGuideIDs = remaining > 0
+                ? model.savedSmartGuideWarmupChannelIDs(
+                    matching: { catalog.references[$0] != nil },
+                    excluding: Set(activeIDs),
+                    limit: remaining
+                )
+                : []
+            let channelIDs = activeIDs + savedSmartGuideIDs
+        if !channelIDs.isEmpty {
+            await self.preloadCachedServerGuides(channelIDs: channelIDs, from: start, to: end, into: model)
+        }
+        })
+    }
+
     func discardUnauthorizedSource(_ id: String, into model: LiveTVModel) {
+        smartGuidePreloadTasks.removeValue(forKey: id)?.task.cancel()
         cachedServerCatalogs[id] = nil
         removeServerGuideWindows(id)
         updateServerStatus(id) {

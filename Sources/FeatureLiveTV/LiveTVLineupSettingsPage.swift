@@ -68,6 +68,77 @@ public struct LiveTVLineupSettingsLink: View {
     }
 }
 
+public struct LiveTVVODFilterSettingsLink: View {
+    private let sources: [LiveTVServerChoice]
+    private let canManage: @MainActor () -> Bool
+    @Environment(LiveTVVODFilterModel.self) private var vodFilter: LiveTVVODFilterModel?
+
+    public init(
+        sources: [LiveTVServerChoice],
+        canManage: @escaping @MainActor () -> Bool
+    ) {
+        self.sources = sources
+        self.canManage = canManage
+    }
+
+    public var body: some View {
+        if let vodFilter {
+            let supported = sources.filter { vodFilter.isSupported(accountID: $0.id) }
+            if !supported.isEmpty {
+                SettingsSectionGroup("Movies & TV Shows") {
+                    ForEach(supported) { source in
+                        LiveTVVODFilterSettingsRow(
+                            vodFilter: vodFilter,
+                            source: source,
+                            showsSourceName: supported.count > 1,
+                            canManage: canManage
+                        )
+                    }
+                }
+                .sectionDescription(Text("Your pre-filtered movies and TV shows."))
+            }
+        }
+    }
+}
+
+private struct LiveTVVODFilterSettingsRow: View {
+    let vodFilter: LiveTVVODFilterModel
+    let source: LiveTVServerChoice
+    let showsSourceName: Bool
+    let canManage: @MainActor () -> Bool
+    @State private var isPresented = false
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        Button { isPresented = true } label: {
+            SettingsRowLabel(
+                icon: "slider.horizontal.3",
+                title: showsSourceName ? Text(verbatim: source.name) : Text("Set Up Movies & TV Shows"),
+                secondary: {
+                    Text(verbatim: vodFilter.summary(for: source.id, locale: locale))
+                },
+                trailing: {
+                    LiveTVSourceChevron()
+                }
+            )
+        }
+        .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+        .accessibilityIdentifier("live-tv-settings-set-up-vod-filter-\(source.id)")
+        .settingsPageDestination(isPresented: $isPresented) {
+            if canManage() {
+                LiveTVVODFilterPage(
+                    model: vodFilter,
+                    accountID: source.id,
+                    sourceName: source.name,
+                    canManage: canManage
+                )
+            } else {
+                ContentUnavailableView("Source unavailable", systemImage: "lock")
+            }
+        }
+    }
+}
+
 struct LiveTVLineupSettingsPage: View {
     @State private var lineup: LiveTVLineupState
     private let hiddenChannelsRow: AnyView?

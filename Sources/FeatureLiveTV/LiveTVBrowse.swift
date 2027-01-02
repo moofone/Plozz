@@ -477,6 +477,23 @@ struct LiveTVBrowser: View {
             )
             preloadStart = preloadEnd
         }
+        guard !Task.isCancelled else { return }
+        let rest = LiveTVServerGuideRequest.remainingChannelIDs(
+            rows: model.guideRowIDs, requested: channelIDs,
+            references: imports.serverChannelReferences,
+            enabledSourceIDs: serverGuideSourceIDs.union(imports.provisionalServerGuideSourceIDs),
+            feeds: model.listingChannelIDs
+        )
+        guard !rest.isEmpty else { return }
+        var restStart = guideRequest.from
+        while restStart < guideRequest.to, !Task.isCancelled {
+            let restEnd = min(guideRequest.to, restStart.addingTimeInterval(Self.guideStepSeconds))
+            await imports.preloadCachedServerGuides(
+                channelIDs: rest,
+                from: restStart, to: restEnd, into: model
+            )
+            restStart = restEnd
+        }
     }
 
     private func loadServerGuides(

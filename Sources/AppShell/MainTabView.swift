@@ -838,7 +838,7 @@ struct MainTabView: View {
     private var railLibrariesKey: String {
         let ids = accounts.map(\.account.connectionScopeKey).sorted()
         let disabled = homeVisibility.visibility.disabledKeys.sorted()
-        return (ids + ["|\(plexIdentityGeneration)|\(accountsProviders.activeSignInGeneration)|"] + disabled).joined(separator: ",")
+        return (ids + ["|\(plexIdentityGeneration)|\(accountsProviders.activeSignInGeneration)|\(accountsProviders.vodFilterRevision)|"] + disabled).joined(separator: ",")
     }
 
     private var resolvedPalette: ThemePalette {
@@ -862,7 +862,8 @@ struct MainTabView: View {
             profileID: activeProfile.id,
             accounts: accounts.map(\.account),
             plexIdentityGeneration: plexIdentityGeneration,
-            signInGeneration: accountsProviders.activeSignInGeneration
+            signInGeneration: accountsProviders.activeSignInGeneration,
+            vodFilterRevision: accountsProviders.vodFilterRevision
         )
     }
 

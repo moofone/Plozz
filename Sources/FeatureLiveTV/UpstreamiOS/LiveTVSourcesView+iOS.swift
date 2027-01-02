@@ -1112,6 +1112,8 @@ struct LiveTVProfileAccountControls: View {
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     @Environment(LiveTVAlternateAddressesModel.self) private var alternateAddresses: LiveTVAlternateAddressesModel?
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
+    @Environment(LiveTVVODFilterModel.self) private var vodFilter: LiveTVVODFilterModel?
+    @Environment(\.locale) private var locale
     @State private var refreshing = false
     @State private var refreshFailed = false
 
@@ -1141,6 +1143,29 @@ struct LiveTVProfileAccountControls: View {
                     }
                     .settingsActionRow()
                     .accessibilityIdentifier("live-tv-manage-channels-\(source.id)")
+                }
+                if let vodFilter, vodFilter.isSupported(accountID: source.accountID) {
+                    SettingsPageLink {
+                        if canManage() {
+                            LiveTVVODFilterPage(
+                                model: vodFilter, accountID: source.accountID,
+                                sourceName: source.name, canManage: canManage
+                            )
+                        } else {
+                            ContentUnavailableView("Source unavailable", systemImage: "lock")
+                        }
+                    } label: {
+                        SettingsDisclosureLabel {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Movies & TV Shows filter", systemImage: "film")
+                                Text(verbatim: vodFilter.summary(for: source.accountID, locale: locale))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .settingsActionRow()
+                    .accessibilityIdentifier("live-tv-vod-filter-\(source.id)")
                 }
                 if let alternateAddresses, let alternates = alternateAddresses.alternateAddresses(accountID: source.accountID) {
                     SettingsPageLink {

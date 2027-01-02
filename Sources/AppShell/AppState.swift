@@ -61,6 +61,14 @@ public final class AppState {
     @ObservationIgnored public lazy var extraGuides = accountsProviders.makeExtraGuidesModel { [weak self] id in
         self?.guidePreparation.start(accountID: id, refresh: true)
     }
+    @ObservationIgnored public lazy var liveTVVODFilter = accountsProviders.makeLiveTVVODFilterModel(
+        adultAccess: { [weak self] in
+            self.map { LiveTVAdultAccess(profiles: $0.profilesModel) }
+        },
+        onFilterChanged: { [weak self] _ in
+            self?.identityIndex.warmIdentityIndex()
+        }
+    )
 
     private static func seerrAccountConnectionStore() -> SeerAccountConnectionStore {
         SeerAccountConnectionStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
@@ -175,7 +183,8 @@ public final class AppState {
         guard Set(resolved.map(\.id)) == selected else { return nil }
         return .init(homeScope: HomeRuntimeScope.homeScopeKey(
             profileID: profileID, accounts: resolved, plexIdentityGeneration: generation,
-            signInGeneration: accountsProviders.activeSignInGeneration
+            signInGeneration: accountsProviders.activeSignInGeneration,
+            vodFilterRevision: accountsProviders.vodFilterRevision
         ), accountIDs: selected)
     }
 
@@ -243,7 +252,8 @@ public final class AppState {
         let home = HomeRuntimeScope.homeScopeKey(
             profileID: profilesModel.activeProfileID, accounts: accountsProviders.homeAccounts.map(\.account),
             plexIdentityGeneration: plexHomeUsers.plexIdentityGeneration,
-            signInGeneration: accountsProviders.activeSignInGeneration
+            signInGeneration: accountsProviders.activeSignInGeneration,
+            vodFilterRevision: accountsProviders.vodFilterRevision
         )
         return .init(home: home, authorization: accountsProviders.liveTVAuthorizationID,
                      hiddenLibraries: profileSettings.homeLibraryVisibilityModel.visibility.disabledKeys)

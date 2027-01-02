@@ -826,9 +826,11 @@ actor IPTVClient: ApplicationStorageParticipant {
         throw IPTVError.invalidAddress
     }
 
-    nonisolated func page(library: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
+    nonisolated func page(
+        library: String, kind: MediaItemKind, page: PageRequest, vodFilter: IPTVVODFilter = .standard
+    ) async throws -> MediaPage {
         if let hit = try catalogReader.pageOffActor(
-            library: library, kind: kind, page: page, guideUpdateInterval: guideUpdateInterval
+            library: library, kind: kind, page: page, vodFilter: vodFilter, guideUpdateInterval: guideUpdateInterval
         ) {
             scheduleReclaimJournalOnce()
             if hit.needsBackgroundRefresh {
@@ -836,11 +838,14 @@ actor IPTVClient: ApplicationStorageParticipant {
             }
             return hit.value
         }
-        return try await pageOnActor(library: library, kind: kind, page: page)
+        return try await pageOnActor(library: library, kind: kind, page: page, vodFilter: vodFilter)
     }
 
-    private func pageOnActor(library: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
+    private func pageOnActor(
+        library: String, kind: MediaItemKind, page: PageRequest, vodFilter: IPTVVODFilter
+    ) async throws -> MediaPage {
         try await ensureCatalog(library)
+        if vodFilter.isFiltering { try ensureVODPlacesIfNeeded() }
         guard page.filters.isEmpty else { throw IPTVError.unsupported }
         let field: String
         switch page.sort.field {
@@ -849,8 +854,12 @@ actor IPTVClient: ApplicationStorageParticipant {
         case .year: field = "year"
         default: throw IPTVError.unsupported
         }
-        let values = [library, kind.rawValue]
-        let predicate = "library = ? AND kind = ?"
+        var values = [library, kind.rawValue]
+        var predicate = "library = ? AND kind = ?"
+        if let clause = IPTVCatalog.vodFilterClause(vodFilter) {
+            predicate += " AND \(clause.sql)"
+            values.append(contentsOf: clause.values)
+        }
         let order = field + (page.sort.direction == .descending ? " DESC" : " ASC") + ", id"
         let records = try catalog.records(
             where: predicate, values: values, order: order,
@@ -864,15 +873,17 @@ actor IPTVClient: ApplicationStorageParticipant {
         }
         return MediaPage(
             items: items, startIndex: page.startIndex,
-            totalCount: try catalog.count(where: predicate, values: values)
+            totalCount: try catalog.vodFilteredCount(library: library, kind: kind, vodFilter: vodFilter)
         )
     }
 
-    nonisolated func search(_ query: String, libraries: [String], limit: Int) async throws -> [MediaItem] {
+    nonisolated func search(
+        _ query: String, libraries: [String], limit: Int, vodFilter: IPTVVODFilter = .standard
+    ) async throws -> [MediaItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
         if let hit = try catalogReader.searchOffActor(
-            trimmed, libraries: libraries, limit: limit, guideUpdateInterval: guideUpdateInterval
+            trimmed, libraries: libraries, limit: limit, vodFilter: vodFilter, guideUpdateInterval: guideUpdateInterval
         ) {
             scheduleReclaimJournalOnce()
             for staleLibrary in hit.staleLibraries {
@@ -880,14 +891,17 @@ actor IPTVClient: ApplicationStorageParticipant {
             }
             return hit.items
         }
-        return try await searchOnActor(trimmed, libraries: libraries, limit: limit)
+        return try await searchOnActor(trimmed, libraries: libraries, limit: limit, vodFilter: vodFilter)
     }
 
-    private func searchOnActor(_ query: String, libraries: [String], limit: Int) async throws -> [MediaItem] {
+    private func searchOnActor(
+        _ query: String, libraries: [String], limit: Int, vodFilter: IPTVVODFilter
+    ) async throws -> [MediaItem] {
         for library in libraries {
             try await ensureCatalog(library)
         }
-        return try catalog.searchVOD(query, libraries: libraries, limit: limit)
+        if vodFilter.isFiltering { try ensureVODPlacesIfNeeded() }
+        return try catalog.searchVOD(query, libraries: libraries, limit: limit, vodFilter: vodFilter)
     }
 
     nonisolated func liveChannelCount() async throws -> Int {
@@ -906,9 +920,11 @@ actor IPTVClient: ApplicationStorageParticipant {
         return try catalog.count(where: "live = 1")
     }
 
-    nonisolated func hasItems(in library: String, kind: MediaItemKind) async throws -> Bool {
+    nonisolated func hasItems(
+        in library: String, kind: MediaItemKind, vodFilter: IPTVVODFilter = .standard
+    ) async throws -> Bool {
         if let hit = try catalogReader.hasItemsOffActor(
-            in: library, kind: kind, guideUpdateInterval: guideUpdateInterval
+            in: library, kind: kind, vodFilter: vodFilter, guideUpdateInterval: guideUpdateInterval
         ) {
             scheduleReclaimJournalOnce()
             if hit.needsBackgroundRefresh {
@@ -916,12 +932,42 @@ actor IPTVClient: ApplicationStorageParticipant {
             }
             return hit.value
         }
-        return try await hasItemsOnActor(in: library, kind: kind)
+        return try await hasItemsOnActor(in: library, kind: kind, vodFilter: vodFilter)
     }
 
-    private func hasItemsOnActor(in library: String, kind: MediaItemKind) async throws -> Bool {
+    private func hasItemsOnActor(
+        in library: String, kind: MediaItemKind, vodFilter: IPTVVODFilter
+    ) async throws -> Bool {
         try await ensureCatalog(library)
-        return try catalog.count(where: "library = ? AND kind = ?", values: [library, kind.rawValue]) > 0
+        if vodFilter.isFiltering { try ensureVODPlacesIfNeeded() }
+        return try catalog.vodFilteredCount(library: library, kind: kind, vodFilter: vodFilter) > 0
+    }
+
+    nonisolated func vodInventory() async throws -> IPTVVODInventory {
+        if let hit = try catalogReader.vodInventoryOffActor(guideUpdateInterval: guideUpdateInterval) {
+            scheduleReclaimJournalOnce()
+            if hit.needsBackgroundRefresh {
+                for library in ["movies", "series"] {
+                    Task { await self.scheduleBackgroundRefresh(library: library) }
+                }
+            }
+            return hit.value
+        }
+        return try await vodInventoryOnActor()
+    }
+
+    private func vodInventoryOnActor() async throws -> IPTVVODInventory {
+        for library in ["movies", "series"] {
+            try await ensureCatalog(library)
+        }
+        try ensureVODPlacesIfNeeded()
+        return try catalog.vodInventory()
+    }
+
+    private func ensureVODPlacesIfNeeded() throws {
+        if try !catalog.vodPlacesAreCurrent() {
+            try catalog.rebuildVODPlaces()
+        }
     }
 
     nonisolated func playedFacts(for items: [MediaItem]) async throws -> [String: PlayedStreamFacts] {
@@ -997,7 +1043,7 @@ actor IPTVClient: ApplicationStorageParticipant {
         case .array(let values) where values.isEmpty: episodes = [:]
         default: throw IPTVError.malformed
         }
-        if let refresh { try await refresh.value }
+        if refreshScope == "series", let refresh { try await refresh.value }
         try catalog.execute("BEGIN IMMEDIATE")
         do {
             let enriched = IPTVMapping.enrich(series, with: data.object("info"))
@@ -1033,7 +1079,7 @@ actor IPTVClient: ApplicationStorageParticipant {
         try catalog.detailsStamp(id)?.hasPrefix(Self.detailsFormat) == true
     }
 
-    func listingFingerprint() async throws -> String? {
+    func listingFingerprint(vodFilter: IPTVVODFilter = .standard) async throws -> String? {
         var parts: [String] = []
         for library in ["movies", "series"] {
             try await ensureCatalog(library)
@@ -1041,6 +1087,9 @@ actor IPTVClient: ApplicationStorageParticipant {
             guard let part = try catalog.state("\(scope)-listing")
                     ?? (credential.mode == .xtream ? nil : catalog.state("\(scope)-revision")) else { return nil }
             parts.append(part)
+        }
+        if vodFilter.isFiltering {
+            parts.append("filter:\(vodFilter.fingerprint)")
         }
         return parts.joined(separator: ";")
     }

@@ -95,6 +95,14 @@ final class PlozziOSAppModel {
     @ObservationIgnored lazy var liveTVExtraGuides = accountsProviders.makeExtraGuidesModel { [weak self] id in
         self?.guidePreparation.start(accountID: id, refresh: true)
     }
+    @ObservationIgnored lazy var liveTVVODFilter = accountsProviders.makeLiveTVVODFilterModel(
+        adultAccess: { [weak self] in
+            self.map { LiveTVAdultAccess(profiles: $0.profilesModel) }
+        },
+        onFilterChanged: { [weak self] _ in
+            self?.identityIndex.warmIdentityIndex()
+        }
+    )
 
     static var isStandalonePlaybackAvailable: Bool {
         true
@@ -268,7 +276,7 @@ final class PlozziOSAppModel {
     var navigationLibrariesScopeKey: String {
         let credentials = accounts.map(\.connectionScopeKey).sorted().joined(separator: "|")
         let active = accountsProviders.activeAccountIDs.sorted().joined(separator: ",")
-        return "\(profiles.activeProfileID)#\(credentials)#\(active)#\(plexHomeUsers.plexIdentityGeneration)#\(offlineModeGeneration)#\(accountsProviders.activeSignInGeneration)"
+        return "\(profiles.activeProfileID)#\(credentials)#\(active)#\(plexHomeUsers.plexIdentityGeneration)#\(offlineModeGeneration)#\(accountsProviders.activeSignInGeneration)#\(accountsProviders.vodFilterRevision)"
     }
 
     var visibleNavigationLibraries: [AggregatedLibrary] {

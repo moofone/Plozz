@@ -52,7 +52,6 @@ struct PrototypeGuideGlassRowModel: Equatable {
     var viewportSeconds: TimeInterval { LiveTVLayout.viewportSeconds(for: width) }
     var isEventSlot: Bool { channel.eventSlot != nil }
     var isIdleEvent: Bool { channel.eventSlot?.isIdle == true }
-    var isAwaitingListings: Bool { !isIdleEvent && (gapState == .loading || gapState == .unrequested) }
 
     func x(_ date: Date) -> CGFloat {
         guard viewportSeconds > 0 else { return 0 }
@@ -650,7 +649,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             }
         case .gap:
             let words: LocalizedStringResource = model.isIdleEvent ? "No event" : "No guide information"
-            let text = model.isAwaitingListings ? "" : model.text(words)
+            let text = model.text(words)
             if title.text != text { title.text = text }
             loopTag?.isHidden = true
         }

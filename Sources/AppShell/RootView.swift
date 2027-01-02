@@ -108,7 +108,8 @@ extension AppState {
         HomeRuntimeScope.homeScopeKey(
             profileID: profilesModel.activeProfileID, accounts: accountsProviders.homeAccounts.map(\.account),
             plexIdentityGeneration: plexHomeUsers.plexIdentityGeneration,
-            signInGeneration: accountsProviders.activeSignInGeneration
+            signInGeneration: accountsProviders.activeSignInGeneration,
+            vodFilterRevision: accountsProviders.vodFilterRevision
         )
     }
 
@@ -190,10 +191,13 @@ enum HomeRuntimeScope {
     static func homeScopeKey(
         profileID: String,
         accounts: [Account],
-        plexIdentityGeneration: Int = 0, signInGeneration: UInt64 = 0
+        plexIdentityGeneration: Int = 0,
+        signInGeneration: UInt64 = 0,
+        vodFilterRevision: UInt64 = 0
     ) -> String {
         "\(profileID)|\(plexIdentityGeneration)|" + accountScopeKey(accounts)
             + (signInGeneration == 0 ? "" : "#auth:\(signInGeneration)")
+            + (vodFilterRevision == 0 ? "" : "#vod:\(vodFilterRevision)")
     }
 }
 
@@ -1126,6 +1130,7 @@ public struct RootView: View {
         .environment(appState.guidePreparation)
         .environment(appState.liveTVAlternateAddresses)
         .environment(appState.extraGuides)
+        .environment(appState.liveTVVODFilter)
         .environment(glassPerformance)
         .environment(displayVeil)
         #if os(tvOS)

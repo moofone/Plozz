@@ -120,6 +120,7 @@ public final class LiveTVImportModel {
     @ObservationIgnored var serverGuideUseCount = 0
     @ObservationIgnored var discontinuedChecks: [String: Date] = [:]
     @ObservationIgnored var reportedSavedListings: Int?
+    @ObservationIgnored var smartGuidePreloadTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
 
     func serverGuideWindows(covering channelID: String) -> [LiveTVServerGuideWindowStatus] {
         let windows = serverGuideWindows
@@ -413,6 +414,7 @@ public final class LiveTVImportModel {
     deinit {
         lastSeenRead?.cancel()
         lastSeenSaveTask?.cancel()
+        for entry in smartGuidePreloadTasks.values { entry.task.cancel() }
     }
 
     #if DEBUG
@@ -2066,6 +2068,8 @@ public final class LiveTVImportModel {
         lastSeenSaveTask?.cancel()
         lastSeenRead?.cancel()
         lastSeenRead = nil
+        for entry in smartGuidePreloadTasks.values { entry.task.cancel() }
+        smartGuidePreloadTasks = [:]
         retainedRows = nil
         guideRestoration = nil
         revision &+= 1

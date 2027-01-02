@@ -4,6 +4,7 @@ import Foundation
 import Synchronization
 
 public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding,
+    LibraryCatalogCandidateProviding,
     ServerLiveTVProviding, ProviderHTTPResourceResolving, PlayedStateWriting,
     ResumeStateWriting, ContinueWatchingRemovable, ProviderTeardown, VideoPlaybackSessionReleasing, Sendable {
     public let kind: ProviderKind = .iptv
@@ -18,6 +19,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private let guideLoader: IPTVGuideLoader?
     private let guideIndex: (any IPTVGuideIndexLoading)?
     private let titleMatcher: (any CatalogTitleMatching)?
+    private let vodFilterStore: any IPTVVODFilterStoring
     private let lineupReceipt = Mutex(LineupReceipt())
 
     private struct LineupReceipt {
@@ -30,6 +32,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil,
         guideLoader: IPTVGuideLoader? = nil, guideIndex: (any IPTVGuideIndexLoading)? = nil,
         titleMatcher: (any CatalogTitleMatching)? = nil,
+        vodFilterStore: (any IPTVVODFilterStoring)? = nil,
         importProgress: @escaping @Sendable (IPTVImportProgress) -> Void = { _ in }
     ) throws {
         guard context.session.server.provider == .iptv, let local = context.localMediaContext,
@@ -40,6 +43,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         self.guideLoader = guideLoader
         self.guideIndex = guideIndex
         self.titleMatcher = titleMatcher
+        self.vodFilterStore = vodFilterStore
+            ?? IPTVVODFilterStore(accountID: local.accountID, namespace: local.profileNamespace)
         session = context.session
         client = try IPTVClient(
             credential: credential, directory: cacheDirectory, configuration: configuration,
@@ -64,8 +69,18 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     public var capabilities: ProviderCapability { [.video] }
     public var catalogIdentityRequiresEnrichment: Bool { true }
 
+    private var activeVODFilter: IPTVVODFilter {
+        vodFilterStore.loadFilter()
+    }
+
+    public func vodInventory() async throws -> IPTVVODInventory {
+        let inventory = try await client.vodInventory()
+        try? vodFilterStore.save(inventory: inventory)
+        return inventory
+    }
+
     public func catalogListingFingerprint() async -> String? {
-        try? await client.listingFingerprint()
+        try? await client.listingFingerprint(vodFilter: activeVODFilter)
     }
 
     public func resetCatalogIdentityDetails() async {
@@ -152,15 +167,16 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             MediaLibrary(id: "movies", title: "Movies", kind: .movie, synthesizedName: .movies),
             MediaLibrary(id: "series", title: "TV Shows", kind: .series, synthesizedName: .tvShows)
         ]
+        let filter = activeVODFilter
         var result: [MediaLibrary] = []
-        for library in candidates where try await client.hasItems(in: library.id, kind: library.kind) {
+        for library in candidates where try await client.hasItems(in: library.id, kind: library.kind, vodFilter: filter) {
             result.append(library)
         }
         return result
     }
 
     public func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
-        let result = try await client.page(library: containerID, kind: kind, page: page)
+        let result = try await client.page(library: containerID, kind: kind, page: page, vodFilter: activeVODFilter)
         if let titleMatcher, kind == .movie || kind == .series { await client.startTitleMatching(titleMatcher) }
         return MediaPage(items: await applyingWatch(result.items), startIndex: result.startIndex, totalCount: result.totalCount)
     }
@@ -203,11 +219,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func continueWatching(limit: Int, inLibraries libraryIDs: [String]?) async throws -> [MediaItem] {
         guard limit > 0 else { return [] }
+        let filter = activeVODFilter
         var result: [MediaItem] = []
         for entry in await watch.resumable(limit: Int.max) where !entry.record.isDismissedFromContinueWatching {
             do {
                 let record = try await client.record(entry.itemID)
                 guard libraryIDs == nil || record.item.libraryID.map({ libraryIDs!.contains($0) }) == true else { continue }
+                guard await recordMatchesVODFilter(record, filter: filter) else { continue }
                 result += await applyingWatch([record.item])
                 if result.count == limit { break }
             } catch AppError.notFound {
@@ -217,13 +235,99 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return result
     }
 
+    private func recordMatchesVODFilter(_ record: IPTVRecord, filter: IPTVVODFilter) async -> Bool {
+        guard filter.isFiltering else { return true }
+        let target: IPTVRecord
+        if record.item.kind == .episode, let seriesID = record.item.seriesID,
+           let series = try? await client.record(seriesID) {
+            target = series
+        } else {
+            target = record
+        }
+        let item = target.item
+        let placement = IPTVVODClassifier.classify(
+            title: item.title,
+            listingName: target.listingName,
+            edition: item.edition,
+            tags: item.tags,
+            officialRating: item.officialRating
+        )
+        return filter.keeps(placement)
+    }
+
     public func search(query: String, limit: Int) async throws -> [MediaItem] {
         try await search(query: query, limit: limit, excludingLibraries: [])
     }
 
     public func search(query: String, limit: Int, excludingLibraries disabled: [String]) async throws -> [MediaItem] {
-        let items = try await client.search(query, libraries: ["movies", "series"].filter { !disabled.contains($0) }, limit: limit)
+        let items = try await client.search(
+            query, libraries: ["movies", "series"].filter { !disabled.contains($0) },
+            limit: limit, vodFilter: activeVODFilter
+        )
         return await applyingWatch(items)
+    }
+
+    public func libraryCandidates(
+        for items: [MediaItem], kind: MediaItemKind, excludingLibraries disabled: [String]
+    ) async throws -> [MediaItem] {
+        guard items.count <= 20, kind == .movie || kind == .series else { throw AppError.invalidResponse }
+        let library = kind == .movie ? "movies" : "series"
+        guard !disabled.contains(library) else { return [] }
+        let queries = Set(items.flatMap { CrossServerSourceResolver.searchQueries(for: $0) }).sorted()
+        guard !queries.isEmpty else { return [] }
+        let normalizedTargets = Set(
+            queries.map(MediaItemIdentity.normalizedTitle).filter { !$0.isEmpty }
+        )
+        let targetStrongIDs = Set(
+            items.flatMap { MediaItemIdentity.identities(for: $0) }.filter {
+                if case .external = $0 { return true }
+                return false
+            }
+        )
+        let filter = activeVODFilter
+        var seen = Set<String>()
+        var ready: [MediaItem] = []
+        var needsEnrichment: [MediaItem] = []
+        for query in queries {
+            try Task.checkCancellation()
+            let found = try await client.search(query, libraries: [library], limit: 20, vodFilter: filter)
+            for item in found where item.kind == kind && seen.insert(item.id).inserted {
+                if IPTVCatalogReader.hasStrongListingID(item) {
+                    var complete = item
+                    complete.catalogIdentityIsComplete = true
+                    if targetStrongIDs.isEmpty
+                        || !targetStrongIDs.isDisjoint(with: MediaItemIdentity.identities(for: complete)) {
+                        ready.append(complete)
+                    }
+                } else {
+                    let normalized = MediaItemIdentity.normalizedTitle(item.title)
+                    if normalizedTargets.contains(normalized) {
+                        needsEnrichment.append(item)
+                    }
+                }
+            }
+        }
+        if !needsEnrichment.isEmpty {
+            let enriched = await IdentityEnrichment.prepare(
+                needsEnrichment, concurrency: 4, enrichIdentifiedItems: true
+            ) { [self] candidate in
+                try await self.item(id: candidate.id)
+            }
+            try Task.checkCancellation()
+            let fullByID = Dictionary(
+                enriched.indexable.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for candidate in needsEnrichment {
+                if var full = fullByID[candidate.id] {
+                    full.libraryID = candidate.libraryID ?? full.libraryID
+                    ready.append(full)
+                } else {
+                    ready.append(candidate)
+                }
+            }
+        }
+        return await applyingWatch(ready)
     }
 
     public func playbackInfo(for itemID: String) async throws -> PlaybackRequest {

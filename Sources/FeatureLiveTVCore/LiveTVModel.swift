@@ -2986,6 +2986,10 @@ public final class LiveTVModel {
         }
     }
 
+    public func waitForFilterIndexes() async {
+        await filterIndexTask?.value
+    }
+
     private func install(_ build: CatalogBuild) {
         cancelFilterIndexBuild()
         precomputedIncludesLibraryChannels = build.includesLibraryChannels

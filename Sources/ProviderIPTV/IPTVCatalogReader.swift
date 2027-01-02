@@ -646,6 +646,7 @@ final class IPTVCatalogReader: Sendable {
         library: String,
         kind: MediaItemKind,
         page: PageRequest,
+        vodFilter: IPTVVODFilter = .standard,
         guideUpdateInterval: @Sendable () -> TimeInterval?
     ) throws -> OffActorReadResult<MediaPage>? {
         enum Lookup {
@@ -661,6 +662,9 @@ final class IPTVCatalogReader: Sendable {
                 guideUpdateInterval: guideUpdateInterval
             )
             guard freshness.committed else { return .fallbackToActor }
+            if vodFilter.isFiltering, try !readOnly.vodPlacesAreCurrent() {
+                return .fallbackToActor
+            }
             guard page.filters.isEmpty else { return .unsupported }
             let field: String
             switch page.sort.field {
@@ -669,8 +673,12 @@ final class IPTVCatalogReader: Sendable {
             case .year: field = "year"
             default: return .unsupported
             }
-            let values = [library, kind.rawValue]
-            let predicate = "library = ? AND kind = ?"
+            var values = [library, kind.rawValue]
+            var predicate = "library = ? AND kind = ?"
+            if let clause = IPTVCatalog.vodFilterClause(vodFilter) {
+                predicate += " AND \(clause.sql)"
+                values.append(contentsOf: clause.values)
+            }
             let order = field + (page.sort.direction == .descending ? " DESC" : " ASC") + ", id"
             let records = try readOnly.records(
                 where: predicate,
@@ -685,7 +693,7 @@ final class IPTVCatalogReader: Sendable {
                 item.catalogIdentityIsComplete = Self.hasStrongListingID(item) || detailsFetched
                 return item
             }
-            let totalCount = try readOnly.count(where: predicate, values: values)
+            let totalCount = try readOnly.vodFilteredCount(library: library, kind: kind, vodFilter: vodFilter)
             return .found(OffActorReadResult(
                 value: MediaPage(items: items, startIndex: page.startIndex, totalCount: totalCount),
                 needsBackgroundRefresh: freshness.needsBackgroundRefresh
@@ -706,12 +714,16 @@ final class IPTVCatalogReader: Sendable {
         _ query: String,
         libraries: [String],
         limit: Int,
+        vodFilter: IPTVVODFilter = .standard,
         guideUpdateInterval: @Sendable () -> TimeInterval?
     ) throws -> (items: [MediaItem], staleLibraries: [String])? {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, limit > 0, !libraries.isEmpty else { return ([], []) }
 
         let result = try withReadSnapshot(returnNilIfClosed: false) { readOnly -> (items: [MediaItem], staleLibraries: [String])? in
+            if vodFilter.isFiltering, try !readOnly.vodPlacesAreCurrent() {
+                return nil
+            }
             var staleLibraries: [String] = []
             for library in libraries {
                 let freshness = try scopeFreshness(
@@ -724,7 +736,7 @@ final class IPTVCatalogReader: Sendable {
                     staleLibraries.append(library)
                 }
             }
-            let items = try readOnly.searchVOD(query, libraries: libraries, limit: limit)
+            let items = try readOnly.searchVOD(query, libraries: libraries, limit: limit, vodFilter: vodFilter)
             return (items: items, staleLibraries: staleLibraries)
         }
         return result ?? nil
@@ -862,6 +874,7 @@ final class IPTVCatalogReader: Sendable {
     func hasItemsOffActor(
         in library: String,
         kind: MediaItemKind,
+        vodFilter: IPTVVODFilter = .standard,
         guideUpdateInterval: @Sendable () -> TimeInterval?
     ) throws -> OffActorReadResult<Bool>? {
         let result = try withReadOnlyCatalog(returnNilIfClosed: false) { readOnly -> OffActorReadResult<Bool>? in
@@ -871,8 +884,34 @@ final class IPTVCatalogReader: Sendable {
                 guideUpdateInterval: guideUpdateInterval
             )
             guard freshness.committed else { return nil }
-            let hasItems = try readOnly.count(where: "library = ? AND kind = ?", values: [library, kind.rawValue]) > 0
+            if vodFilter.isFiltering, try !readOnly.vodPlacesAreCurrent() {
+                return nil
+            }
+            let hasItems = try readOnly.vodFilteredCount(library: library, kind: kind, vodFilter: vodFilter) > 0
             return OffActorReadResult(value: hasItems, needsBackgroundRefresh: freshness.needsBackgroundRefresh)
+        }
+        return result ?? nil
+    }
+
+    func vodInventoryOffActor(
+        guideUpdateInterval: @Sendable () -> TimeInterval?
+    ) throws -> OffActorReadResult<IPTVVODInventory>? {
+        let result = try withReadSnapshot(returnNilIfClosed: false) { readOnly -> OffActorReadResult<IPTVVODInventory>? in
+            guard try readOnly.vodPlacesAreCurrent() else { return nil }
+            var needsRefresh = false
+            for library in ["movies", "series"] {
+                let freshness = try scopeFreshness(
+                    library: library,
+                    using: readOnly,
+                    guideUpdateInterval: guideUpdateInterval
+                )
+                guard freshness.committed else { return nil }
+                if freshness.needsBackgroundRefresh { needsRefresh = true }
+            }
+            return OffActorReadResult(
+                value: try readOnly.vodInventory(),
+                needsBackgroundRefresh: needsRefresh
+            )
         }
         return result ?? nil
     }

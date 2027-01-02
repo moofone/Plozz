@@ -10,7 +10,7 @@ import FeaturePlayback
 import SwiftUI
 
 struct RetainedLiveTVDestination<Content: View>: View {
-    static var preloadDelay: Duration { .seconds(2) }
+    static var preloadDelay: Duration { .milliseconds(750) }
     let isActive: Bool
     let preloads: Bool
     private let waitForPreload: @MainActor () async throws -> Void
@@ -59,6 +59,7 @@ struct LiveTVShellDestination: View {
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     @Environment(LiveTVAlternateAddressesModel.self) private var liveTVAlternateAddresses: LiveTVAlternateAddressesModel?
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
+    @Environment(LiveTVVODFilterModel.self) private var liveTVVODFilter: LiveTVVODFilterModel?
     @Environment(NavigationStyleSettingsModel.self) private var navigationStyle: NavigationStyleSettingsModel?
     @Environment(GlassPerformanceModel.self) private var glassPerformance: GlassPerformanceModel?
     @Environment(DisplayVeilModel.self) private var displayVeil: DisplayVeilModel?
@@ -123,6 +124,7 @@ struct LiveTVShellDestination: View {
                 .environment(guidePreparation)
                 .environment(liveTVAlternateAddresses)
                 .environment(extraGuides)
+                .environment(liveTVVODFilter)
                 .environment(navigationStyle)
                 .environment(glassPerformance)
                 .environment(displayVeil)
@@ -363,6 +365,10 @@ struct LiveTVShellSourcesContent: View {
                                       profiles.activeNamespace == preferencesNamespace else { return nil }
                                 return LiveTVAdultAccess(profiles: profiles)
                             })
+                            LiveTVVODFilterSettingsLink(
+                                sources: accounts.liveTVServerChoices,
+                                canManage: { [runtime] in runtime.isPresentationCurrent }
+                            )
                         }
                         preferences
                     })

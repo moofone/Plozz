@@ -118,6 +118,45 @@ extension LiveTVModel {
         return ids
     }
 
+    public func activeGuideWarmupChannelIDs(
+        matching include: (String) -> Bool, limit: Int
+    ) -> [String] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        result.reserveCapacity(min(limit, guideRowIDs.count))
+        for row in guideRowIDs {
+            for id in listingChannelIDs(for: row.channelID) where include(id) && seen.insert(id).inserted {
+                result.append(id)
+                if result.count >= limit { return result }
+            }
+        }
+        return result
+    }
+
+    public func savedSmartGuideWarmupChannelIDs(
+        matching include: (String) -> Bool, excluding: Set<String> = [], limit: Int
+    ) -> [String] {
+        guard limit > 0, !favoriteFilterList.isEmpty else { return [] }
+        let index = favoriteFilters.resolvedTagIndex(for: channels, positionOf: channelPosition(for:))
+        let hidden = effectiveHiddenChannelIDs
+        let live = liveTagMembers
+        var seen = excluding
+        var result: [String] = []
+        for filter in favoriteFilterList where !filter.tagIDs.isEmpty {
+            let requiresEvents = filter.tagIDs.contains(LiveTVFilterTagCatalog.liveEventsID)
+            for pos in index.positions(matching: filter.tagIDs, channels: channels, live: live) {
+                let channel = channels[pos]
+                guard (channel.eventSlot != nil) == requiresEvents, !hidden.contains(channel.id) else { continue }
+                for id in backingChannels(for: channel.id).map(\.id) where include(id) && seen.insert(id).inserted {
+                    result.append(id)
+                    if result.count >= limit { return result }
+                }
+            }
+        }
+        return result
+    }
+
     public func scanFilterOptions() -> [LiveTVScanFilterOption] {
         favoriteFilterList.compactMap { filter in
             let ids = matchingChannelIDs(tagIDs: filter.tagIDs, includeHidden: true)

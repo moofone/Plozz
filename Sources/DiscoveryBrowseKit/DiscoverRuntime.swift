@@ -150,7 +150,8 @@ public enum DiscoverRuntime {
         guard !missing.isEmpty else { return result }
         let warmAccounts = indexedAccountIDs()
         let coldAccounts = accounts.filter {
-            !warmAccounts.contains($0.account.id) && $0.provider is any LibraryCatalogCandidateProviding
+            (!warmAccounts.contains($0.account.id) || $0.provider.catalogIdentityRequiresEnrichment)
+                && $0.provider is any LibraryCatalogCandidateProviding
         }
         guard !coldAccounts.isEmpty else { return result }
         // Search suggestions are specific to this viewer and page, not evidence of

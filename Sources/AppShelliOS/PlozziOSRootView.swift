@@ -706,6 +706,7 @@ public struct PlozziOSRootView: View {
         .environment(appModel.guidePreparation)
         .environment(appModel.liveTVAlternateAddresses)
         .environment(appModel.liveTVExtraGuides)
+        .environment(appModel.liveTVVODFilter)
         .background { PlozziOSMusicLifecycle(appModel: appModel) }
         .environment(heroTrailerController)
         .themeMusicScope(
