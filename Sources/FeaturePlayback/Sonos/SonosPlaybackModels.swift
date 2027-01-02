@@ -90,6 +90,12 @@ public enum SonosToast: Sendable, Equatable {
 
 #if canImport(UIKit)
 extension PlayerControlsModel {
-    var selectedAudioBadges: [MediaBadge] { audioOptions.first(where: \.isSelected)?.badges ?? [] }
+    var selectedAudioBadges: [MediaBadge] {
+        if let selected = audioOptions.first(where: \.isSelected), !selected.badges.isEmpty {
+            return selected.badges
+        }
+        if !audioEffects.probedAudioBadges.isEmpty { return audioEffects.probedAudioBadges }
+        return infoCard.badges.filter(\.isAudio)
+    }
 }
 #endif

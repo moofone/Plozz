@@ -6,6 +6,22 @@ import Foundation
 enum SonosPlaybackActivity {
     static var runningSessions = 0
     private(set) static var pendingFinish: Task<Void, Never>?
+    private static var audioBadgeSources: [(id: UUID, badges: [MediaBadge])] = []
+
+    static var activeAudioBadges: [MediaBadge] {
+        audioBadgeSources.last(where: { !$0.badges.isEmpty })?.badges ?? []
+    }
+
+    static func setAudioBadges(_ badges: [MediaBadge], for id: UUID) {
+        audioBadgeSources.removeAll { $0.id == id }
+        if !badges.isEmpty {
+            audioBadgeSources.append((id: id, badges: badges))
+        }
+    }
+
+    static func clearAudioBadges(for id: UUID) {
+        audioBadgeSources.removeAll { $0.id == id }
+    }
 
     @discardableResult
     static func finish(_ session: SonosPlaybackSession) -> Task<Void, Never> {
@@ -22,6 +38,7 @@ enum SonosPlaybackActivity {
     static func resetForTesting() {
         runningSessions = 0
         pendingFinish = nil
+        audioBadgeSources = []
     }
 }
 
@@ -115,6 +132,15 @@ enum SonosVolumeMonitor {
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
+struct SonosVolumeContext: Equatable, Sendable {
+    var namespace: String?
+    var isEnabled: Bool = true
+}
+
+extension EnvironmentValues {
+    @Entry var sonosVolumeContext = SonosVolumeContext()
+}
+
 private struct SonosVolumeOverlayModifier: ViewModifier {
     private struct MonitorKey: Equatable {
         let isActive: Bool
@@ -130,6 +156,7 @@ private struct SonosVolumeOverlayModifier: ViewModifier {
     func body(content: Content) -> some View {
         let key = MonitorKey(isActive: scenePhase == .active, isEnabled: isEnabled, namespace: namespace)
         content
+            .environment(\.sonosVolumeContext, SonosVolumeContext(namespace: namespace, isEnabled: isEnabled))
             .overlay {
                 if isEnabled, let session {
                     SonosToastHost(session: session, transportVisible: false)
@@ -146,9 +173,28 @@ private struct SonosVolumeOverlayModifier: ViewModifier {
     }
 }
 
+private struct SonosActiveAudioBadgesModifier: ViewModifier {
+    let badges: [MediaBadge]
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: badges, initial: true) { _, badges in
+                SonosPlaybackActivity.setAudioBadges(badges, for: token)
+            }
+            .onDisappear {
+                SonosPlaybackActivity.clearAudioBadges(for: token)
+            }
+    }
+}
+
 public extension View {
     func sonosVolumeOverlay(namespace: String? = nil, isEnabled: Bool = true) -> some View {
         modifier(SonosVolumeOverlayModifier(namespace: namespace, isEnabled: isEnabled))
+    }
+
+    func sonosActiveAudioBadges(_ badges: [MediaBadge]) -> some View {
+        modifier(SonosActiveAudioBadgesModifier(badges: badges))
     }
 }
 #endif

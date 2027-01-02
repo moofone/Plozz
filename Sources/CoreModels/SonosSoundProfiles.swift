@@ -140,7 +140,7 @@ public struct SonosSoundProfiles: Codable, Sendable, Equatable {
     public var formatLabelMode: SonosFormatLabelMode
     public var showFormatLabel: Bool {
         get { formatLabelMode != .never }
-        set { formatLabelMode = newValue ? (formatLabelMode == .never ? .whenItChanges : formatLabelMode) : .never }
+        set { formatLabelMode = newValue ? (formatLabelMode == .never ? .always : formatLabelMode) : .never }
     }
     public var changes: [SonosProfileKind: [SonosProfileChange]]
     public var nightSchedule: SonosNightSchedule
@@ -161,7 +161,7 @@ public struct SonosSoundProfiles: Codable, Sendable, Equatable {
         self.selectedPlayerID = selectedPlayerID
         self.selectedRoomName = selectedRoomName
         self.showVolumeOnScreen = showVolumeOnScreen
-        self.formatLabelMode = formatLabelMode ?? (showFormatLabel ? .whenItChanges : .never)
+        self.formatLabelMode = formatLabelMode ?? (showFormatLabel ? .always : .never)
         self.changes = changes
         self.nightSchedule = nightSchedule
         self.before = before
@@ -194,7 +194,7 @@ public struct SonosSoundProfiles: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case selectedPlayerID, selectedRoomName, showVolumeOnScreen, showFormatLabel, formatLabelMode
-        case changes, nightSchedule, before, hasVolumeLimit
+        case changes, nightSchedule, before, hasVolumeLimit, hasExplicitFormatLabelMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,8 +203,16 @@ public struct SonosSoundProfiles: Codable, Sendable, Equatable {
         selectedRoomName = try c.decodeIfPresent(String.self, forKey: .selectedRoomName)
         showVolumeOnScreen = try c.decodeIfPresent(Bool.self, forKey: .showVolumeOnScreen) ?? true
         let legacyShowsFormat = try c.decodeIfPresent(Bool.self, forKey: .showFormatLabel) ?? true
-        formatLabelMode = try c.decodeIfPresent(SonosFormatLabelMode.self, forKey: .formatLabelMode)
-            ?? (legacyShowsFormat ? .whenItChanges : .never)
+        let hasExplicitMode = try c.decodeIfPresent(Bool.self, forKey: .hasExplicitFormatLabelMode) ?? false
+        let decodedMode = try c.decodeIfPresent(SonosFormatLabelMode.self, forKey: .formatLabelMode)
+        if let decodedMode {
+            // Earlier builds saved `.whenItChanges` as the implicit default on first setup;
+            // migrate unflagged legacy payloads to `.always` while preserving `.never` and
+            // any explicit `.whenItChanges` choice saved from Settings.
+            formatLabelMode = (!hasExplicitMode && decodedMode == .whenItChanges) ? .always : decodedMode
+        } else {
+            formatLabelMode = legacyShowsFormat ? .always : .never
+        }
         let raw = try c.decodeIfPresent([String: [SonosProfileChange]].self, forKey: .changes) ?? [:]
         var decoded: [SonosProfileKind: [SonosProfileChange]] = [:]
         for (key, value) in raw {
@@ -228,6 +236,7 @@ public struct SonosSoundProfiles: Codable, Sendable, Equatable {
         try c.encode(nightSchedule, forKey: .nightSchedule)
         try c.encodeIfPresent(before, forKey: .before)
         try c.encode(true, forKey: .hasVolumeLimit)
+        try c.encode(true, forKey: .hasExplicitFormatLabelMode)
     }
 }
 

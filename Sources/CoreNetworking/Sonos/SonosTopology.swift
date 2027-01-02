@@ -158,14 +158,52 @@ enum SonosTopology {
         case 61: return "Multichannel PCM 7.1"
         case 63: return "Dolby Atmos"
         case 64: return "Dolby Atmos (MAT)"
-        case 33554434: return "Stereo PCM"
-        case 33554450: return "Multichannel PCM 5.1"
-        case 33554454: return "Multichannel PCM 7.1"
-        case 33554491: return "Dolby Atmos (DD+)"
-        case 33554494: return "Dolby TrueHD"
-        case 33554495: return "Dolby Atmos (TrueHD)"
-        case 33554496: return "Dolby Atmos (MAT)"
-        default: return nil
+        default: break
+        }
+
+        // Modern Sonos S2 home-theater bitfield (Arc, Arc Ultra, Beam Gen 2, Era, Amp):
+        // bits 24..31 = ground channels, bits 20..23 = LFE, bits 16..19 = height, bits 0..15 = codec.
+        guard code > 0xFFFF else { return nil }
+        let codec = code & 0xFFFF
+        let ground = (code >> 24) & 0xFF
+        let lfe = (code >> 20) & 0xF
+        let height = (code >> 16) & 0xF
+        let totalChannels = ground + lfe + height
+
+        // Silence, no input, or unsupported stream states (e.g. codec 22 = PCM with no audio).
+        if codec == 0 || codec == 1 || (19...55).contains(codec) {
+            return nil
+        }
+
+        let channels: String? = {
+            guard totalChannels > 0 else { return nil }
+            return height > 0 ? "\(ground).\(lfe).\(height)" : "\(ground).\(lfe)"
+        }()
+
+        switch codec {
+        case 2:
+            if totalChannels <= 2 { return "Stereo PCM" }
+            return channels.map { "Multichannel PCM \($0)" } ?? "Multichannel PCM"
+        case 56, 57:
+            return channels.map { "Dolby Digital \($0)" } ?? "Dolby Digital"
+        case 58:
+            return channels.map { "Dolby Digital Plus \($0)" } ?? "Dolby Digital Plus"
+        case 59:
+            return "Dolby Atmos (DD+)"
+        case 60:
+            return channels.map { "Dolby TrueHD \($0)" } ?? "Dolby TrueHD"
+        case 61:
+            return "Dolby Atmos (TrueHD)"
+        case 62:
+            return channels.map { "Dolby Multichannel PCM \($0)" } ?? "Dolby Multichannel PCM"
+        case 63:
+            return "Dolby Atmos (MAT)"
+        case 64:
+            return channels.map { "AAC \($0)" } ?? "AAC"
+        case 65, 66, 67:
+            return channels.map { "DTS \($0)" } ?? "DTS Digital Surround"
+        default:
+            return nil
         }
     }
 }

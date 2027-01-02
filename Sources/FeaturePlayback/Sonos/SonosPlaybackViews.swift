@@ -54,6 +54,7 @@ private struct SonosGlassSurface<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.colorScheme, .dark)
+            .environment(\.themePalette, .dark)
             .background {
                 if systemReduces || appReduces {
                     shape.fill(Color.black.opacity(0.88))

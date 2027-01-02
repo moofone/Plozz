@@ -147,6 +147,7 @@ public struct PlayerView: View {
         .onChange(of: viewModel.controls.selectedAudioBadges, initial: true) { _, badges in
             sonos.contentBadges = badges
         }
+        .sonosActiveAudioBadges(viewModel.controls.selectedAudioBadges)
         #endif
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)

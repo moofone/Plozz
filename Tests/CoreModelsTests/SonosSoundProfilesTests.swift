@@ -47,17 +47,17 @@ final class SonosSoundProfilesTests: XCTestCase {
         XCTAssertEqual(loadedSecondary.selectedPlayerID, "RINCON_LIVING", "physical speaker is shared by device")
         XCTAssertEqual(loadedSecondary.selectedRoomName, "Living Room")
         XCTAssertTrue(loadedSecondary.showVolumeOnScreen, "volume overlay preference is per-profile")
-        XCTAssertEqual(loadedSecondary.formatLabelMode, .whenItChanges, "format label preference is per-profile")
+        XCTAssertEqual(loadedSecondary.formatLabelMode, .always, "format label preference is per-profile")
         XCTAssertTrue(loadedSecondary.changes(for: .movies).isEmpty, "sound profile changes are per-profile")
         XCTAssertFalse(loadedSecondary.nightSchedule.isEnabled, "night schedule is per-profile")
 
         secondary.update {
-            $0.formatLabelMode = .always
+            $0.formatLabelMode = .whenItChanges
             $0.changes[.movies] = [SonosProfileChange(setting: .bass, value: 3)]
         }
         XCTAssertEqual(primary.load().formatLabelMode, .never)
         XCTAssertEqual(primary.load().changes(for: .movies).first?.setting, .subLevel)
-        XCTAssertEqual(secondary.load().formatLabelMode, .always)
+        XCTAssertEqual(secondary.load().formatLabelMode, .whenItChanges)
         XCTAssertEqual(secondary.load().changes(for: .movies).first?.setting, .bass)
     }
 
@@ -125,14 +125,14 @@ final class SonosSoundProfilesTests: XCTestCase {
 
     func testFormatLabelModeRoundTripsAndKeepsTheOnOffFlag() throws {
         var profiles = SonosSoundProfiles()
-        XCTAssertEqual(profiles.formatLabelMode, .whenItChanges)
+        XCTAssertEqual(profiles.formatLabelMode, .always)
         profiles.formatLabelMode = .never
         XCTAssertFalse(profiles.showFormatLabel)
         profiles.showFormatLabel = true
-        XCTAssertEqual(profiles.formatLabelMode, .whenItChanges)
-        profiles.formatLabelMode = .always
+        XCTAssertEqual(profiles.formatLabelMode, .always)
+        profiles.formatLabelMode = .whenItChanges
         let decoded = try JSONDecoder().decode(SonosSoundProfiles.self, from: JSONEncoder().encode(profiles))
-        XCTAssertEqual(decoded.formatLabelMode, .always)
+        XCTAssertEqual(decoded.formatLabelMode, .whenItChanges)
     }
 
     func testLegacyVolumeLimitNormalizesIntoUnifiedVolumeSetting() throws {
@@ -149,6 +149,25 @@ final class SonosSoundProfilesTests: XCTestCase {
         XCTAssertEqual(decoded.formatLabelMode, .never)
         XCTAssertEqual(decoded.changes(for: .night).first?.setting, .volume)
         XCTAssertEqual(decoded.changes(for: .night).first?.value, 20)
+    }
+
+    func testLegacyImplicitWhenItChangesMigratesToAlwaysWhileExplicitChoicePersists() throws {
+        // Payload saved by older builds before `hasExplicitFormatLabelMode` defaulted to
+        // `whenItChanges` automatically — migrate to `.always`.
+        let legacyJSON = #"{"showVolumeOnScreen":true,"showFormatLabel":true,"formatLabelMode":"whenItChanges","hasVolumeLimit":true,"changes":{}}"#
+        let migrated = try JSONDecoder().decode(SonosSoundProfiles.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(migrated.formatLabelMode, .always)
+
+        // Legacy `.never` stays `.never`.
+        let legacyNever = #"{"showVolumeOnScreen":true,"showFormatLabel":false,"formatLabelMode":"never","hasVolumeLimit":true,"changes":{}}"#
+        let neverDecoded = try JSONDecoder().decode(SonosSoundProfiles.self, from: Data(legacyNever.utf8))
+        XCTAssertEqual(neverDecoded.formatLabelMode, .never)
+
+        // Explicit `.whenItChanges` saved by current builds includes `hasExplicitFormatLabelMode` and persists.
+        var explicit = SonosSoundProfiles()
+        explicit.formatLabelMode = .whenItChanges
+        let roundTripped = try JSONDecoder().decode(SonosSoundProfiles.self, from: JSONEncoder().encode(explicit))
+        XCTAssertEqual(roundTripped.formatLabelMode, .whenItChanges)
     }
 
     func testSettingsSearchCatalogIncludesSonosForAdultTVOnly() {

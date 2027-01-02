@@ -202,8 +202,6 @@ struct SonosMockSettingsTests {
 
     @Test func formatLabelStepsThroughItsThreeStates() {
         let model = makeModel()
-        #expect(model.formatLabelMode == .whenItChanges)
-        model.cycleFormatLabelMode()
         #expect(model.formatLabelMode == .always)
         model.cycleFormatLabelMode()
         #expect(model.formatLabelMode == .never)
@@ -211,6 +209,8 @@ struct SonosMockSettingsTests {
         model.cycleFormatLabelMode()
         #expect(model.formatLabelMode == .whenItChanges)
         #expect(model.profiles.showFormatLabel)
+        model.cycleFormatLabelMode()
+        #expect(model.formatLabelMode == .always)
     }
 
     @Test func valuesReadAsTheMockWritesThem() {

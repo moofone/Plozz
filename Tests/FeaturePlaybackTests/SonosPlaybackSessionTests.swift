@@ -36,6 +36,7 @@ private actor FakeSpeaker: SonosControlling {
     }
 
     func setVolume(_ value: Int) { live.volume = value }
+    func setFormat(_ value: String?) { live.format = value }
     func setUnreachable(_ value: Bool) { isUnreachable = value }
 }
 
@@ -157,7 +158,8 @@ final class SonosPlaybackSessionTests: XCTestCase {
         await session.refresh(announce: true)
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 14, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 14, isMuted: false,
+                    badges: [MediaBadge("Dolby Atmos", style: .dolby)], nightLimit: nil, nightUntil: nil)
         )
     }
 
@@ -170,7 +172,8 @@ final class SonosPlaybackSessionTests: XCTestCase {
         await session.poll(announce: true)
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 11, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 11, isMuted: false,
+                    badges: [MediaBadge("Dolby Atmos", style: .dolby)], nightLimit: nil, nightUntil: nil)
         )
     }
 
@@ -196,7 +199,8 @@ final class SonosPlaybackSessionTests: XCTestCase {
         session.receive(SonosVolumeEvent(volume: 16))
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 16, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 16, isMuted: false,
+                    badges: [MediaBadge("Dolby Atmos", style: .dolby)], nightLimit: nil, nightUntil: nil)
         )
     }
 
@@ -262,13 +266,85 @@ final class SonosPlaybackSessionTests: XCTestCase {
         }
     }
 
-    func testOutsidePlaybackTheToastHasNoFormat() async {
-        let fake = FakeSpeaker(speaker(volume: 12))
+    func testOutsidePlaybackTheToastShowsSpeakerBitstreamFormat() async {
+        let fake = FakeSpeaker(speaker(volume: 12)) // format: "Dolby Atmos"
+        let session = session(fake)
+        await session.refresh(announce: true)
+        session.receive(SonosVolumeEvent(volume: 13))
+        guard case let .volume(_, _, _, badges, _, _)? = session.toast else { return XCTFail("no toast") }
+        XCTAssertEqual(badges, [MediaBadge("Dolby Atmos", style: .dolby)])
+    }
+
+    func testOutsidePlaybackWithoutSpeakerSignalHasNoFormat() async {
+        let fake = FakeSpeaker(SonosLiveState(volume: 12, format: nil))
         let session = session(fake)
         await session.refresh(announce: true)
         session.receive(SonosVolumeEvent(volume: 13))
         guard case let .volume(_, _, _, badges, _, _)? = session.toast else { return XCTFail("no toast") }
         XCTAssertTrue(badges.isEmpty)
+    }
+
+    func testSpeakerBitstreamFormatParsesCommonSonosInputs() {
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "Dolby Atmos (MAT)"),
+            [MediaBadge("Dolby Atmos", style: .dolby, detail: "MAT")]
+        )
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "Dolby Atmos (DD+)"),
+            [MediaBadge("Dolby Atmos", style: .dolby, detail: "DD+")]
+        )
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "Dolby Digital Plus 5.1"),
+            [MediaBadge("Dolby Digital Plus", style: .dolby, detail: "5.1")]
+        )
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "Multichannel PCM 5.1"),
+            [MediaBadge("Multichannel PCM", style: .audio, detail: "5.1")]
+        )
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "DTS Digital Surround"),
+            [MediaBadge("DTS Digital Surround", style: .dts)]
+        )
+        XCTAssertEqual(
+            SonosPlaybackSession.speakerFormatBadges(for: "Stereo PCM"),
+            [MediaBadge("Stereo PCM", style: .audio)]
+        )
+        XCTAssertTrue(SonosPlaybackSession.speakerFormatBadges(for: nil).isEmpty)
+    }
+
+    func testAppWideSessionRefreshesMissingSpeakerFormatOnVolumeChangeAndPolling() async throws {
+        let fake = FakeSpeaker(SonosLiveState(volume: 12, format: nil))
+        let session = SonosPlaybackSession(
+            player: livingRoom, controller: fake, showsVolume: true, formatLabelMode: .always,
+            sleep: { _ in try await Task.sleep(for: .seconds(10)) }
+        )
+        session.isAppWide = true
+        await session.refresh(announce: false)
+
+        // Speaker now receives Dolby Atmos (MAT) while user is outside playback.
+        await fake.setFormat("Dolby Atmos (MAT)")
+        session.receive(SonosVolumeEvent(volume: 14))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if case let .volume(_, _, _, badges, _, _)? = session.toast, !badges.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(
+            session.toast,
+            .volume(
+                room: "Living Room", level: 14, isMuted: false,
+                badges: [MediaBadge("Dolby Atmos", style: .dolby, detail: "MAT")],
+                nightLimit: nil, nightUntil: nil
+            )
+        )
+
+        // App-wide periodic polling also refreshes full state so speaker format changes don't go stale.
+        session.hasEvents = true
+        await fake.setFormat("Multichannel PCM 5.1")
+        await session.poll(announce: false)
+        await session.poll(announce: false)
+        await session.poll(announce: false)
+        XCTAssertEqual(session.live?.format, "Multichannel PCM 5.1")
     }
 
     func testToastIsSilentWhenVolumeOnScreenIsOff() async {
@@ -385,11 +461,14 @@ final class SonosPlaybackSessionTests: XCTestCase {
         XCTAssertEqual(SonosVolumeToast.signed(0), "0")
     }
 
-    func testFormatLabelWhenItChangesOnlyShowsOnFormatChange() async {
+    func testFormatLabelWhenItChangesKeepsBadgesDuringGestureAndHidesAfterDismissal() async {
+        let gate = AsyncStream<Void>.makeStream()
         let fake = FakeSpeaker(speaker(volume: 12))
         let session = SonosPlaybackSession(
             player: livingRoom, controller: fake, showsVolume: true, formatLabelMode: .whenItChanges,
-            sleep: { _ in try await SonosTimer.sleep(for: .seconds(60)) }
+            sleep: { _ in
+                for await _ in gate.stream { break }
+            }
         )
         let stereo = [MediaBadge("AAC", style: .audio, detail: "2.0")]
         let atmos = [MediaBadge("Dolby Atmos", style: .dolby)]
@@ -399,12 +478,101 @@ final class SonosPlaybackSessionTests: XCTestCase {
         session.receive(SonosVolumeEvent(volume: 13))
         XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 13, isMuted: false, badges: stereo, nightLimit: nil, nightUntil: nil))
 
+        // Repeated ticks while the same toast is on screen keep the format badges visible.
         session.receive(SonosVolumeEvent(volume: 14))
-        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 14, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil))
+        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 14, isMuted: false, badges: stereo, nightLimit: nil, nightUntil: nil))
+
+        // Let the toast dismiss, then adjust volume again with the same format.
+        gate.continuation.yield()
+        for _ in 0..<20 where session.toast != nil { await Task.yield() }
+        XCTAssertNil(session.toast)
+
+        session.receive(SonosVolumeEvent(volume: 15))
+        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 15, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil))
 
         session.contentBadges = atmos
-        session.receive(SonosVolumeEvent(volume: 15))
-        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 15, isMuted: false, badges: atmos, nightLimit: nil, nightUntil: nil))
+        session.receive(SonosVolumeEvent(volume: 16))
+        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 16, isMuted: false, badges: atmos, nightLimit: nil, nightUntil: nil))
+        gate.continuation.finish()
+    }
+
+    func testAppWideSessionUsesActivePlaybackAudioBadgesWhenAvailable() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        session.isAppWide = true
+        await session.refresh(announce: true)
+
+        let token = UUID()
+        let aac = TrackMenuBuilder.audioBadges(for: MediaTrack(id: 1, kind: .audio, displayTitle: "English", codec: "aac", channels: 2))
+        SonosPlaybackActivity.setAudioBadges(aac, for: token)
+        session.receive(SonosVolumeEvent(volume: 13))
+        XCTAssertEqual(session.toast, .volume(room: "Living Room", level: 13, isMuted: false, badges: aac, nightLimit: nil, nightUntil: nil))
+
+        SonosPlaybackActivity.clearAudioBadges(for: token)
+        session.receive(SonosVolumeEvent(volume: 14))
+        XCTAssertEqual(
+            session.toast,
+            .volume(room: "Living Room", level: 14, isMuted: false,
+                    badges: [MediaBadge("Dolby Atmos", style: .dolby)], nightLimit: nil, nightUntil: nil)
+        )
+    }
+
+    func testPlaybackSessionFallsBackToActivePlaybackAudioBadgesWhenContentBadgesAreEmpty() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = SonosPlaybackSession(
+            player: livingRoom, controller: fake, showsVolume: true, formatLabelMode: .always
+        )
+        await session.refresh(announce: true)
+
+        let token = UUID()
+        let dd51 = TrackMenuBuilder.audioBadges(for: MediaTrack(id: 1, kind: .audio, displayTitle: "English", codec: "ac3", channels: 6))
+        SonosPlaybackActivity.setAudioBadges(dd51, for: token)
+        session.receive(SonosVolumeEvent(volume: 13))
+        XCTAssertEqual(
+            session.toast,
+            SonosToast.volume(
+                room: "Living Room", level: 13, isMuted: false,
+                badges: dd51,
+                nightLimit: nil, nightUntil: nil
+            )
+        )
+
+        SonosPlaybackActivity.clearAudioBadges(for: token)
+        session.receive(SonosVolumeEvent(volume: 14))
+        XCTAssertEqual(
+            session.toast,
+            SonosToast.volume(
+                room: "Living Room", level: 14, isMuted: false,
+                badges: [MediaBadge("Dolby Atmos", style: .dolby)],
+                nightLimit: nil, nightUntil: nil
+            )
+        )
+    }
+
+    func testAudioBadgesKeepCodecForMultichannelNonDolbyAndProbedFactsFallback() {
+        let aac51 = TrackMenuBuilder.audioBadges(for: MediaTrack(id: 1, kind: .audio, displayTitle: "English", codec: "aac", channels: 6))
+        XCTAssertEqual(aac51, [MediaBadge("AAC", style: .audio, detail: "5.1")])
+
+        let pcm71 = TrackMenuBuilder.audioBadges(for: MediaTrack(id: 2, kind: .audio, displayTitle: "English", codec: "pcm_s24le", channels: 8))
+        XCTAssertEqual(pcm71, [MediaBadge("PCM", style: .audio, detail: "7.1")])
+
+        let probed = EngineProbedSourceFacts(audioCodec: "eac3", audioChannels: 6, audioIsAtmos: true)
+        XCTAssertEqual(
+            TrackMenuBuilder.audioBadges(for: probed),
+            [MediaBadge("Dolby Digital+", style: .dolby, detail: "5.1"), MediaBadge("Dolby Atmos", style: .dolby)]
+        )
+
+        #if canImport(UIKit)
+        let controls = PlayerControlsModel()
+        controls.infoCard.badges = [MediaBadge("4K", style: .prominent), MediaBadge("DTS-HD MA", style: .dts, detail: "5.1")]
+        XCTAssertEqual(controls.selectedAudioBadges, [MediaBadge("DTS-HD MA", style: .dts, detail: "5.1")])
+
+        controls.audioEffects.probedAudioBadges = TrackMenuBuilder.audioBadges(for: probed)
+        XCTAssertEqual(
+            controls.selectedAudioBadges,
+            [MediaBadge("Dolby Digital+", style: .dolby, detail: "5.1"), MediaBadge("Dolby Atmos", style: .dolby)]
+        )
+        #endif
     }
 
     func testBaseAndNightLayerCollisionDoesNotBlastVolumeAfterManualAdjustment() async {

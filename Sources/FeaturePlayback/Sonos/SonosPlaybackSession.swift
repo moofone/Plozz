@@ -35,6 +35,8 @@ public final class SonosPlaybackSession {
     @ObservationIgnored private var night = SonosProfileLayer()
     @ObservationIgnored nonisolated(unsafe) private var pollTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var toastTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var formatRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastFormatReadAt: ContinuousClock.Instant?
     @ObservationIgnored private var toastGeneration = 0
     @ObservationIgnored private var readsSinceFullState = 0
     @ObservationIgnored var hasEvents = false
@@ -73,6 +75,7 @@ public final class SonosPlaybackSession {
     deinit {
         pollTask?.cancel()
         toastTask?.cancel()
+        formatRefreshTask?.cancel()
         eventsTask?.cancel()
         lastChange?.cancel()
     }
@@ -93,6 +96,8 @@ public final class SonosPlaybackSession {
     public func endPolling() {
         pollTask?.cancel()
         pollTask = nil
+        formatRefreshTask?.cancel()
+        formatRefreshTask = nil
         detachEvents()
     }
 
@@ -144,6 +149,7 @@ public final class SonosPlaybackSession {
                 fresh.isMuted = previous.isMuted
             }
             live = fresh
+            lastFormatReadAt = ContinuousClock.now
             recordReadSuccess()
             if let previous, previous.volume != fresh.volume || previous.isMuted != fresh.isMuted {
                 if ContinuousClock.now >= quietUntil {
@@ -159,8 +165,8 @@ public final class SonosPlaybackSession {
 
     public func poll(announce: Bool) async {
         let needsFullState = live == nil
-            || (!isAppWide && !hasEvents && readsSinceFullState >= 20)
-            || (!isAppWide && hasEvents && readsSinceFullState >= 4)
+            || (!hasEvents && readsSinceFullState >= (isAppWide ? 15 : 20))
+            || (hasEvents && readsSinceFullState >= (isAppWide ? 2 : 4))
         guard !needsFullState else {
             readsSinceFullState = 0
             await refresh(announce: announce && ContinuousClock.now >= quietUntil)
@@ -373,6 +379,8 @@ public final class SonosPlaybackSession {
         endPolling()
         toastTask?.cancel()
         toast = nil
+        formatRefreshTask?.cancel()
+        formatRefreshTask = nil
         await changeSpeaker { [self] in
             isFinished = true
             let owed = unrestored.filter { $0.key != .volume }
@@ -383,31 +391,110 @@ public final class SonosPlaybackSession {
         }
     }
 
-    private func showVolumeToast() {
-        guard let live else { return }
-        let badges: [MediaBadge]
-        switch formatLabelMode {
-        case .never:
-            badges = []
-        case .always:
-            badges = contentBadges
-        case .whenItChanges:
-            if contentBadges.isEmpty {
-                lastShownBadges = nil
-                badges = []
-            } else if lastShownBadges == contentBadges {
-                badges = []
-            } else {
-                lastShownBadges = contentBadges
-                badges = contentBadges
+    static func speakerFormatBadges(for format: String?) -> [MediaBadge] {
+        guard let trimmed = format?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return [] }
+        let lower = trimmed.lowercased()
+        let style: MediaBadge.Style = if lower.contains("dolby") || lower.contains("atmos") {
+            .dolby
+        } else if lower.contains("dts") {
+            .dts
+        } else {
+            .audio
+        }
+        // Split parenthetical transport detail (e.g. "Dolby Atmos (MAT)" -> label + detail "MAT").
+        if let open = trimmed.lastIndex(of: "("), trimmed.hasSuffix(")") {
+            let main = String(trimmed[..<open]).trimmingCharacters(in: .whitespaces)
+            let detail = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+                .trimmingCharacters(in: .whitespaces)
+            if !main.isEmpty {
+                return [MediaBadge(main, style: style, detail: detail.isEmpty ? nil : detail)]
             }
         }
+        // Split trailing channel layout (e.g. "Dolby Digital Plus 5.1", "Multichannel PCM 7.1").
+        for layout in ["7.1", "5.1", "2.0"] where trimmed.hasSuffix(" \(layout)") {
+            let main = String(trimmed.dropLast(layout.count + 1)).trimmingCharacters(in: .whitespaces)
+            if !main.isEmpty {
+                return [MediaBadge(main, style: style, detail: layout)]
+            }
+        }
+        return [MediaBadge(trimmed, style: style)]
+    }
+
+    private func resolvedToastBadges(for live: SonosLiveState) -> [MediaBadge] {
+        let activeBadges: [MediaBadge] = {
+            if !contentBadges.isEmpty { return contentBadges }
+            if !SonosPlaybackActivity.activeAudioBadges.isEmpty {
+                return SonosPlaybackActivity.activeAudioBadges
+            }
+            return Self.speakerFormatBadges(for: live.format)
+        }()
+        switch formatLabelMode {
+        case .never:
+            return []
+        case .always:
+            return activeBadges
+        case .whenItChanges:
+            if activeBadges.isEmpty {
+                lastShownBadges = nil
+                return []
+            } else if lastShownBadges == activeBadges {
+                if case let .volume(_, _, _, shownBadges, _, _)? = toast, shownBadges == activeBadges {
+                    return shownBadges
+                } else {
+                    return []
+                }
+            } else {
+                lastShownBadges = activeBadges
+                return activeBadges
+            }
+        }
+    }
+
+    private func showVolumeToast() {
+        guard let live else { return }
+        let badges = resolvedToastBadges(for: live)
         present(.volume(
             room: player.roomName, level: live.volume, isMuted: live.isMuted,
             badges: badges,
             nightLimit: isNightOn ? nightChanges.first { $0.setting == .volume }?.value : nil,
             nightUntil: isNightOn ? nightEnds : nil
         ))
+        refreshSpeakerFormatIfNeededForVisibleToast()
+    }
+
+    private func refreshSpeakerFormatIfNeededForVisibleToast() {
+        guard showsFormat,
+              contentBadges.isEmpty,
+              SonosPlaybackActivity.activeAudioBadges.isEmpty,
+              !isFinished,
+              formatRefreshTask == nil else { return }
+        let isStale = live?.format == nil
+            || lastFormatReadAt.map({ ContinuousClock.now - $0 >= .seconds(2) }) ?? true
+        guard isStale else { return }
+        let shownGeneration = toastGeneration
+        formatRefreshTask = Task { @MainActor [weak self, controller, player] in
+            defer { self?.formatRefreshTask = nil }
+            let freshFormat = await controller.format(of: player)
+            guard let self, !Task.isCancelled, !self.isFinished else { return }
+            self.lastFormatReadAt = ContinuousClock.now
+            guard var current = self.live else { return }
+            let previousFormat = current.format
+            current.format = freshFormat
+            self.live = current
+            guard freshFormat != previousFormat,
+                  self.toast != nil,
+                  self.toastGeneration == shownGeneration,
+                  self.contentBadges.isEmpty,
+                  SonosPlaybackActivity.activeAudioBadges.isEmpty else { return }
+            let updatedBadges = self.resolvedToastBadges(for: current)
+            guard case let .volume(room, level, isMuted, existingBadges, nightLimit, nightUntil)? = self.toast,
+                  updatedBadges != existingBadges else { return }
+            self.toast = .volume(
+                room: room, level: level, isMuted: isMuted,
+                badges: updatedBadges, nightLimit: nightLimit, nightUntil: nightUntil
+            )
+        }
     }
 
     private func nightToast() -> SonosToast {
