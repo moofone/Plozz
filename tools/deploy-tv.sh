@@ -104,6 +104,11 @@ for arg in "$@"; do
   esac
 done
 
+# Local Debug deploys enable TrueHD/DTS:X height object-audio rendering by default
+# unless the caller explicitly opts out (PLOZZ_LOCAL_OBJECT_AUDIO=0). Release and
+# Fastlane distribution builds never enable this flag.
+export PLOZZ_LOCAL_OBJECT_AUDIO="${PLOZZ_LOCAL_OBJECT_AUDIO:-1}"
+
 if [[ "$SIM_BUILD" == "1" ]]; then OPTIMIZATION_LEVEL="-Onone"; fi
 BUILD_SETTING_OVERRIDES=("SWIFT_OPTIMIZATION_LEVEL=$OPTIMIZATION_LEVEL")
 # Sign with another team, e.g. an Xcode personal team (pair with --branded: a free
@@ -178,7 +183,13 @@ if [[ "$BRANDED" == "1" ]]; then
   # A fresh per-branch App ID can't auto-provision the canonical app's User
   # Management + App Group capabilities, so sign the branded build against the
   # stripped entitlements (both degrade gracefully — see the branded plists).
-  export PLOZZ_TV_APP_ENTITLEMENTS="${PLOZZ_BRANDED_TV_ENTITLEMENTS:-App/Resources/Plozz.branded.entitlements}"
+  if [[ -n "${PLOZZ_BRANDED_TV_ENTITLEMENTS:-}" ]]; then
+    export PLOZZ_TV_APP_ENTITLEMENTS="$PLOZZ_BRANDED_TV_ENTITLEMENTS"
+  elif [[ -n "${PLOZZ_CLOUD_CONTAINER:-}" && -f "App/Resources/Plozz.personal.entitlements" ]]; then
+    export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.personal.entitlements"
+  else
+    export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.branded.entitlements"
+  fi
   export PLOZZ_TV_TOPSHELF_ENTITLEMENTS="TopShelf/TopShelf.branded.entitlements"
   REGEN=1
   echo "▸ Branded build: installing separate app com.thatcube.Plozz.$SLUG (\"Plozz $SLUG\")"

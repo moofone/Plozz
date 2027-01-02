@@ -7,8 +7,13 @@ import XCTest
 @MainActor
 final class SpatialAudioLayoutPreferenceTests: XCTestCase {
     func testOptionalEngineComponentsAreExcluded() {
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        XCTAssertTrue(AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn)
+        XCTAssertTrue(AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn)
+        #else
         XCTAssertFalse(AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn)
         XCTAssertFalse(AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn)
+        #endif
         XCTAssertFalse(AetherEngine.OptionalComponent.dualLayerDolbyVision.isBuiltIn)
         XCTAssertFalse(AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn)
     }
@@ -53,7 +58,15 @@ final class SpatialAudioLayoutPreferenceTests: XCTestCase {
                 let options = PlozzigenVideoEngine.onDemandLoadOptions(
                     losslessAudioEnabled: lossless, outputPolicy: policy
                 )
+                #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+                if policy.isAudible && !policy.sharesAudioSession {
+                    XCTAssertNotEqual(options.objectAudioRendering, .off)
+                } else {
+                    XCTAssertEqual(options.objectAudioRendering, .off)
+                }
+                #else
                 XCTAssertEqual(options.objectAudioRendering, .off)
+                #endif
                 XCTAssertEqual(options.audioBridgeMode, lossless ? .lossless : .surroundCompat)
             }
         }
@@ -61,7 +74,11 @@ final class SpatialAudioLayoutPreferenceTests: XCTestCase {
 
     func testHeightConversionStaysOffForOnDemandAndLiveStreams() {
         let onDemand = PlozzigenVideoEngine.onDemandLoadOptions()
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        XCTAssertNotEqual(onDemand.objectAudioRendering, .off)
+        #else
         XCTAssertEqual(onDemand.objectAudioRendering, .off)
+        #endif
         XCTAssertFalse(onDemand.preferDualLayerDolbyVision)
         for suffix in ["ts", "m3u8"] {
             let options = PlozzigenVideoEngine.liveLoadOptions(

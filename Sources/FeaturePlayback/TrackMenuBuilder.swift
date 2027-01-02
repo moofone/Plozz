@@ -22,13 +22,66 @@ enum TrackMenuBuilder {
     }
 
     static func audioBadges(for track: MediaTrack) -> [MediaBadge] {
-        var profile = MediaSourceMetadata.audioProfile(track.profile, displayTitles: [track.displayTitle, track.sourceTitle]) ?? ""
-        if track.isAtmos { profile += " Atmos" } // l10n:content - format token
-        if track.isDTSX { profile += " DTS:X" } // l10n:content - format token
-        var badges = MediaSourceMetadata.audioBadges(codec: track.codec, profile: profile, channels: track.channels)
-        let layout = track.channels == 2 ? "2.0" : track.channels == 1 ? "1.0" : nil
-        if badges.isEmpty, let codec = PlaybackDiagnostics.friendlyCodecName(track.codec), !codec.isEmpty {
-            badges.append(MediaBadge(codec, style: .audio, detail: layout))
+        let profile = MediaSourceMetadata.audioProfile(track.profile, displayTitles: [track.displayTitle, track.sourceTitle])
+        return audioBadges(
+            codec: track.codec,
+            profile: profile,
+            channels: track.channels,
+            isAtmos: track.isAtmos,
+            isDTSX: track.isDTSX
+        )
+    }
+
+    static func audioBadges(for facts: EngineProbedSourceFacts?) -> [MediaBadge] {
+        guard let facts else { return [] }
+        if let active = facts.activeAudioTrack {
+            let badges = audioBadges(
+                codec: active.codec ?? facts.audioCodec,
+                profile: active.profile,
+                channels: active.channels ?? facts.audioChannels,
+                channelLayout: active.channelLayout,
+                isAtmos: facts.audioIsAtmos
+            )
+            if !badges.isEmpty { return badges }
+        }
+        return audioBadges(
+            codec: facts.audioCodec,
+            profile: nil,
+            channels: facts.audioChannels,
+            isAtmos: facts.audioIsAtmos
+        )
+    }
+
+    static func audioBadges(
+        codec rawCodec: String?,
+        profile rawProfile: String?,
+        channels: Int?,
+        channelLayout: String? = nil,
+        isAtmos: Bool = false,
+        isDTSX: Bool = false
+    ) -> [MediaBadge] {
+        var profile = rawProfile ?? ""
+        if isAtmos { profile += " Atmos" } // l10n:content - format token
+        if isDTSX { profile += " DTS:X" } // l10n:content - format token
+        var badges = MediaSourceMetadata.audioBadges(
+            codec: rawCodec, profile: profile, channels: channels, channelLayout: channelLayout
+        )
+        let layout: String? = switch channels {
+        case 2: "2.0"
+        case 1: "1.0"
+        default:
+            switch channelLayout?.lowercased() {
+            case "stereo", "2.0": "2.0"
+            case "mono", "1.0": "1.0"
+            default: nil
+            }
+        }
+        let friendlyCodec = PlaybackDiagnostics.friendlyCodecName(rawCodec)
+        if badges.isEmpty, let friendlyCodec, !friendlyCodec.isEmpty {
+            badges.append(MediaBadge(friendlyCodec, style: .audio, detail: layout))
+        } else if badges.count == 1, badges[0].style == .audio, badges[0].detail == nil,
+                  let friendlyCodec, !friendlyCodec.isEmpty {
+            badges[0] = MediaBadge(friendlyCodec, style: .audio, detail: badges[0].label)
         } else if let layout {
             if badges.isEmpty { return [MediaBadge(layout, style: .audio)] }
             badges[0].detail = layout
