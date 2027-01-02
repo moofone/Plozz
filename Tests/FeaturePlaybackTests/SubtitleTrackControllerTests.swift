@@ -469,6 +469,19 @@ final class SubtitleTrackControllerTests: XCTestCase {
         host.overlay.cancelAll()
     }
 
+    func testDefaultSubtitlePolicyLeavesVODSubtitlesOff() {
+        let (sut, host, engine) = makeSUT(engineKind: .plozzigen)
+        engine.subtitleTracks = [embeddedText(1)]
+        let request = PlaybackRequest(
+            item: .init(id: "episode:1", title: "Episode 1", kind: .episode),
+            streamURL: URL(string: "https://example.test/episode.mkv")!
+        )
+        host.request = request
+        sut.applyInitialSubtitleForNewLoad(for: request)
+        XCTAssertNil(sut.selectedSubtitleTrackID, "VOD playback must leave subtitles off by default")
+        XCTAssertTrue(engine.lastSubtitleSelectionCleared)
+    }
+
     func testInitialDefaultAppliesOncePerLoad() {
         let (sut, host, engine) = makeSUT(engineKind: .native)
         host.remembered = .off                       // deterministic default route → clear

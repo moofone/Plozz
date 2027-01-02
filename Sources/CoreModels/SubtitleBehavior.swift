@@ -9,7 +9,7 @@ public struct SubtitleBehavior: Codable, Equatable, Sendable {
     public var forcedSearchPreference: ForcedSubtitlePreference
 
     public init(
-        subtitleMode: SubtitleMode = .all,
+        subtitleMode: SubtitleMode = .off,
         preferredSubtitleLanguage: String? = nil,
         autoDownloadSubtitles: Bool = false,
         useOpenSubtitles: Bool = false,

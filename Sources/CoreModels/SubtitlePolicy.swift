@@ -67,7 +67,7 @@ public struct SubtitlePolicy: Codable, Equatable, Sendable {
         public var secondaryLanguage: String?
 
         public init(
-            mode: SubtitleMode = .all,
+            mode: SubtitleMode = .off,
             preferredLanguages: [String] = [],
             autoDownloadIfMissing: Bool = false,
             secondaryLanguage: String? = nil
